@@ -11,4 +11,8 @@ Include the PilotDeck and CodeWhale versions, operating system, permission mode,
 - Full access skips approvals and disables sandboxing. Only enable it in workspaces you trust. The embedded terminal follows CodeWhale's own policy.
 - Chat history under `~/.pilot-deck/` is plaintext. Tool output and screenshots may contain sensitive content even when common secret fields are masked.
 
+## Desktop updates
+
+Automatic checks contact GitHub at startup and every 24 hours by default. Installation is opt-in. The updater accepts stable releases from `lisniuse/PilotDeck` with matching platform, asset URL, length and SHA-256 digest. This relies on GitHub and the repository's release permissions. The digest comes from the same service as the package and provides no independent publisher signature. Automatic updates only affect the PilotDeck executable. Turn off automatic checks under **Settings → About** to use manual checks only.
+
 If you have already published a credential, revoke it at the provider before sharing any further details.

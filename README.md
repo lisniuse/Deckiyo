@@ -16,6 +16,29 @@ Open a project, pick up a CodeWhale session, and see which files the agent reads
 
 ![PilotDeck in dark mode with workspace history, tool calls, a Markdown table and a code block](docs/screenshots/chat-en.png)
 
+## Performance
+
+PilotDeck uses Rust and CPUI to render the interface directly on the CPU. The desktop client ships as one executable with embedded icons, themes and translations. It starts without a WebView or a separate JavaScript runtime. CodeWhale discovery, history scanning and update checks run in the background.
+
+| Windows x64 release build | Measured result |
+| --- | ---: |
+| Executable size | **12.41 MiB** |
+| Time to a visible main window | **168 ms** median |
+| Idle working set | **31.64 MiB** median |
+
+<details>
+<summary>How we measured it</summary>
+
+We measured the unreleased 0.2.0 build on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 154 to 201 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
+
+To reproduce the measurement, build in release mode and run [the benchmark](scripts/measure-windows.ps1) in PowerShell 7 on Windows.
+
+```powershell
+pwsh -NoProfile -File ./scripts/measure-windows.ps1
+```
+
+</details>
+
 ## Get started
 
 1. Download the build for your platform from [PilotDeck releases](https://github.com/lisniuse/PilotDeck/releases) or [build from source](#build-from-source).
@@ -47,6 +70,17 @@ Choose a light and a dark theme from 16 built-in palettes. Switch between them i
 | General settings | Appearance |
 | --- | --- |
 | ![General settings with language, permissions, providers and close behavior](docs/screenshots/settings-en.png) | ![Eight light and eight dark theme previews](docs/screenshots/themes-en.png) |
+
+## Startup and updates
+
+These controls are available in the development build on `main`. The 0.1.0 release needs a manual upgrade to a build that includes them.
+
+- **Settings → General → Launch PilotDeck at login** starts the app for your account only. It is off by default. Keep the executable in a stable location.
+- **Settings → About** shows the running version and checks GitHub for a newer stable release. Automatic checks run at startup and every 24 hours while the app stays open. You can disable them and still check manually.
+- **Install updates automatically** is off by default. If enabled, PilotDeck downloads the matching archive, checks its size and SHA-256 digest against the GitHub release metadata, and replaces the executable. The new version starts on your next launch. Active chats keep running. If the app directory is read-only, use the release page for manual installation.
+- **Settings → CodeWhale** checks the separate CLI. PilotDeck's updater leaves the engine unchanged.
+
+![PilotDeck version, automatic checks and installation controls](docs/screenshots/updates-en.png)
 
 ## Permissions and local data
 

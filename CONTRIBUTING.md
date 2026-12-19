@@ -22,6 +22,7 @@ The default test suite uses synthetic sessions and offscreen CPUI windows. The i
 | Conversations and Markdown | `src/conversation.rs`, `src/markdown_view.rs`, `src/activity.rs` |
 | CLI requests and history | `src/engine.rs`, `src/state.rs`, `src/history.rs` |
 | Settings and providers | `src/preferences.rs`, `src/routes.rs`, `src/hub/` |
+| Login and desktop updates | `src/startup.rs`, `src/app_update.rs` |
 | Interface text | `locales/en.json` and `locales/zh-CN.json` |
 
 Keep UI text in both language catalogs. Preserve the distinction between PilotDeck preferences and changes to the shared CodeWhale configuration.

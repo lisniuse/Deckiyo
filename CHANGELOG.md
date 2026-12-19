@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Check for stable PilotDeck releases manually or automatically and optionally install a verified package for the next launch.
+- Launch PilotDeck at login for the current user on Windows, macOS and Linux.
+- Document Windows startup and memory measurements with a reproducible PowerShell benchmark.
+
 ## [0.1.0](https://github.com/lisniuse/PilotDeck/releases/tag/v0.1.0) — 2026-12-19
 
 First public release.

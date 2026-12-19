@@ -16,6 +16,29 @@
 
 ![深色主题下的项目会话树、工具调用、Markdown 表格与代码块](docs/screenshots/chat-zh.png)
 
+## 性能与体积
+
+PilotDeck 使用 Rust 和 CPUI，由 CPU 直接绘制界面。图标、主题和语言包都内置在单个可执行文件里，客户端启动无需 WebView 或独立的 JavaScript 运行时。CodeWhale 探测、会话扫描和更新检查都在后台进行。
+
+| Windows x64 优化构建 | 本机实测 |
+| --- | ---: |
+| 可执行文件体积 | **12.41 MiB** |
+| 启动到主窗口可见 | 中位数 **168 毫秒** |
+| 空闲工作集内存 | 中位数 **31.64 MiB** |
+
+<details>
+<summary>测试环境与复测方法</summary>
+
+使用尚未发布的 0.2.0 开发版，在 Windows 11 专业版（内部版本 26300）、Ryzen 7 9800X3D 上测试。预热一次后测量 10 次，使用隔离配置、空会话列表，关闭自动检查，未运行 CodeWhale。计时从启动进程开始，到主窗口可见为止，10 次结果在 154 至 201 毫秒之间。窗口出现 5 秒后采集进程工作集。以上数据只衡量桌面客户端，模型响应时间还取决于供应商、网络和任务。
+
+在 Windows 上编译 Release 版本后，可使用 PowerShell 7 运行[复测脚本](scripts/measure-windows.ps1)。
+
+```powershell
+pwsh -NoProfile -File ./scripts/measure-windows.ps1
+```
+
+</details>
+
 ## 快速开始
 
 1. 从 [PilotDeck 发布页](https://github.com/lisniuse/PilotDeck/releases) 下载对应平台的版本，或者[从源码构建](#从源码构建)。
@@ -48,6 +71,17 @@
 | 通用设置 | 外观 |
 | --- | --- |
 | ![语言、默认权限、供应商与关闭窗口行为](docs/screenshots/settings-zh.png) | ![八套浅色主题和八套深色主题](docs/screenshots/themes-zh.png) |
+
+## 开机自启与软件更新
+
+以下功能已加入 `main` 分支开发版。使用 0.1.0 的用户需先手动升级到包含这些功能的版本。
+
+- 在「设置 → 通用」中开启「登录时启动 PilotDeck」，只对当前系统用户生效，默认关闭。建议先把程序放到固定目录。
+- 在「设置 → 关于」查看当前版本，手动检查 GitHub 最新稳定版。默认启动时检查一次，此后运行期间每 24 小时检查一次。关闭自动检查后仍可手动检查。
+- 「自动安装更新」默认关闭。开启后，客户端会下载当前平台的安装包，核对 GitHub 发布元数据中的文件大小和 SHA-256 摘要，再替换可执行文件。新版本下次启动生效，当前对话不会被打断。若程序目录不可写，请从发布页手动下载。
+- 「设置 → CodeWhale」仍单独检查引擎版本。PilotDeck 自身更新不会替换 CodeWhale。
+
+![PilotDeck 版本及自动检查、自动安装开关](docs/screenshots/updates-zh.png)
 
 ## 权限与本地数据
 

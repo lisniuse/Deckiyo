@@ -26,6 +26,10 @@ The default test suite uses synthetic sessions and offscreen CPUI windows. The i
 
 Keep UI text in both language catalogs. Preserve the distinction between PilotDeck preferences and changes to the shared CodeWhale configuration.
 
+## Commit messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). For example, `feat(settings): support launch at login`. Follow [AGENTS.md](AGENTS.md) for the allowed types and scopes. Enable the Python 3 commit hook with `git config --local core.hooksPath .githooks`. CI checks new non-merge commits on pushes to main and pull requests.
+
 ## Pull requests
 
 Branch from `main` and keep unrelated changes separate. Describe what changed and how you tested it. For UI changes, include a screenshot with synthetic data and check both light and dark themes. For dependency updates, commit `Cargo.lock` and review the third-party notices.

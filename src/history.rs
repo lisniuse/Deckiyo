@@ -139,6 +139,12 @@ fn session_id(id: &str) -> bool {
     }
     id.len() >= 8 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
+pub(crate) fn load_session(id: &str) -> Option<Chat> {
+    if !session_id(id) {
+        return None;
+    }
+    parse(&home()?.join("sessions").join(format!("{id}.json")))
+}
 fn parse(path: &Path) -> Option<Chat> {
     let stat = fs::symlink_metadata(path).ok()?;
     if !stat.is_file() {
@@ -965,12 +971,97 @@ impl Deck {
     pub fn history_tree(&mut self, ui: &mut Ui<'_>) {
         let mut event = TreeEvent::default();
         let mut folders = project_groups(&self.data.chats, &self.data.projects);
-        folders.retain(|g| !self.workspaces.managed(&g.path));
-        let rows = self.timeline();
+        let separate = |i: usize| {
+            self.data.chats[i]
+                .session
+                .as_ref()
+                .is_some_and(|id| self.data.task_sessions.contains(id))
+        };
+        folders.retain_mut(|g| {
+            if self.workspaces.managed(&g.path) {
+                return false;
+            }
+            g.indices.retain(|i| !separate(*i));
+            !g.indices.is_empty()
+                || self
+                    .data
+                    .projects
+                    .iter()
+                    .any(|path| identity(path) == g.key)
+        });
+        let rows = self
+            .timeline()
+            .into_iter()
+            .filter(|i| !separate(*i) || self.pinned(*i))
+            .collect::<Vec<_>>();
+        let mut open_task = None;
+        let mut show_runs = None;
         ui.scroll().fill().gap(1).children(|ui| {
-            for key in ["pinned", "projects", "recent"] {
+            for key in ["pinned", "projects", "schedule_chats", "recent"] {
+                if key == "schedule_chats" && self.center.feed.is_empty() {
+                    continue;
+                }
                 ui.key(key, |ui| {
                     if !self.section(ui, key, &mut event) {
+                        return;
+                    }
+                    if key == "schedule_chats" {
+                        let t = ui.theme();
+                        let l = self.data.lang;
+                        for task in &self.center.feed {
+                            ui.key(&task.id, |ui| {
+                                let unread = task.latest.as_ref().is_some_and(|link| {
+                                    self.data.schedule_read.get(&task.id) != Some(&link.run)
+                                });
+                                ui.row().w_fill().gap(3).children(|ui| {
+                                    let r = ui
+                                        .row()
+                                        .h(32)
+                                        .w_fill()
+                                        .px(7)
+                                        .gap(7)
+                                        .rounded(7)
+                                        .hover(|s| s.bg(t.muted))
+                                        .children_with_response(|ui| {
+                                            if task.running {
+                                                ui.spinner().size(13);
+                                            } else {
+                                                ui.icon(I::Clock).size(14).text_color(
+                                                    if task.paused {
+                                                        t.muted_foreground
+                                                    } else {
+                                                        t.ring
+                                                    },
+                                                );
+                                            }
+                                            ui.text(&task.name).w_fill().truncate().text_size(13);
+                                            if unread {
+                                                ui.row().size(7, 7).rounded(4).bg(t.ring);
+                                            }
+                                        })
+                                        .1;
+                                    ui.tooltip(&r, &task.name);
+                                    if hit(ui, r) {
+                                        if let Some(target) = &task.latest {
+                                            open_task = Some(target.clone());
+                                        } else {
+                                            show_runs = Some(task.id.clone());
+                                        }
+                                    }
+                                    if ui
+                                        .button(l.t("task_runs"))
+                                        .icon(I::History)
+                                        .ghost()
+                                        .icon_only()
+                                        .small()
+                                        .tooltip(l.t("task_runs"))
+                                        .clicked()
+                                    {
+                                        show_runs = Some(task.id.clone());
+                                    }
+                                });
+                            });
+                        }
                         return;
                     }
                     if key != "projects" {
@@ -996,6 +1087,12 @@ impl Deck {
                 });
             }
         });
+        if let Some(target) = open_task {
+            self.open_scheduled(ui, target);
+        }
+        if let Some(id) = show_runs {
+            self.task_history(ui, &id);
+        }
         if let Some(dir) = event.start_in {
             self.start_at(dir);
         }

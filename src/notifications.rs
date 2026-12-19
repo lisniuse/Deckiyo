@@ -6,7 +6,7 @@ use std::{collections::VecDeque, time::Instant};
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Chat(u64, Option<String>),
-    Schedule(Option<String>),
+    Schedule(Option<manage::delivery::Target>),
     Test,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -30,7 +30,7 @@ impl Completion {
             preview: excerpt(prompt),
         }
     }
-    pub fn scheduled(id: Option<String>, prompt: &str) -> Self {
+    pub fn scheduled(id: Option<manage::delivery::Target>, prompt: &str) -> Self {
         Self {
             target: Target::Schedule(id),
             preview: excerpt(prompt),
@@ -155,7 +155,7 @@ impl Deck {
         }
         let (live, session) = match &target {
             Target::Chat(id, session) => (Some(*id), session.as_deref()),
-            Target::Schedule(session) => (None, session.as_deref()),
+            Target::Schedule(_) => (None, None),
             Target::Test => return,
         };
         let mut index = self.data.chats.iter().position(|chat| {
@@ -198,7 +198,9 @@ impl Deck {
             }
         }
         self.history_action = None;
-        if let Some(i) = index {
+        if let Target::Schedule(Some(link)) = target {
+            self.open_scheduled(ui, link);
+        } else if let Some(i) = index {
             if self.selected != Some(i) {
                 self.switch(Some(i));
             }
@@ -392,5 +394,17 @@ mod tests {
         ctx.frame(&mut canvas, &mut app);
         assert_eq!(app.selected, Some(1));
         assert_eq!(app.data.chats[0].live.draft, "keep");
+
+        let target = manage::delivery::Target::from_run(&serde_json::json!({
+            "id":"run","automation_id":"schedule","thread_id":"thr_fixture",
+            "status":"completed","turn_id":"turn"
+        }))
+        .unwrap();
+        app.center.loaded_runs.insert("run".into(), "1".into());
+        app.notifications.navigate = Some(Completion::scheduled(Some(target), "report").target);
+        ctx.frame(&mut canvas, &mut app);
+        assert_eq!(app.selected, Some(0));
+        assert_eq!(app.draft, "keep");
+        assert!(app.hub.page.is_empty());
     }
 }

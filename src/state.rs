@@ -96,6 +96,8 @@ pub struct Chat {
 #[serde(default)]
 pub struct Store {
     pub hidden: Vec<String>,
+    pub schedule_read: std::collections::BTreeMap<String, String>,
+    pub task_sessions: std::collections::BTreeSet<String>,
     pub pinned_sessions: std::collections::BTreeSet<String>,
     pub pinned_folders: std::collections::BTreeSet<String>,
     pub closed_sections: std::collections::BTreeSet<String>,
@@ -145,6 +147,8 @@ impl Default for Store {
             runtime_workspace: None,
             runtime_autostart: true,
             hidden: Vec::new(),
+            schedule_read: Default::default(),
+            task_sessions: Default::default(),
             pinned_sessions: Default::default(),
             pinned_folders: Default::default(),
             closed_sections: Default::default(),

@@ -18,11 +18,17 @@ pub struct Server {
 }
 pub enum Event {
     Ready(Api),
-    Snapshot(V, Vec<crate::notifications::Completion>),
+    Snapshot(
+        V,
+        Vec<delivery::Entry>,
+        Vec<(crate::notifications::Completion, Option<delivery::Loaded>)>,
+    ),
     Failed,
 }
 #[derive(Clone)]
 pub struct Api {
+    pub(super) profile: Option<PathBuf>,
+    reload: std::sync::Arc<std::sync::Mutex<Option<mpsc::Sender<bool>>>>,
     pub(crate) root: PathBuf,
     base: String,
     auth: String,
@@ -37,7 +43,12 @@ impl Drop for Server {
     }
 }
 impl Server {
-    pub fn start(exe: &Path, root: &Path, wake: cpui::Waker) -> std::io::Result<Self> {
+    pub fn start(
+        exe: &Path,
+        root: &Path,
+        wake: cpui::Waker,
+        profile: Option<PathBuf>,
+    ) -> std::io::Result<Self> {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|_| std::io::Error::other("random"))?;
         let token = key.iter().map(|x| format!("{x:02x}")).collect::<String>();
@@ -94,6 +105,8 @@ impl Server {
                 .timeout_global(Some(Duration::from_secs(35)))
                 .build();
             let api = Api {
+                profile,
+                reload: Default::default(),
                 root: workspace,
                 base: format!("http://127.0.0.1:{port}/v1/"),
                 auth: format!("Bearer {token}"),
@@ -231,81 +244,107 @@ impl Api {
     }
 }
 
-// Prime the
-// baseline before accepting new work so a restart cannot replay old alerts.
+// Seed notifications once per process, while still showing earlier runs
+// and persisted read markers after a restart.
 pub struct Watch {
-    stop: mpsc::Sender<()>,
+    stop: mpsc::Sender<bool>,
     pub events: Receiver<Event>,
 }
 impl Drop for Watch {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.stop.send(true);
+    }
+}
+impl Api {
+    pub(super) fn reload_tasks(&self) {
+        if let Ok(slot) = self.reload.lock()
+            && let Some(tx) = slot.as_ref()
+        {
+            let _ = tx.send(false);
+        }
     }
 }
 impl Watch {
     pub fn new(api: Api, wake: cpui::Waker) -> Self {
         let (tx, events) = mpsc::channel();
         let (stop, rx) = mpsc::channel();
+        if let Ok(mut slot) = api.reload.lock() {
+            *slot = Some(stop.clone());
+        }
         thread::spawn(move || {
             let mut seen = std::collections::HashMap::<String, Vec<String>>::new();
             let mut last = V::Null;
+            let mut previous = Vec::new();
             loop {
-                if let Ok(list) = api.request("GET", "automations", &V::Null, Lang::En) {
-                    let mut completed = vec![];
-                    for row in rows(&list) {
-                        if rx.try_recv().is_ok() {
-                            return;
-                        }
-                        let id = val(row, "id");
+                let mut fast = false;
+                if let Ok(list) = delivery::list(&api, Lang::En) {
+                    let mut feed = Vec::new();
+                    let mut done = Vec::new();
+                    for task in rows(&list) {
+                        let id = val(task, "id");
                         let Ok(path) = segment(id) else { continue };
-                        if let Ok(runs) = api.request(
+                        let Ok(mut runs) = api.request(
                             "GET",
                             &format!("automations/{path}/runs?limit=30"),
                             &V::Null,
                             Lang::En,
-                        ) {
-                            let ids = rows(&runs)
-                                .iter()
-                                .filter(|r| val(r, "status") == "completed")
-                                .map(|r| val(r, "id").to_owned())
-                                .collect::<Vec<_>>();
-                            // A newly created schedule can finish before its first poll.
-                            let new_schedule =
-                                last.is_array() && !rows(&last).iter().any(|r| val(r, "id") == id);
-                            for run in rows(&runs)
-                                .iter()
-                                .filter(|r| val(r, "status") == "completed")
+                        ) else {
+                            feed.push(
+                                previous
+                                    .iter()
+                                    .find(|e: &&delivery::Entry| e.id == id)
+                                    .cloned()
+                                    .unwrap_or_else(|| delivery::Entry::new(task, &V::Null)),
+                            );
+                            continue;
+                        };
+                        delivery::classify(&api, task, &mut runs);
+                        let entry = delivery::Entry::new(task, &runs);
+                        fast |= entry.running;
+                        let added =
+                            last.is_array() && !rows(&last).iter().any(|t| val(t, "id") == id);
+                        let mut ids = vec![];
+                        let mut saved = std::collections::HashSet::new();
+                        for run in rows(&runs).iter().filter(|r| r["status"] == "completed") {
+                            let rid = val(run, "id");
+                            ids.push(rid.to_owned());
+                            if !seen
+                                .get(id)
+                                .map_or(added, |ids| !ids.iter().any(|s| s == rid))
                             {
-                                if seen.get(id).map_or(new_schedule, |prior| {
-                                    !prior.iter().any(|k| k == val(run, "id"))
-                                }) {
-                                    let prompt = val(row, "prompt");
-                                    completed.push(crate::notifications::Completion::scheduled(
-                                        run["thread_id"].as_str().map(str::to_owned),
-                                        if prompt.is_empty() {
-                                            val(row, "name")
-                                        } else {
-                                            prompt
-                                        },
-                                    ));
-                                }
+                                continue;
                             }
-                            seen.insert(id.to_owned(), ids);
+                            let target = delivery::Target::from_run(run);
+                            let loaded = target
+                                .clone()
+                                .filter(|t| saved.insert(t.thread.clone()))
+                                .and_then(|t| delivery::checkpoint(&api, t, Lang::En).ok());
+                            let prompt = val(task, "prompt");
+                            let notice = crate::notifications::Completion::scheduled(
+                                target,
+                                if prompt.is_empty() {
+                                    val(task, "name")
+                                } else {
+                                    prompt
+                                },
+                            );
+                            done.push((notice, loaded));
                         }
+                        seen.insert(id.to_owned(), ids);
+                        feed.push(entry);
                     }
-                    if !completed.is_empty() || list != last {
+                    if list != last || previous != feed || !done.is_empty() {
                         last = list.clone();
-                        if tx.send(Event::Snapshot(list, completed)).is_err() {
+                        previous = feed.clone();
+                        if tx.send(Event::Snapshot(list, feed, done)).is_err() {
                             return;
                         }
                         wake.wake();
                     }
                 }
-                if !matches!(
-                    rx.recv_timeout(Duration::from_secs(12)),
-                    Err(RecvTimeoutError::Timeout)
-                ) {
-                    return;
+                match rx.recv_timeout(Duration::from_secs(if fast { 2 } else { 12 })) {
+                    Ok(true) | Err(RecvTimeoutError::Disconnected) => return,
+                    _ => {}
                 }
             }
         });

@@ -46,6 +46,15 @@ fn management_views() {
     click_control(&mut ctx, &mut canvas, &mut app, "cancel");
     assert!(app.center.runtime.is_none() && app.center.pending.is_none());
     app.center.fixture = true;
+    let run = json!({"id":"run1","automation_id":"sample","status":"completed","thread_id":"thr_sample","turn_id":"turn_sample","scheduled_for":"2026-12-18T01:00:00Z","_answer":"## 项目日报\n\n已完成 **3 项变更**，今天需要关注以下两项。\n\n- 完成多会话续聊测试\n- 检查通知跳转和未读标记"});
+    let task = json!({"id":"sample","name":"每日项目简报","status":"active"});
+    app.center.feed = vec![
+        delivery::Entry::new(&task, &json!([run])),
+        delivery::Entry::new(
+            &json!({"id":"two","name":"检查依赖更新","status":"paused"}),
+            &V::Null,
+        ),
+    ];
     for (page, data) in [
         (
             SKILLS,
@@ -98,6 +107,12 @@ fn management_views() {
             assert!(app.center.pending.is_none());
             let mut small = Offscreen::new(740., 550., 1.).unwrap();
             draw(&mut ctx, &mut small, &mut app, "tasknarrow");
+            app.center.edit = None;
+            app.center.run_task = Some(task.clone());
+            app.center.detail = Some(("task_runs", json!([run])));
+            draw(&mut ctx, &mut canvas, &mut app, "taskreports");
+            click_control(&mut ctx, &mut canvas, &mut app, "task_follow");
+            assert!(app.center.opening.is_none());
         }
     }
 }
@@ -307,6 +322,8 @@ fn native_management() {
     let tasks = manage(&api, TASKS, &action("load", &V::Null), l).unwrap();
     let later = rows(&tasks).iter().find(|t| t["name"] == "later").unwrap();
     assert_eq!(later["cwds"], json!([permanent]));
+    assert_eq!(delivery::existing(later), delivery::FIXED);
+    assert!(later["destination_thread_id"].is_string());
     manage(&api, TASKS, &action("delete_now", later), l).unwrap();
     let edit = Action {
         verb: "task_edit",
@@ -361,4 +378,115 @@ fn runtime_start_policy() {
     app.manage_tick(wake);
     assert_eq!(app.runtime_status().0, "runtime_idle");
     assert!(app.notice.is_empty());
+}
+
+#[test]
+#[ignore = "requires scripts/test-questions.py --schedules and isolated CodeWhale"]
+fn native_delivery() {
+    let root = PathBuf::from(std::env::var_os("PILOTDECK_WORK").unwrap());
+    assert!(root.join("isolated-questions").is_file());
+    assert_eq!(history::home().unwrap(), root.join("state"));
+    assert!(
+        std::env::var("PILOTDECK_STUB")
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    let mut app = Deck::new();
+    std::fs::create_dir(root.join("pilot")).unwrap();
+    app.data.cwd = root.join("project");
+    app.file = Some(root.join("pilot"));
+    app.data.exe = std::env::var_os("PILOTDECK_CLI").unwrap().into();
+    let wake = cpui::Waker::new(|| {});
+    let pump = |app: &mut Deck, ready: &dyn Fn(&Deck) -> bool| {
+        for _ in 0..700 {
+            app.manage_tick(wake.clone());
+            app.poll();
+            if ready(app) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "task event timed out: {} chats, {} tasks",
+            app.data.chats.len(),
+            app.center.feed.len()
+        );
+    };
+    pump(&mut app, &|a| a.chat_api().is_some());
+    let api = app.chat_api().unwrap();
+    let l = Lang::En;
+    let args =
+        json!({"name":"Morning","prompt":"schedule-fixture","frequency":"daily","time":"09:00"});
+    let add = editor::Editor::proposal(TASKS, &args, V::Null, &app.data.cwd).unwrap();
+    let mut task = managed(&api, TASKS, &add, &app.data.cwd, l).unwrap()[0].clone();
+    let fixed = val(&task, "destination_thread_id").to_owned();
+    assert!(!fixed.is_empty());
+    assert_eq!(delivery::existing(&task), delivery::FIXED);
+    pump(&mut app, &|a| !a.center.feed.is_empty());
+    let run = |app: &mut Deck, task: &V| {
+        let before = app.center.feed[0].latest.clone();
+        manage(&api, TASKS, &action("task_run", task), l).unwrap();
+        pump(app, &|a| a.center.feed[0].latest != before);
+        app.center.feed[0].latest.clone().unwrap()
+    };
+    let first = run(&mut app, &task);
+    assert_eq!(first.thread, fixed);
+    assert!(app.data.task_sessions.contains(&fixed));
+    assert_eq!(app.data.chats[0].turns[0].answer, "Report 1");
+    app.draft = "do not lose".into();
+    let second = run(&mut app, &task);
+    assert_eq!(second.thread, fixed);
+    assert_eq!(app.data.chats.len(), 1);
+    assert_eq!(app.data.chats[0].turns.len(), 2);
+    assert_eq!(app.draft, "do not lose");
+    let runs = manage(&api, TASKS, &action("task_runs", &task), l).unwrap();
+    assert_eq!(runs[0]["_answer"], "Report 2");
+    assert_eq!(runs[1]["_answer"], "Report 1");
+    let loaded = delivery::checkpoint(&api, second.clone(), l).unwrap();
+    app.accept_schedule(loaded, true);
+    assert_eq!(app.data.schedule_read[&second.task], second.run);
+    app.draft = "follow-up".into();
+    app.send();
+    pump(&mut app, &|app| !app.any_running());
+    assert_eq!(app.data.chats[0].session.as_deref(), Some(fixed.as_str()));
+    assert_eq!(app.data.chats[0].turns.last().unwrap().answer, "Report 3");
+    let edit = editor::Editor::proposal(
+        TASKS,
+        &json!({"delivery":"new"}),
+        task.clone(),
+        &app.data.cwd,
+    )
+    .unwrap();
+    task = manage(&api, TASKS, &edit, l).unwrap()[0].clone();
+    assert!(task["destination_thread_id"].is_null());
+    let a = run(&mut app, &task);
+    let b = run(&mut app, &task);
+    assert_ne!(a.thread, b.thread);
+    assert_ne!(a.thread, fixed);
+    let mut edit =
+        editor::Editor::proposal(TASKS, &json!({"delivery":"current"}), task, &app.data.cwd)
+            .unwrap();
+    edit.item["_session"] = json!(a.thread);
+    let linked = manage(&api, TASKS, &edit, l).unwrap()[0].clone();
+    assert_eq!(linked["destination_thread_id"], a.thread);
+    assert_eq!(run(&mut app, &linked).thread, a.thread);
+}
+
+#[test]
+fn schedule_results_use_only_the_requested_public_turn() {
+    let snap = json!({"items":[
+        {"kind":"agent_message","turn_id":"old","detail":"other"},
+        {"kind":"agent_reasoning","turn_id":"one","detail":"thought"},
+        {"kind":"agent_message","turn_id":"one","detail":"internal","metadata":{"visibility":"internal"}},
+        {"kind":"agent_message","turn_id":"one","detail":"private","redacted":true},
+        {"kind":"agent_message","turn_id":"one","detail":"first"},
+        {"kind":"agent_message","turn_id":"one","detail":"second"}
+    ]});
+    assert_eq!(delivery::result_text(&snap, "one"), "first\n\nsecond");
+    assert_eq!(delivery::existing(&V::Null), delivery::FIXED);
+    assert_eq!(delivery::existing(&json!({"id":"old"})), delivery::FRESH);
+    assert_eq!(
+        delivery::existing(&json!({"destination_thread_id":"thr_a"})),
+        delivery::KEEP
+    );
 }

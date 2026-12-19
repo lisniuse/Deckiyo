@@ -20,13 +20,13 @@ pub fn specs() -> V {
     json!([
         schema(
             0,
-            "Manage CodeWhale scheduled tasks in PilotDeck. Create with name, prompt, frequency and local HH:MM time in this chat workspace (a separate persistent folder for temporary chats). Weekly needs days (MO..SU), once needs YYYY-MM-DD date, hourly needs interval hours, cron needs cron expression. Defaults to paused unless active=true. List for id before editing.",
+            "Manage CodeWhale scheduled tasks in PilotDeck. Create with name, prompt, frequency and local HH:MM time in this chat workspace (a separate persistent folder for temporary chats). Weekly needs days (MO..SU), once needs YYYY-MM-DD date, hourly needs interval hours, cron needs cron expression. Defaults to paused unless active=true. Delivery defaults to dedicated (reuse a separate chat), current (append here) and new (one per run) are opt-in. Temporary chats always create dedicated targets. Omit delivery on edits to retain it. List for id before editing.",
             &[
                 "list", "create", "edit", "enable", "disable", "run", "delete"
             ],
             json!({
                 "id":string,"name":string,"prompt":string,"active":{"type":"boolean"},
-                "frequency":{"type":"string","enum":["once","hourly","daily","weekly","cron"]},
+                "delivery":{"type":"string","enum":["dedicated","current","new"]},"frequency":{"type":"string","enum":["once","hourly","daily","weekly","cron"]},
                 "time":string,"days":strings,"date":string,"interval":{"type":"integer"},"cron":string
             })
         ),
@@ -123,6 +123,11 @@ fn clean(v: &V) -> bool {
     }
 }
 
+fn item_workspace_differs(item: &V, cwd: &Path) -> bool {
+    item["cwds"][0]
+        .as_str()
+        .is_some_and(|s| history::identity(Path::new(s)) != history::identity(cwd))
+}
 pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
     let l = req.lang;
     let err = || l.t("review_invalid").to_owned();
@@ -212,7 +217,7 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
     {
         return Err(l.t("review_workspace").into());
     }
-    let mutation = match op {
+    let mut mutation = match op {
         "create" | "edit" | "add" | "install" => {
             let root = crate::workspaces::task_root(&req.cwd, req.temporary && page == TASKS);
             editor::Editor::proposal(page, a, item, &root).ok_or_else(err)?
@@ -225,6 +230,20 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
         "run" => action("task_run", &item),
         _ => return Err(err()),
     };
+    if page == TASKS && matches!(op, "create" | "edit") {
+        if req.temporary && add {
+            mutation.item["_delivery"] = delivery::FIXED.into();
+        }
+        if delivery::label(&mutation.item) == delivery::CURRENT {
+            if req.temporary
+                || val(call, "thread_id").is_empty()
+                || (!add && item_workspace_differs(&mutation.item, &req.cwd))
+            {
+                return Err(l.t("task_target_error").into());
+            }
+            mutation.item["_thread"] = call["thread_id"].clone();
+        }
+    }
     let warning = match (page, op) {
         (SKILLS, "remove") => "skill_remove_hint",
         (SKILLS, _) => "skill_note",
@@ -242,6 +261,7 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
     }
     match page {
         TASKS => {
+            r.add("task_delivery", l.t(delivery::label(item)));
             let task = if data.is_object() { data } else { item };
             if op == "edit" && val(task, "name") != val(item, "name") {
                 r.add("review_new", val(task, "name"));

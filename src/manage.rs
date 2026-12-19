@@ -1,5 +1,6 @@
 //! Task-specific controls over CodeWhale's own skill, MCP and automation stores.
 pub(crate) mod assistant;
+pub(crate) mod delivery;
 mod editor;
 mod local;
 pub(crate) mod runtime;
@@ -49,6 +50,11 @@ pub(crate) fn segment(id: &str) -> Result<String, ()> {
 
 #[derive(Default)]
 pub struct Center {
+    profile: Option<PathBuf>,
+    pub(crate) feed: Vec<delivery::Entry>,
+    pub(crate) loaded_runs: std::collections::HashMap<String, String>,
+    run_task: Option<V>,
+    opening: Option<Receiver<Result<delivery::Loaded, String>>>,
     runtime: Option<Server>,
     watcher: Option<Watch>,
     started: bool,
@@ -191,12 +197,7 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
             request("POST", "skills/install", a.data.clone())?;
         }
         "task_add" => {
-            let dir = a.data["cwds"][0]
-                .as_str()
-                .ok_or_else(|| l.t("missing_dir"))?;
-            crate::workspaces::prepare_task_root(Path::new(dir))
-                .map_err(|_| l.t("task_dir_error"))?;
-            request("POST", service, a.data.clone())?;
+            delivery::save(api, a, l)?;
         }
         op => {
             let id = segment(val(&a.item, if skill { "name" } else { "id" }))
@@ -220,9 +221,9 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
                     };
                     request("POST", &format!("{base}/update"), body)?;
                 }
-                "task_runs" => return request("GET", &format!("{base}/runs?limit=30"), V::Null),
+                "task_runs" => return delivery::runs(api, &id, &a.item, l),
                 "task_edit" => {
-                    request("PATCH", &base, a.data.clone())?;
+                    delivery::save(api, a, l)?;
                 }
                 "delete_now" => {
                     let path = match a.item["managed_scope"].as_str() {
@@ -245,11 +246,13 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
             }
         }
     }
-    let list = request("GET", service, V::Null)?;
     if skill {
-        Ok(list["skills"].clone())
+        Ok(request("GET", service, V::Null)?["skills"].clone())
     } else {
-        Ok(list)
+        if a.verb != "load" {
+            api.reload_tasks();
+        }
+        delivery::list(api, l)
     }
 }
 
@@ -283,7 +286,7 @@ impl Center {
         self.watcher = None;
         self.runtime = None;
         self.error.clear();
-        match Server::start(exe, root, wake) {
+        match Server::start(exe, root, wake, self.profile.clone()) {
             Ok(s) => self.runtime = Some(s),
             Err(_) => {
                 self.failed = true;
@@ -301,6 +304,7 @@ impl Center {
         self.detail = None;
         self.pending = None;
         self.edit = None;
+        self.run_task = None;
         self.error.clear();
         self.busy = None;
         if page == MCP || page == SKILLS || self.ready() {
@@ -326,6 +330,7 @@ impl Center {
         self.busy = Some(rx);
         self.error.clear();
         self.op = a.verb;
+        self.run_task = (a.verb == "task_runs").then(|| a.item.clone());
         let (page, exe, root) = (self.current, self.exe.clone(), self.root.clone());
         let api = self.api().cloned();
         thread::spawn(move || {
@@ -428,6 +433,7 @@ impl Deck {
         if self.desktop.exiting || self.center.runtime.is_some() {
             return;
         }
+        self.center.profile = self.file.clone();
         let root = self.runtime_root().to_owned();
         self.center
             .start(&self.data.exe, &root, wake, self.data.lang);
@@ -450,6 +456,10 @@ impl Deck {
         if self.desktop.exiting {
             return;
         }
+        if self.center.profile.is_none() {
+            self.center.profile = self.file.clone();
+        }
+        self.finish_schedule_open();
         // Only try once per launch. Switching chats, an explicit stop or a
         // failed startup must never repeatedly restart the scheduler.
         if !self.center.started && self.file.is_some() {
@@ -488,11 +498,23 @@ impl Deck {
                     c.dispatch(action("load", &V::Null), wake, l);
                 }
             }
-            Some(Event::Snapshot(list, done)) => {
+            Some(Event::Snapshot(list, feed, done)) => {
+                let changed = c.feed != feed;
+                c.feed = feed;
                 if c.current == TASKS && c.ready() && c.busy.is_none() {
                     c.items = rows(&list).to_vec();
+                    if changed
+                        && self.hub.page == TASKS
+                        && c.detail.as_ref().is_some_and(|d| d.0 == "task_runs")
+                        && let Some(item) = c.run_task.clone()
+                    {
+                        c.dispatch(action("task_runs", &item), wake, l);
+                    }
                 }
-                for notice in done {
+                for (notice, loaded) in done {
+                    if let Some(loaded) = loaded {
+                        self.accept_schedule(loaded, false);
+                    }
                     self.notify_complete(notice);
                 }
             }

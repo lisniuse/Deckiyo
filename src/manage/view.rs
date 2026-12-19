@@ -273,7 +273,11 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                                     s => s,
                                 }
                             ),
-                            _ => summary(val(item, "rrule"), l),
+                            _ => format!(
+                                "{}   ·   {}",
+                                summary(val(item, "rrule"), l),
+                                l.t(delivery::existing(item))
+                            ),
                         };
                         ui.text(subtitle).w_fill().muted().text_size(12).truncate();
                     });
@@ -326,7 +330,13 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
         });
     picked
 }
-fn detail(ui: &mut Ui<'_>, l: Lang, verb: &'static str, data: &V) {
+fn detail(
+    ui: &mut Ui<'_>,
+    l: Lang,
+    verb: &'static str,
+    data: &V,
+    open: &mut Option<delivery::Target>,
+) {
     ui.scroll().fill().p(22).gap(12).children(|ui| match verb {
         "skill_read" => {
             ui.text(val(data, "name")).font_semibold().text_size(18);
@@ -365,14 +375,40 @@ fn detail(ui: &mut Ui<'_>, l: Lang, verb: &'static str, data: &V) {
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.text(l.t(state)).font_medium();
                     ui.spacer();
-                    ui.text(val(run, "scheduled_for").replace('T', " "))
-                        .text_size(12)
-                        .muted();
+                    let at = val(run, "scheduled_for");
+                    let local = chrono::DateTime::parse_from_rfc3339(at)
+                        .map(|d| {
+                            d.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_else(|_| at.to_owned());
+                    ui.text(local).text_size(12).muted();
                 });
                 if let Some(e) = run["error"].as_str() {
                     ui.text(e).w_fill().muted().line_clamp(4);
                 }
-                if let Some(id) = run["task_id"].as_str() {
+                if let Some(target) = delivery::Target::from_run(run) {
+                    ui.key(&target.run, |ui| {
+                        let text = val(run, "_answer");
+                        if !text.is_empty() {
+                            markdown_view::draw(ui, text, l);
+                        } else {
+                            ui.text(l.t("task_result_missing"))
+                                .text_size(12)
+                                .muted()
+                                .w_fill();
+                        }
+                        if ui
+                            .button(l.t("task_follow"))
+                            .icon(I::MessageCircle)
+                            .small()
+                            .clicked()
+                        {
+                            *open = Some(target.clone());
+                        }
+                    });
+                } else if let Some(id) = run["task_id"].as_str() {
                     ui.text(id).muted().text_size(12).selectable();
                 }
                 line(ui);
@@ -431,6 +467,7 @@ impl Deck {
         let ready = page != TASKS || c.ready();
         let mut remember = self.data.runtime_autostart;
         let initial = remember;
+        let mut open = None;
         let mut pick = None;
         let mut back = false;
         let showing = c.detail.is_some() || c.edit.is_some();
@@ -452,10 +489,19 @@ impl Deck {
                 page
             };
             ui.text(l.t(title)).text_size(17).font_semibold();
-            if busy {
+            if busy || c.opening.is_some() {
                 ui.spinner().size(16);
             }
             ui.spacer();
+            if let Some(task) = &c.run_task
+                && c.detail.is_some()
+            {
+                ui.text(val(task, "name"))
+                    .text_size(13)
+                    .muted()
+                    .w_fill()
+                    .truncate();
+            }
             if !showing && ready {
                 if icon(ui, I::Refresh, l.t("refresh")) && !busy {
                     pick = Some(action("load", &V::Null));
@@ -492,12 +538,23 @@ impl Deck {
             c.edit = None;
             c.detail = None;
             c.error.clear();
+            if c.run_task.take().is_some() {
+                c.dispatch(action("load", &V::Null), ui.waker(), l);
+            }
             if !showing {
                 self.hub.page = "";
                 return;
             }
         }
-        if !ready {
+        if c.run_task.is_some() && busy && !showing {
+            ui.column()
+                .fill()
+                .items_center()
+                .justify_center()
+                .children(|ui| {
+                    ui.spinner().size(22);
+                });
+        } else if !ready {
             ui.column()
                 .fill()
                 .items_center()
@@ -530,6 +587,16 @@ impl Deck {
                 .runtime
                 .as_ref()
                 .is_none_or(|s| history::identity(&s.root) == history::identity(&c.root));
+            edit.temporary = temporary;
+            edit.current_session = self.selected.filter(|_| !temporary).and_then(|i| {
+                let ch = &self.data.chats[i];
+                if edit.original["cwds"][0].as_str().is_some_and(|path| {
+                    history::identity(Path::new(path)) != history::identity(&ch.cwd)
+                }) {
+                    return None;
+                }
+                ch.session.clone()
+            });
             let (cancel, save) = edit.draw(ui, page, l, &root, busy, project);
             if cancel {
                 c.edit = None;
@@ -539,7 +606,7 @@ impl Deck {
                 pick = save;
             }
         } else if let Some((verb, data)) = &c.detail {
-            detail(ui, l, verb, data);
+            detail(ui, l, verb, data, &mut open);
         } else {
             ui.row().w_fill().px(20).pt(14).gap(8).children(|ui| {
                 let global = matches!(page, TASKS | MCP);
@@ -693,6 +760,9 @@ impl Deck {
             let root = c.runtime.as_ref().map(|s| s.root.clone());
             self.set_runtime_auto(remember, root);
         }
+        if let Some(target) = open {
+            self.open_scheduled(ui, target);
+        }
     }
 
     pub fn manage_dialog(&mut self, ui: &mut Ui<'_>) {
@@ -721,11 +791,22 @@ impl Deck {
             let name = val(&a.item, "name");
             let message = if connect {
                 format!("{}\n{}", root.display(), l.t("skill_service_note"))
-            } else if a.verb == "task_add" {
+            } else if matches!(a.verb, "task_add" | "task_edit") {
+                let route = delivery::label(&a.item);
+                let mut label = l.t(route).to_owned();
+                if route == delivery::CURRENT
+                    && let Some(i) = self.selected
+                {
+                    label.push_str(&format!(" · {}", self.data.chats[i].title));
+                }
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}",
                     val(&a.data, "name"),
-                    a.data["cwds"][0].as_str().unwrap_or_default(),
+                    label,
+                    a.data["cwds"][0]
+                        .as_str()
+                        .or_else(|| a.item["cwds"][0].as_str())
+                        .unwrap_or_default(),
                     info
                 )
             } else {

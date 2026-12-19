@@ -109,6 +109,8 @@ Interactive turns use the authenticated local CodeWhale service. Chat only keeps
 - **MCP servers** lets you add HTTP, SSE and local stdio servers, test connections, browse tools and enable or remove servers. Changes go directly to CodeWhale. Supply an environment variable name for bearer authentication.
 - **Scheduled tasks** lists all workspaces and supports one-time, hourly, daily, weekly and cron schedules. New tasks start paused unless you enable them. You can edit, pause, resume, run once or review past runs.
 
+New schedules default to a dedicated conversation that keeps context across runs. You can also use an eligible current chat or start fresh each time. Existing schedules keep their original destination until you change it. In the sidebar, open a task to read its latest successful result and ask follow-up questions. Run history shows up to 30 runs with Markdown replies when available.
+
 Each schedule keeps its own working directory. A task created in a temporary chat uses a persistent directory under `~/.pilot-deck/schedules/` for that chat. Check the folder before confirming. Closing the chat does not remove the task or its output. Temporary files are not copied over.
 
 PilotDeck starts the local CodeWhale service automatically for interactive chats, skill management and schedules. It uses an authenticated loopback connection. **Enabled schedules may run and incur provider charges.** Under **Settings → CodeWhale**, check the service, retry a failed connection or disable automatic startup. MCP management and offline skill browsing work independently. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.

@@ -13,6 +13,9 @@ const LABELS: [&str; 7] = [
 
 pub(super) struct Editor {
     pub original: V,
+    delivery: &'static str,
+    pub(super) current_session: Option<String>,
+    pub(super) temporary: bool,
     name: String,
     mode: &'static str,
     text: String,
@@ -88,6 +91,9 @@ impl Editor {
             date: String::new(),
             active: row["status"] == "active",
             original: row.clone(),
+            delivery: delivery::existing(&row),
+            current_session: None,
+            temporary: false,
         };
         if !rule.is_empty() {
             edit.time = clock(rule);
@@ -207,10 +213,25 @@ impl Editor {
                 }
             }
         };
+        if page == TASKS {
+            item["_delivery"] = self.delivery.into();
+            if self.delivery == delivery::CURRENT {
+                item["_session"] = json!(self.current_session);
+            }
+        }
         Some(Action { verb, item, data })
     }
     pub(super) fn proposal(page: &str, input: &V, original: V, root: &Path) -> Option<Action> {
         let mut e = Self::new(page, original);
+        if page == TASKS {
+            e.delivery = match val(input, "delivery") {
+                "dedicated" => delivery::FIXED,
+                "current" => delivery::CURRENT,
+                "new" => delivery::FRESH,
+                "" => e.delivery,
+                _ => return None,
+            };
+        }
         if let Some(name) = input["name"].as_str() {
             e.name = name.into();
         }
@@ -386,6 +407,33 @@ impl Editor {
                     ui.text(l.t("mcp_note")).muted().w_fill();
                 }
                 _ => {
+                    label(ui, "task_delivery");
+                    if self.temporary && self.original.is_null() {
+                        self.delivery = delivery::FIXED;
+                        ui.text(l.t("task_temp_fixed"))
+                            .muted()
+                            .w_fill()
+                            .text_size(13);
+                    } else {
+                        let mut options = vec![(delivery::FIXED, l.t(delivery::FIXED))];
+                        if delivery::existing(&self.original) == delivery::KEEP {
+                            options.push((delivery::KEEP, l.t(delivery::KEEP)));
+                        }
+                        if self.current_session.is_some() {
+                            options.push((delivery::CURRENT, l.t(delivery::CURRENT)));
+                        }
+                        options.push((delivery::FRESH, l.t(delivery::FRESH)));
+                        if !options.iter().any(|(k, _)| *k == self.delivery) {
+                            self.delivery = delivery::existing(&self.original);
+                        }
+                        ui.select(&mut self.delivery, &options).w(275);
+                        let hint = match self.delivery {
+                            delivery::FIXED => "task_fixed_hint",
+                            delivery::FRESH => "task_fresh_hint",
+                            _ => "task_current_hint",
+                        };
+                        ui.text(l.t(hint)).muted().text_size(12).w_fill();
+                    }
                     label(ui, "task_directory");
                     let paths = rows(&self.original["cwds"])
                         .iter()

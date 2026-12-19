@@ -449,9 +449,14 @@ impl Turn<'_> {
                         continue;
                     }
                     Err(e) => Err(
-                        if ["route_invalid", "review_workspace", "review_invalid"]
-                            .iter()
-                            .any(|k| e == l.t(k))
+                        if [
+                            "route_invalid",
+                            "review_workspace",
+                            "review_invalid",
+                            "task_target_error",
+                        ]
+                        .iter()
+                        .any(|k| e == l.t(k))
                         {
                             e
                         } else {

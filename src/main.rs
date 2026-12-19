@@ -607,6 +607,7 @@ impl App for Deck {
                             } else if self.selected.is_none() {
                                 self.welcome(ui, w, h);
                             } else {
+                                self.mark_schedule_seen(self.selected.unwrap());
                                 let chat = &mut self.data.chats[self.selected.unwrap()];
                                 chat.live.unread = false;
                                 let id = chat.live.id;

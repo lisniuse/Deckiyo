@@ -15,11 +15,17 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         tools = {item["function"]["name"] for item in data.get("tools", [])}
-        assert {"request_user_input", "pilotdeck_schedule", "pilotdeck_skill",
-                "pilotdeck_mcp", "pilotdeck_model"} <= tools, tools
+        schedules = "--schedules" in sys.argv
+        if not schedules:
+            assert {"request_user_input", "pilotdeck_schedule", "pilotdeck_skill",
+                    "pilotdeck_mcp", "pilotdeck_model"} <= tools, tools
         text = json.dumps(data["messages"])
         replies = [m for m in data["messages"] if m["role"] == "tool"]
-        if "deny-question" in text:
+        if schedules:
+            assert "schedule-fixture" in text
+            count = sum(m["role"] == "assistant" for m in data["messages"])
+            delta, finish = dict(content=f"Report {count+1}"), "stop"
+        elif "deny-question" in text:
             assert "bash" in tools and "read" in tools, tools
             if replies:
                 assert "declined" in str(replies[-1])
@@ -36,7 +42,7 @@ class Model(BaseHTTPRequestHandler):
             assert "scheduled" in text and "edit" in tools
         else:
             assert "read" in tools and "edit" not in tools and "shell" not in tools
-        if "deny-question" in text:
+        if schedules or "deny-question" in text:
             pass
         elif "resume-question" in text:
             delta, finish = dict(content="resumed"), "stop"
@@ -91,7 +97,9 @@ def main():
             exe = next(obj["executable"] for obj in map(json.loads, build.splitlines())
                        if obj.get("executable") and obj["target"]["name"] == "pilotdeck")
             try:
-                result = subprocess.run([exe, "--ignored", "--exact", "questions::tests::native_questions",
+                target = ("manage::tests::native_delivery" if "--schedules" in sys.argv
+                          else "questions::tests::native_questions")
+                result = subprocess.run([exe, "--ignored", "--exact", target,
                                         "--nocapture"], env=env, cwd=root, capture_output=True)
                 print((result.stdout + result.stderr).decode("utf8", "replace"), flush=True)
                 return result.returncode

@@ -169,7 +169,6 @@ pub struct Deck {
     pub hub: crate::hub::Hub,
     pub center: crate::manage::Center,
     pub native_bar: bool,
-    lock: Option<fs::File>,
     pub file: Option<PathBuf>,
     pub selected: Option<usize>,
     pub history_action: Option<crate::history::HistoryAction>,
@@ -203,67 +202,43 @@ pub struct Deck {
     pub send_icon: Bitmap,
 }
 impl Deck {
-    pub fn load() -> Self {
+    pub fn load(dir: PathBuf) -> Self {
         let mut app = Self::new();
-        if let Some(dir) = env::home_dir().map(|p| p.join(".pilot-deck")) {
-            let lock = fs::create_dir_all(&dir).and_then(|_| {
-                fs::OpenOptions::new()
-                    .create(true)
-                    .truncate(false)
-                    .write(true)
-                    .open(dir.join("instance.lock"))
-            });
-            match lock {
-                Ok(lock) if lock.try_lock().is_ok() => app.lock = Some(lock),
-                Ok(_) => {
-                    app.notice = app.data.lang.t("already_running").into();
-                    app.probe();
-                    return app;
-                }
-                Err(_) => {
-                    app.notice = app.data.lang.t("save_fail").into();
-                    app.probe();
-                    return app;
-                }
-            }
-            match (
-                read::<Store>(dir.join("config.json")),
-                read::<Vec<Chat>>(dir.join("history.json")),
-                read::<std::collections::BTreeMap<String, String>>(dir.join("titles.json")),
-            ) {
-                (Ok(mut config), Ok(chats), Ok(titles)) => {
-                    app.titles = titles;
-                    crate::chrome::migrate(&mut config);
-                    config.chats = chats;
-                    for chat in &mut config.chats {
-                        if let Some(last) = chat.turns.last_mut()
-                            && last.error.is_empty()
-                            && last.answer.is_empty()
-                        {
-                            last.error = config.lang.t("safe_close").into();
-                        }
-                    }
-                    if !config.exe.is_file() {
-                        let detected = locate();
-                        if detected.is_file() {
-                            config.exe = detected;
-                        }
-                    }
-                    app.data = config;
-                    app.file = Some(dir);
-                    if let Some(workspace) = env::args_os()
-                        .nth(1)
-                        .map(PathBuf::from)
-                        .filter(|p| p.is_dir())
+        match (
+            read::<Store>(dir.join("config.json")),
+            read::<Vec<Chat>>(dir.join("history.json")),
+            read::<std::collections::BTreeMap<String, String>>(dir.join("titles.json")),
+        ) {
+            (Ok(mut config), Ok(chats), Ok(titles)) => {
+                app.titles = titles;
+                crate::chrome::migrate(&mut config);
+                config.chats = chats;
+                for chat in &mut config.chats {
+                    if let Some(last) = chat.turns.last_mut()
+                        && last.error.is_empty()
+                        && last.answer.is_empty()
                     {
-                        app.data.cwd = env::current_dir().unwrap_or_default().join(workspace);
+                        last.error = config.lang.t("safe_close").into();
                     }
-                    app.save();
                 }
-                _ => app.notice = app.data.lang.t("bad_load").into(),
+                if !config.exe.is_file() {
+                    let detected = locate();
+                    if detected.is_file() {
+                        config.exe = detected;
+                    }
+                }
+                app.data = config;
+                app.file = Some(dir);
+                if let Some(workspace) = env::args_os()
+                    .nth(1)
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+                {
+                    app.data.cwd = env::current_dir().unwrap_or_default().join(workspace);
+                }
+                app.save();
             }
-        } else {
-            app.notice = app.data.lang.t("missing_home").into();
+            _ => app.notice = app.data.lang.t("bad_load").into(),
         }
         app.probe();
         app.sync_history();
@@ -275,7 +250,6 @@ impl Deck {
             hub: Default::default(),
             center: Default::default(),
             native_bar: false,
-            lock: None,
             file: None,
             selected: None,
             history_action: None,

@@ -123,6 +123,7 @@ impl Tray {
 
 #[derive(Default)]
 pub struct Desktop {
+    pub instance: Option<crate::instance::Instance>,
     tray: Option<Tray>,
     pub waker: Option<Waker>,
     pub hidden: bool,
@@ -166,8 +167,16 @@ impl Deck {
         }
         self.manage_tick(app.waker());
         self.update_banner(app);
-        let mut intent = (app.reopened() | std::mem::take(&mut self.notifications.show_main))
-            .then_some(Action::Show);
+        let activation = self
+            .desktop
+            .instance
+            .as_ref()
+            .and_then(|instance| instance.activation(app.waker()));
+        let token = activation.as_ref().and_then(|a| a.activation_token());
+        let mut intent = (app.reopened()
+            | std::mem::take(&mut self.notifications.show_main)
+            | activation.is_some())
+        .then_some(Action::Show);
         if let Some(tray) = &self.desktop.tray {
             for action in tray.actions.try_iter() {
                 intent = Some(action);
@@ -182,9 +191,12 @@ impl Deck {
                 self.desktop.hidden = false;
                 self.desktop.pending = None;
                 if app.windows().contains(&Window::MAIN) {
-                    app.focus_window(Window::MAIN);
+                    app.focus_window_with_token(Window::MAIN, token);
                 } else {
                     app.open_window(Window::MAIN, crate::window_options(self));
+                    if token.is_some() {
+                        app.focus_window_with_token(Window::MAIN, token);
+                    }
                 }
             }
             Some(Action::Hide) if !self.desktop.hidden => {

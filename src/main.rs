@@ -9,6 +9,7 @@ mod engine;
 mod history;
 mod hub;
 mod i18n;
+mod instance;
 mod manage;
 mod markdown_view;
 mod notifications;
@@ -43,10 +44,18 @@ fn appearance(dark: bool) -> Appearance {
         Appearance::Light
     }
 }
-fn main() -> Result<(), cpui::Error> {
-    let mut app = Deck::load();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::home_dir()
+        .ok_or_else(|| std::io::Error::other(Lang::default().t("missing_home")))?
+        .join(".pilot-deck");
+    let Some(instance) = instance::Instance::acquire(&dir)? else {
+        return Ok(());
+    };
+    let mut app = Deck::load(dir);
+    app.desktop.instance = Some(instance);
     app.native_bar = app.data.system_chrome;
-    cpui::run(window_options(&app), app)
+    cpui::run(window_options(&app), app)?;
+    Ok(())
 }
 fn window_options(app: &Deck) -> Options {
     Options::new("PilotDeck")

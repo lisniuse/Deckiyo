@@ -626,6 +626,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpui-desktop"
+version = "0.4.0"
+source = "git+https://github.com/DEEIX-AI/cpui.git?rev=94b8bceba0b63baa50e8d17d9b64105c73dea143#94b8bceba0b63baa50e8d17d9b64105c73dea143"
+dependencies = [
+ "async-channel",
+ "cpui",
+ "futures-lite",
+ "libc",
+ "objc2 0.6.5",
+ "windows",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "cpui-icons"
 version = "0.4.0"
 source = "git+https://github.com/DEEIX-AI/cpui.git?rev=94b8bceba0b63baa50e8d17d9b64105c73dea143#94b8bceba0b63baa50e8d17d9b64105c73dea143"
@@ -1940,6 +1955,7 @@ name = "pilotdeck"
 version = "0.2.0"
 dependencies = [
  "cpui",
+ "cpui-desktop",
  "flate2",
  "getrandom 0.4.4",
  "libc",

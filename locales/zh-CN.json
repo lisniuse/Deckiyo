@@ -81,7 +81,6 @@
   "edit_accept": "开启编辑",
   "missing_home": "找不到用户目录，无法保存。",
   "licenses": "第三方声明",
-  "already_running": "PilotDeck 已在运行。请切换到已打开的窗口。",
   "safe_close": "上次任务未正常结束，请确认工作区状态。",
   "workspace_title": "当前工作区",
   "day": "晴昼",
@@ -469,5 +468,11 @@
   "thu_label": "周四",
   "fri_label": "周五",
   "sat_label": "周六",
-  "sun_label": "周日"
+  "sun_label": "周日",
+  "skill_connect": "连接管理",
+  "skill_connect_install": "连接后安装技能",
+  "skill_local": "本地技能",
+  "skill_local_empty": "当前项目和用户目录中没有找到 SKILL.md。连接管理可查看 CodeWhale 识别的其他技能。",
+  "skill_service_note": "查看本地文件无需连接。管理技能会启动 CodeWhale 本地服务，加载实际启用状态和插件技能，同时可能执行已有的定时任务并产生费用。",
+  "skill_unreadable": "无法读取此技能文件，请刷新列表后重试。"
 }

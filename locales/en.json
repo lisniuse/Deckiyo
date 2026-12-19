@@ -81,7 +81,6 @@
   "edit_accept": "Enable editing",
   "missing_home": "No home directory. Saving is unavailable.",
   "licenses": "Third-party notices",
-  "already_running": "PilotDeck is running. Switch to the open window.",
   "safe_close": "Previous task interrupted. Check the workspace.",
   "workspace_title": "Current workspace",
   "day": "Daylight",
@@ -469,5 +468,11 @@
   "thu_label": "Thu",
   "fri_label": "Fri",
   "sat_label": "Sat",
-  "sun_label": "Sun"
+  "sun_label": "Sun",
+  "skill_connect": "Connect to manage",
+  "skill_connect_install": "Connect to install a skill",
+  "skill_local": "Local skills",
+  "skill_local_empty": "No SKILL.md files found in this project or your user directory. Connect to see other skills available to CodeWhale.",
+  "skill_service_note": "Local files can be read offline. To manage skills, start the local CodeWhale service. It loads activation states and plugin skills, and can run enabled schedules that incur charges.",
+  "skill_unreadable": "This skill file is unavailable. Refresh the list and try again."
 }

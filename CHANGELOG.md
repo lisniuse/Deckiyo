@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reopen the existing PilotDeck window on repeat launches, including when minimized to the tray.
+- Browse local skill descriptions and instructions without starting CodeWhale or its scheduler.
+
 - Manage skills, MCP servers and scheduled tasks through CodeWhale from the sidebar.
 - Show line numbers and theme-aware syntax colors in Markdown code blocks.
 - Add separate completion banners and sound preferences for conversations and scheduled tasks.

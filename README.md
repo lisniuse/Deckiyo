@@ -22,14 +22,14 @@ PilotDeck uses Rust and CPUI to render the interface directly on the CPU. The de
 
 | Windows x64 release build | Measured result |
 | --- | ---: |
-| Executable size | **12.88 MiB** |
-| Time to a visible main window | **199 ms** median |
-| Idle working set | **31.34 MiB** median |
+| Executable size | **13.02 MiB** |
+| Time to a visible main window | **202 ms** median |
+| Idle working set | **31.41 MiB** median |
 
 <details>
 <summary>How we measured it</summary>
 
-We measured the unreleased 0.2.0 build on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 153 to 274 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
+We measured the unreleased 0.2.0 build on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 168 to 236 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
 
 To reproduce the measurement, build in release mode and run [the benchmark](scripts/measure-windows.ps1) in PowerShell 7 on Windows.
 
@@ -70,13 +70,15 @@ Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths,
 
 ![Project groups, matching snippets and a Markdown conversation preview](docs/screenshots/search-en.png)
 
+Launching PilotDeck again with the same profile brings the existing window forward, including from the tray. Your workspace and unsent draft stay in place.
+
 ## Skills, MCP and scheduled tasks
 
-- **Skills** lists the skills CodeWhale can see in the workspace. Read a skill before enabling it. Install from a trusted source, inspect, update or remove managed skills.
+- **Skills** opens a searchable local list of project, user and bundled skills. Click a card to read its instructions offline. **Connect to manage** loads the effective list from CodeWhale, including plugin skills and activation states. Connect before enabling, updating or removing skills.
 - **MCP servers** lets you add HTTP, SSE and local stdio servers, test connections, browse tools and enable or remove servers. Changes go directly to CodeWhale. Supply an environment variable name for bearer authentication.
 - **Scheduled tasks** supports one-time, hourly, daily, weekly and cron schedules. New tasks start paused unless you enable them. You can edit, pause, resume, run once or review past runs.
 
-Skills and schedules share a CodeWhale service on an authenticated loopback port. Starting it can run enabled tasks and incur provider charges. Choose **Connect this workspace at launch** to start it with PilotDeck. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.
+Skill management and schedules share a CodeWhale service on an authenticated loopback port. Starting it can run enabled tasks and incur provider charges. Choose **Connect this workspace at launch** to start it with PilotDeck. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.
 
 Under **Settings → General → Task notifications**, choose a desktop banner and sound independently. The banner is on by default and omits message text. Sound is off by default. Linux sound playback requires a system audio player such as `canberra-gtk-play`, `pw-play` or `paplay`.
 

@@ -18,8 +18,28 @@ fn management_views() {
         }
         preview(canvas, id);
     };
-    app.hub.page = SKILLS;
+    app.hub.page = TASKS;
     draw(&mut ctx, &mut canvas, &mut app, "connect");
+    app.hub.page = SKILLS;
+    app.center.current = SKILLS;
+    app.center.items = vec![
+        json!({"name":"review","description":"检查当前工作区的修改，标出可能引入的缺陷和缺少的测试。","local_scope":"skill_project","id":"project"}),
+        json!({"name":"release-notes","description":"按版本整理变更记录，生成中文和英文发布说明。","local_scope":"skill_global","id":"global"}),
+        json!({"name":"workspace-guide","description":"快速了解项目的目录结构、开发约定和常用操作。","local_scope":"skill_builtin","id":"builtin"}),
+    ];
+    draw(&mut ctx, &mut canvas, &mut app, "skilllocal");
+    assert!(app.center.runtime.is_none());
+    click_control(&mut ctx, &mut canvas, &mut app, "skill_connect");
+    assert_eq!(app.center.pending.as_ref().unwrap().verb, "skill_connect");
+    click_control(&mut ctx, &mut canvas, &mut app, "cancel");
+    assert!(app.center.runtime.is_none() && app.center.pending.is_none());
+    click_control(&mut ctx, &mut canvas, &mut app, "skill_install");
+    assert_eq!(
+        app.center.pending.as_ref().unwrap().verb,
+        "skill_connect_install"
+    );
+    click_control(&mut ctx, &mut canvas, &mut app, "cancel");
+    assert!(app.center.runtime.is_none() && app.center.pending.is_none());
     app.center.fixture = true;
     for (page, data) in [
         (
@@ -65,6 +85,42 @@ fn native_management() {
     assert_eq!(history::home().unwrap(), root.join(".codewhale"));
     assert_eq!(std::env::home_dir().unwrap(), root);
     let l = Lang::En;
+    // This must work even if the selected executable does not exist.
+    let dir = root.join(".codewhale/skills/.system/readme");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: readme\ndescription: Local skill\n---\n# Offline",
+    )
+    .unwrap();
+    let mut app = Deck::new();
+    app.data.cwd = root.clone();
+    app.data.exe = root.join("missing-codewhale");
+    app.hub.page = SKILLS;
+    let mut theme = theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(740., 550., 1.).unwrap();
+    let settle = |ctx: &mut Context, app: &mut Deck, canvas: &mut Offscreen| {
+        for _ in 0..200 {
+            ctx.frame(canvas, app);
+            if app.center.busy.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..3 {
+            ctx.frame(canvas, app);
+        }
+        assert!(app.center.error.is_empty());
+        assert!(app.center.runtime.is_none());
+    };
+    settle(&mut ctx, &mut app, &mut canvas);
+    assert_eq!(app.center.items.len(), 1);
+    assert_eq!(app.center.items[0]["local_scope"], "skill_builtin");
+    click_control(&mut ctx, &mut canvas, &mut app, "skill_read");
+    settle(&mut ctx, &mut app, &mut canvas);
+    assert_eq!(app.center.detail.as_ref().unwrap().1["body"], "# Offline");
     let mock = json!({"name":"fixture"});
     let op = Action {
         verb: "mcp_add",

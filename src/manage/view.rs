@@ -107,6 +107,75 @@ fn tools(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<A
 fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Action> {
     let t = ui.theme();
     let mut picked = None;
+    if page == SKILLS
+        && let Some(scope) = item["local_scope"].as_str()
+    {
+        let source = l.t(match scope {
+            "skill_project" => "skill_project",
+            "skill_global" => "skill_global",
+            _ => "skill_builtin",
+        });
+        let (_, response) = ui
+            .row()
+            .w_fill()
+            .p(15)
+            .gap(14)
+            .rounded(10)
+            .border(1, t.border)
+            .bg(t.surface)
+            .hover(|s| s.bg(t.muted))
+            .children_with_response(|ui| {
+                ui.row()
+                    .size(36, 36)
+                    .rounded(10)
+                    .bg(chrome::selected(t))
+                    .justify_center()
+                    .children(|ui| {
+                        ui.icon(if scope == "skill_project" {
+                            I::Folder
+                        } else if scope == "skill_builtin" {
+                            I::Sparkle
+                        } else {
+                            I::Package
+                        })
+                        .size(19)
+                        .text_color(t.ring);
+                    });
+                ui.column().w_fill().gap(6).children(|ui| {
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text(val(item, "name"))
+                            .font_semibold()
+                            .text_size(15)
+                            .w_fill()
+                            .truncate();
+                        ui.row().px(8).h(22).bg(t.muted).rounded(6).children(|ui| {
+                            ui.text(source).muted().text_size(12);
+                        });
+                    });
+                    ui.text(val(item, "description"))
+                        .muted()
+                        .w_fill()
+                        .text_size(13)
+                        .line_height(20)
+                        .line_clamp(2);
+                });
+                if ui
+                    .button(l.t("skill_read"))
+                    .icon(I::ChevronRight)
+                    .icon_only()
+                    .ghost()
+                    .tooltip(l.t("skill_read"))
+                    .disabled(busy)
+                    .clicked()
+                {
+                    picked = Some(action("skill_read", item));
+                }
+            });
+        if !busy && hit(ui, response) {
+            picked = Some(action("skill_read", item));
+        }
+        return picked;
+    }
     ui.column()
         .w_fill()
         .px(16)
@@ -290,8 +359,10 @@ impl Deck {
         if c.current != page || c.root != self.data.cwd || c.exe != self.data.exe {
             c.load(page, &self.data, ui.waker());
         }
-        let busy = c.busy.is_some();
-        let ready = page == MCP || c.ready();
+        let offline = page == SKILLS && !c.ready();
+        let connecting = offline && c.runtime.as_ref().is_some_and(|r| r.api.is_none());
+        let busy = c.busy.is_some() || connecting;
+        let ready = page != TASKS || c.ready();
         let mut remember = self.data.runtime_workspace.as_ref() == Some(&self.data.cwd);
         let initial = remember;
         let mut pick = None;
@@ -330,7 +401,11 @@ impl Deck {
                     .disabled(busy)
                     .clicked()
                 {
-                    c.edit = Some(Editor::new(page, V::Null));
+                    if offline {
+                        pick = Some(action("skill_connect_install", &V::Null));
+                    } else {
+                        c.edit = Some(Editor::new(page, V::Null));
+                    }
                 }
             }
         });
@@ -411,7 +486,17 @@ impl Deck {
                     .muted()
                     .w_fill()
                     .truncate();
-                if page != MCP {
+                if offline {
+                    if ui
+                        .button(l.t("skill_connect"))
+                        .small()
+                        .icon(I::Link)
+                        .disabled(busy)
+                        .clicked()
+                    {
+                        pick = Some(action("skill_connect", &V::Null));
+                    }
+                } else if page != MCP {
                     ui.checkbox(&mut remember, l.t("runtime_auto"));
                     if icon(ui, I::Power, l.t("runtime_stop")) && !busy {
                         pick = Some(action("runtime_stop", &V::Null));
@@ -435,9 +520,13 @@ impl Deck {
                         }
                     })
                     .count();
-                ui.text(format!("{n} / {}  {}", c.items.len(), l.t("manage_active")))
-                    .text_size(12)
-                    .muted();
+                ui.text(if offline {
+                    format!("{}  ·  {}", l.t("skill_local"), c.items.len())
+                } else {
+                    format!("{n} / {}  {}", c.items.len(), l.t("manage_active"))
+                })
+                .text_size(12)
+                .muted();
             });
             let q = c.query.trim().to_lowercase();
             ui.key((page, &q), |ui| {
@@ -457,6 +546,9 @@ impl Deck {
                                 pick = Some(op);
                             }
                         });
+                    }
+                    if !found && busy {
+                        ui.text(l.t("loading")).muted();
                     }
                     if !found && !busy {
                         ui.column()
@@ -482,6 +574,7 @@ impl Deck {
                                     ui.text(l.t(match page {
                                         MCP => "mcp_note",
                                         TASKS => "task_note",
+                                        _ if offline => "skill_local_empty",
                                         _ => "skill_note",
                                     }))
                                     .w_fill()
@@ -532,22 +625,46 @@ impl Deck {
                 _ if c.current == TASKS => "task_note",
                 _ => "skill_note",
             });
+            let connect = matches!(a.verb, "skill_connect" | "skill_connect_install");
             let name = val(&a.item, "name");
+            let message = if connect {
+                let mut note =
+                    format!("{}\n{}", self.data.cwd.display(), l.t("skill_service_note"));
+                if c.runtime.is_some() {
+                    note.push('\n');
+                    note.push_str(l.t("runtime_switch_hint"));
+                }
+                note
+            } else {
+                format!("{name}\n{info}")
+            };
             let alert = ui
                 .alert_dialog("manage-confirm", title)
-                .description(format!("{name}\n{info}"))
-                .confirm(l.t("apply"))
+                .description(message)
+                .confirm(l.t(if connect { "runtime_start" } else { "apply" }))
                 .cancel(l.t("cancel"))
                 .confirmed();
             if alert {
                 let op = c.pending.take().unwrap();
                 match op.verb {
+                    "skill_connect" | "skill_connect_install" => {
+                        let switching = c.runtime.is_some();
+                        c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
+                        c.install_after_connect =
+                            c.runtime.is_some() && op.verb == "skill_connect_install";
+                        if switching && self.data.runtime_workspace.take().is_some() {
+                            self.save_preferences();
+                        }
+                    }
                     "runtime_switch" | "runtime_stop" => {
                         c.watcher = None;
                         c.runtime = None;
                         c.items.clear();
                         if op.verb == "runtime_switch" {
                             c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
+                        }
+                        if c.current == SKILLS && op.verb == "runtime_stop" {
+                            c.dispatch(action("load", &V::Null), ui.waker(), l);
                         }
                         if self.data.runtime_workspace.take().is_some() {
                             self.save_preferences();

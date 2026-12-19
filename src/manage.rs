@@ -1,5 +1,6 @@
 //! Task-specific controls over CodeWhale's own skill, MCP and automation stores.
 mod editor;
+mod local;
 mod runtime;
 mod view;
 
@@ -50,6 +51,7 @@ pub struct Center {
     runtime: Option<Server>,
     watcher: Option<Watch>,
     started: bool,
+    install_after_connect: bool,
     #[cfg(test)]
     fixture: bool,
     current: &'static str,
@@ -250,13 +252,14 @@ impl Center {
         self.root = s.cwd.clone();
         self.exe = s.exe.clone();
         self.items.clear();
+        self.install_after_connect = false;
         self.query.clear();
         self.detail = None;
         self.pending = None;
         self.edit = None;
         self.error.clear();
         self.busy = None;
-        if page == MCP || self.ready() {
+        if page == MCP || page == SKILLS || self.ready() {
             self.dispatch(action("load", &V::Null), wake, s.lang);
         }
     }
@@ -275,12 +278,21 @@ impl Center {
         self.error.clear();
         self.op = a.verb;
         let (page, exe, root) = (self.current, self.exe.clone(), self.root.clone());
-        let api = self.runtime.as_ref().and_then(|r| r.api.clone());
+        let api = self
+            .runtime
+            .as_ref()
+            .filter(|r| r.root == root && r.exe == exe)
+            .and_then(|r| r.api.clone());
         thread::spawn(move || {
             let result = if page == MCP {
                 mcp(&exe, &root, &a, l)
+            } else if page == SKILLS && a.verb == "skill_read" && a.item["local_scope"].is_string()
+            {
+                local::detail(&root, history::home().as_deref(), &a.item, l)
             } else if let Some(api) = api {
                 manage(&api, page, &a, l)
+            } else if page == SKILLS && a.verb == "load" {
+                Ok(local::catalog(&root, history::home().as_deref()))
             } else {
                 Err(l.t("runtime_error").into())
             };
@@ -307,7 +319,15 @@ impl Center {
             Ok(_) if self.op == "mcp_check" => return Some(l.t("mcp_ok")),
             Ok(data) => {
                 self.items = rows(&data).to_vec();
-                self.edit = None;
+                if self.op == "load"
+                    && self.current == SKILLS
+                    && self.ready()
+                    && std::mem::take(&mut self.install_after_connect)
+                {
+                    self.edit = Some(editor::Editor::new(SKILLS, V::Null));
+                } else if self.op != "load" {
+                    self.edit = None;
+                }
                 if self.op != "load" {
                     return Some(l.t(if self.op == "task_run" {
                         "task_started"
@@ -340,6 +360,13 @@ impl Deck {
             Some(Event::Failed) => {
                 c.watcher = None;
                 c.runtime = None;
+                c.install_after_connect = false;
+                if c.current == SKILLS {
+                    c.items.clear();
+                    c.edit = None;
+                    c.pending = None;
+                    c.dispatch(action("load", &V::Null), wake, l);
+                }
                 c.error = l.t("runtime_error").into();
                 self.notice = c.error.clone();
             }

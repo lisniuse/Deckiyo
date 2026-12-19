@@ -98,7 +98,9 @@ impl Deck {
 
     pub fn effort_picker(&mut self, ui: &mut Ui<'_>, w: f32) {
         let l = self.data.lang;
-        let level = self.effort.or(self.configured_effort);
+        let level = self
+            .current_run()
+            .map_or(self.effort.or(self.configured_effort), |run| run.effort);
         let label = level.map(|e| e.label(l)).unwrap_or(l.t("effort_default"));
         let name = self.model().to_owned();
         let max = if w < 600. {
@@ -122,7 +124,7 @@ impl Deck {
             ui.button(title)
                 .small()
                 .ghost()
-                .disabled(self.job.is_some())
+                .disabled(self.current_run().is_some())
                 .tooltip(format!(
                     "{} · {name}\n{} · {label}",
                     l.t("model"),

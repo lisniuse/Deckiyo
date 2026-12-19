@@ -108,7 +108,7 @@ impl Deck {
         ui.open_dialog("prefs");
     }
     fn action(&mut self, ui: &mut Ui<'_>, act: &'static str) {
-        if self.job.is_some() {
+        if self.any_running() && !matches!(act, "new" | "workspace" | "find") {
             ui.toast(self.data.lang.t("wait"));
             return;
         }
@@ -210,7 +210,28 @@ impl Deck {
                             .font_semibold()
                             .muted();
                         ui.spacer();
-                        if self.syncing.is_some() {
+                        let count = self
+                            .data
+                            .chats
+                            .iter()
+                            .filter(|c| c.live.run.is_some())
+                            .count();
+                        if count > 0 {
+                            ui.row()
+                                .px(7)
+                                .h(21)
+                                .rounded(7)
+                                .bg(chrome::selected(t))
+                                .children(|ui| {
+                                    ui.text(
+                                        l.t("running_chats").replace("{n}", &count.to_string()),
+                                    )
+                                    .text_size(11)
+                                    .font_medium()
+                                    .text_color(t.ring);
+                                });
+                        }
+                        if self.syncing.is_some() || self.refresh_pending {
                             ui.spinner().size(14);
                         } else if ui
                             .button(l.t("refresh"))
@@ -386,7 +407,7 @@ impl Deck {
                         .w_fill()
                         .muted();
                     if let Some(id) = &self.data.chats[i].session
-                        && self.job.is_none()
+                        && self.current_run().is_none()
                         && icon(ui, I::Receipt, l.t("session_receipts"))
                     {
                         self.hub.receipt(ui, &self.data, id);
@@ -396,7 +417,7 @@ impl Deck {
                         .icon(I::Trash)
                         .icon_only()
                         .ghost()
-                        .disabled(self.job.is_some())
+                        .disabled(self.current_run().is_some())
                         .tooltip(l.t("hidden_chat"))
                         .clicked()
                     {
@@ -506,11 +527,11 @@ impl App for Deck {
             ui.toast(self.data.lang.t("saved"));
             self.probe();
         }
-        if self.desktop.exiting && self.job.is_none() {
+        if self.desktop.exiting && !self.any_running() {
             ui.quit();
             return;
         }
-        if self.syncing.is_some() || self.probing.is_some() || self.job.is_some() {
+        if self.syncing.is_some() || self.probing.is_some() || self.any_running() {
             ui.request_repaint_after(Duration::from_millis(45));
         }
         if !self.notice.is_empty() {
@@ -520,14 +541,8 @@ impl App for Deck {
             .file_dialog_result("workspace")
             .and_then(|v| v.first())
             .cloned()
-            && self.job.is_none()
         {
-            let draft = std::mem::take(&mut self.draft);
-            self.switch(None);
-            self.draft = draft;
-            self.hub = Default::default();
-            self.data.cwd = p;
-            self.save();
+            self.change_workspace(p);
         }
         if let Some(p) = ui.file_dialog_result("binary").and_then(|v| v.first()) {
             self.edit_exe = p.to_string_lossy().into_owned();
@@ -626,7 +641,10 @@ impl App for Deck {
                             } else if self.selected.is_none() {
                                 self.welcome(ui, w, h);
                             } else {
-                                self.conversation(ui, w, h);
+                                let chat = &mut self.data.chats[self.selected.unwrap()];
+                                chat.live.unread = false;
+                                let id = chat.live.id;
+                                ui.key(("conversation", id), |ui| self.conversation(ui, w, h));
                             }
                         });
                     if show && slide >= 0.999 {

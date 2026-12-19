@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     sync::mpsc::{self, Receiver},
     thread,
     time::Instant,
@@ -24,8 +25,47 @@ pub struct Turn {
     pub model: String,
     pub mode: Mode,
 }
+// The receiver travels with its conversation even before CodeWhale assigns
+// a session ID. Moving a row to the top must never redirect a stream.
+pub struct RunningTurn {
+    pub job: Job,
+    pub started: Instant,
+    pub recalling: bool,
+    pub effort: Option<crate::effort::Effort>,
+}
+impl RunningTurn {
+    pub fn new(job: Job, effort: Option<crate::effort::Effort>) -> Self {
+        Self {
+            job,
+            started: Instant::now(),
+            recalling: false,
+            effort,
+        }
+    }
+}
+pub struct Live {
+    pub id: u64,
+    pub run: Option<RunningTurn>,
+    pub draft: String,
+    pub unread: bool,
+    pub draft_only: bool,
+}
+impl Default for Live {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            run: None,
+            draft: String::new(),
+            unread: false,
+            draft_only: false,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub struct Chat {
+    #[serde(skip)]
+    pub live: Live,
     #[serde(default)]
     pub stamp: u64,
     #[serde(default)]
@@ -187,16 +227,15 @@ pub struct Deck {
     pub updates: crate::updates::Updates,
     pub app_update: crate::app_update::Updater,
     pub probing: Option<Receiver<engine::Probe>>,
-    pub job: Option<Job>,
-    pub started: Instant,
+    new_drafts: std::collections::HashMap<PathBuf, String>,
     pub notice: String,
     pub edit_exe: String,
     pub prefs: crate::preferences::Preferences,
     pub routes: crate::routes::Routes,
     pub syncing: Option<Receiver<Vec<Chat>>>,
+    pub refresh_pending: bool,
     pub desktop: crate::tray::Desktop,
     pub notifications: crate::notifications::Notifications,
-    pub recalling: bool,
     pub logo: Bitmap,
     pub whale: Bitmap,
     pub send_icon: Bitmap,
@@ -268,16 +307,15 @@ impl Deck {
             updates: Default::default(),
             app_update: Default::default(),
             probing: None,
-            job: None,
-            started: Instant::now(),
+            new_drafts: Default::default(),
             notice: String::new(),
             edit_exe: String::new(),
             prefs: Default::default(),
             routes: Default::default(),
             syncing: None,
+            refresh_pending: false,
             desktop: Default::default(),
             notifications: Default::default(),
-            recalling: false,
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
             whale: Bitmap::from_png(include_bytes!("../assets/whale.png")).unwrap(),
             // CPUI button icons take bitmaps. This is the 4x rendering of send.svg.
@@ -315,7 +353,7 @@ impl Deck {
                     .data
                     .chats
                     .iter()
-                    .filter(|ch| !ch.external)
+                    .filter(|ch| !ch.external && !ch.live.draft_only)
                     .collect::<Vec<_>>(),
             )
         };
@@ -334,7 +372,20 @@ impl Deck {
         }
         true
     }
+    pub fn current_run(&self) -> Option<&RunningTurn> {
+        self.selected
+            .and_then(|i| self.data.chats[i].live.run.as_ref())
+    }
+    pub fn any_running(&self) -> bool {
+        self.data.chats.iter().any(|c| c.live.run.is_some())
+    }
     pub fn mode(&self) -> Mode {
+        if let Some(i) = self.selected
+            && self.data.chats[i].live.run.is_some()
+            && let Some(turn) = self.data.chats[i].turns.last()
+        {
+            return turn.mode;
+        }
         self.mode_override.unwrap_or(self.data.default_mode)
     }
     // A default is a client preference. Do not rewrite the engine config or chat history.
@@ -347,8 +398,11 @@ impl Deck {
         self.mode_override = None;
     }
     pub fn switch(&mut self, idx: Option<usize>) {
-        if self.job.is_some() {
-            return;
+        if let Some(i) = self.selected {
+            self.data.chats[i].live.draft = std::mem::take(&mut self.draft);
+        } else if idx.is_some() && !self.draft.is_empty() {
+            self.new_drafts
+                .insert(self.data.cwd.clone(), std::mem::take(&mut self.draft));
         }
         if let Some(i) = idx {
             if self.data.cwd != self.data.chats[i].cwd {
@@ -360,11 +414,38 @@ impl Deck {
         self.hub.page = "";
         self.selected = idx;
         self.data.model.clear();
-        self.draft.clear();
+        self.draft = match idx {
+            Some(i) => {
+                let live = &mut self.data.chats[i].live;
+                live.unread = false;
+                std::mem::take(&mut live.draft)
+            }
+            None => self.new_drafts.remove(&self.data.cwd).unwrap_or_default(),
+        };
         self.mode_override = None;
         self.effort = None;
         self.focus = true;
         self.end = true;
+    }
+    pub fn change_workspace(&mut self, path: PathBuf) {
+        // A new-chat draft can be moved to another project. A follow-up
+        // draft belongs to its original conversation.
+        let draft = if self.selected.is_none() {
+            std::mem::take(&mut self.draft)
+        } else {
+            String::new()
+        };
+        let old_workspace = std::mem::replace(&mut self.data.cwd, path);
+        self.switch(None);
+        if !draft.is_empty() {
+            if self.draft.is_empty() {
+                self.draft = draft;
+            } else {
+                self.new_drafts.insert(old_workspace, draft);
+            }
+        }
+        self.hub = Default::default();
+        self.save();
     }
     pub fn model(&self) -> &str {
         if self.data.model.is_empty()
@@ -384,7 +465,7 @@ impl Deck {
         }
     }
     pub fn send(&mut self) {
-        if self.job.is_some() || self.draft.trim().is_empty() {
+        if self.desktop.exiting || self.current_run().is_some() || self.draft.trim().is_empty() {
             return;
         }
         if !self.data.cwd.is_dir() {
@@ -395,6 +476,17 @@ impl Deck {
             self.notice = self.data.lang.t("missing_exe").into();
             return;
         }
+        if let Some(i) = self.selected
+            && let Some(id) = &self.data.chats[i].session
+            && self
+                .data
+                .chats
+                .iter()
+                .any(|c| c.live.run.is_some() && c.session.as_ref() == Some(id))
+        {
+            self.notice = self.data.lang.t("wait").into();
+            return;
+        }
         let mode = self.mode();
         let prompt = self.draft.clone();
         let model = self.model().to_string();
@@ -402,13 +494,8 @@ impl Deck {
             self.data.chats.remove(i)
         } else {
             Chat {
-                title: short(
-                    prompt
-                        .lines()
-                        .next()
-                        .unwrap_or(self.data.lang.t("empty_draft")),
-                    35,
-                ),
+                live: Default::default(),
+                title: String::new(),
                 cwd: self.data.cwd.clone(),
                 session: None,
                 provider: self.routes.active.clone(),
@@ -421,7 +508,16 @@ impl Deck {
         if chat.provider.is_empty() {
             chat.provider = self.routes.active.clone();
         }
-        self.job = Some(Job::start(
+        if chat.turns.is_empty() {
+            chat.title = short(
+                prompt
+                    .lines()
+                    .next()
+                    .unwrap_or(self.data.lang.t("empty_draft")),
+                35,
+            );
+        }
+        let job = Job::start(
             Request {
                 provider: if chat.session.is_some() {
                     chat.provider.clone()
@@ -442,8 +538,19 @@ impl Deck {
                 prompt: prompt.clone(),
             },
             self.desktop.waker.clone(),
+        );
+        chat.live.run = Some(RunningTurn::new(
+            job,
+            self.effort.or(self.configured_effort),
         ));
-        self.started = Instant::now();
+        chat.live.unread = false;
+        chat.live.draft_only = false;
+        self.search.invalidate();
+        // A scan taken before this turn could replace its result after it
+        // finishes. Re-scan once all processes have drained instead.
+        if self.syncing.take().is_some() {
+            self.refresh_pending = true;
+        }
         chat.turns.push(Turn {
             prompt,
             model,
@@ -459,7 +566,12 @@ impl Deck {
         self.save();
     }
     pub fn poll(&mut self) {
-        if self.job.is_none()
+        if self.refresh_pending && !self.any_running() && !self.desktop.exiting {
+            self.refresh_pending = false;
+            self.sync_history();
+        }
+        if self.syncing.is_some()
+            && !self.any_running()
             && self.history_action.is_none()
             && let Some(rx) = &self.syncing
             && let Ok(chats) = rx.try_recv()
@@ -475,56 +587,83 @@ impl Deck {
             self.configured_effort = probe.effort;
             self.probing = None;
         }
-        let Some(job) = &self.job else { return };
-        let chat = &mut self.data.chats[0];
-        let turn = chat.turns.last_mut().unwrap();
-        let mut done = None;
-        let limit = if self.desktop.hidden { usize::MAX } else { 512 };
-        for e in job.rx.try_iter().take(limit) {
-            match e {
-                Event::Text(s) => turn.answer.push_str(&s),
-                Event::Interrupted(id, index) => {
-                    if self.recalling {
-                        self.data
-                            .withdrawn
-                            .entry(id)
-                            .or_default()
-                            .insert(index, crate::history::fingerprint(&turn.prompt));
+        let mut changed = false;
+        let mut completed = false;
+        let mut discard = None;
+        // A bounded batch per conversation prevents one fast stream from
+        // starving the rest. A hidden app wakes at the end of each process.
+        let limit = if self.desktop.hidden || self.desktop.exiting {
+            usize::MAX
+        } else {
+            512
+        };
+        for (i, chat) in self.data.chats.iter_mut().enumerate() {
+            let Some(run) = chat.live.run.as_ref() else {
+                continue;
+            };
+            let turn = chat
+                .turns
+                .last_mut()
+                .expect("a running conversation has a turn");
+            let mut done = None;
+            for _ in 0..limit {
+                let e = match run.job.rx.try_recv() {
+                    Ok(e) => e,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        turn.error = self.data.lang.t("interrupted").into();
+                        Event::End(false)
                     }
-                }
-                Event::Session(s) => chat.session = Some(s),
-                Event::Tool(call) => {
-                    if call.status == crate::activity::Status::Running {
-                        turn.tools.push(call.name.clone());
+                };
+                match e {
+                    Event::Text(s) => turn.answer.push_str(&s),
+                    Event::Interrupted(id, index) => {
+                        if run.recalling {
+                            self.data
+                                .withdrawn
+                                .entry(id)
+                                .or_default()
+                                .insert(index, crate::history::fingerprint(&turn.prompt));
+                        }
                     }
-                    turn.activity.append(call);
-                }
-                Event::Thinking(text) => turn.activity.thinking.push_str(&text),
-                Event::Snapshot(activity) => turn.activity.supplement(activity),
-                Event::Usage(a, b) => turn.usage = Some((a, b)),
-                Event::Error(s) => {
-                    if turn.error.is_empty() {
-                        turn.error = s;
+                    Event::Session(s) => chat.session = Some(s),
+                    Event::Tool(call) => {
+                        if call.status == crate::activity::Status::Running {
+                            turn.tools.push(call.name.clone());
+                        }
+                        turn.activity.append(call);
                     }
-                }
-                Event::End(stopped) => {
-                    turn.activity.finish(stopped);
-                    if stopped {
-                        turn.error = self.data.lang.t("cancelled").into();
-                    } else if turn.error.is_empty() && turn.answer.is_empty() {
-                        turn.error = self.data.lang.t("no_reply").into();
+                    Event::Thinking(text) => turn.activity.thinking.push_str(&text),
+                    Event::Snapshot(activity) => turn.activity.supplement(activity),
+                    Event::Usage(a, b) => turn.usage = Some((a, b)),
+                    Event::Error(s) => {
+                        if turn.error.is_empty() {
+                            turn.error = s;
+                        }
                     }
-                    if !stopped && chat.session.is_none() && !turn.answer.is_empty() {
-                        turn.error = self.data.lang.t("no_session").into();
+                    Event::End(stopped) => {
+                        turn.activity.finish(stopped);
+                        if stopped {
+                            turn.error = self.data.lang.t("cancelled").into();
+                        } else if turn.error.is_empty() && turn.answer.is_empty() {
+                            turn.error = self.data.lang.t("no_reply").into();
+                        }
+                        if !stopped && chat.session.is_none() && !turn.answer.is_empty() {
+                            turn.error = self.data.lang.t("no_session").into();
+                        }
+                        done = Some(stopped);
+                        break;
                     }
-                    done = Some(stopped);
                 }
             }
-        }
-        if let Some(stopped) = done {
-            let completed = !stopped && !self.recalling && turn.error.is_empty();
-            self.job = None;
-            if std::mem::take(&mut self.recalling) && stopped {
+
+            let Some(stopped) = done else { continue };
+            changed = true;
+            let recall = run.recalling && stopped;
+            chat.live.run = None;
+            let selected = self.selected == Some(i);
+            let foreground = selected && self.hub.page.is_empty() && !self.desktop.hidden;
+            if recall {
                 let turn = chat.turns.pop().unwrap();
                 if chat.turns.is_empty() {
                     if let Some(id) = chat.session.take()
@@ -532,25 +671,52 @@ impl Deck {
                     {
                         self.data.hidden.push(id);
                     }
-                    self.data.chats.remove(0);
-                    self.selected = None;
+                    // An off-screen recall keeps a draft row until the user
+                    // returns. It has no session and is never persisted.
+                    chat.external = false;
+                    chat.live.draft_only = true;
+                    if selected && self.history_action.is_none() {
+                        discard = Some(i);
+                    }
                 }
-                let draft = std::mem::replace(&mut self.draft, turn.prompt);
-                let key = if !draft.is_empty() {
-                    self.draft.push_str("\n\n");
-                    self.draft.push_str(&draft);
-                    "recall_draft"
+                let draft = if selected {
+                    &mut self.draft
                 } else {
-                    "recall_done"
+                    &mut chat.live.draft
                 };
-                self.notice = self.data.lang.t(key).into();
-                self.focus = true;
-                self.end = true;
+                let tail = std::mem::replace(draft, turn.prompt);
+                if !tail.is_empty() {
+                    draft.push_str("\n\n");
+                    draft.push_str(&tail);
+                }
+                if foreground {
+                    self.notice = self
+                        .data
+                        .lang
+                        .t(if tail.is_empty() {
+                            "recall_done"
+                        } else {
+                            "recall_draft"
+                        })
+                        .into();
+                    self.focus = true;
+                    self.end = true;
+                }
+            } else {
+                completed |= !stopped && turn.error.is_empty();
+                chat.live.unread = !foreground;
             }
+        }
+        if let Some(i) = discard {
+            self.data.chats.remove(i);
+            self.selected = None;
+        }
+        if changed {
+            self.search.invalidate();
             self.save();
-            if completed {
-                self.notify_complete(false);
-            }
+        }
+        if completed {
+            self.notify_complete(false);
         }
     }
 }

@@ -429,7 +429,7 @@ impl Routes {
 
 impl Deck {
     pub fn open_routes(&mut self, ui: &mut Ui<'_>) {
-        if self.job.is_some() {
+        if self.any_running() {
             ui.toast(self.data.lang.t("wait"));
             return;
         }

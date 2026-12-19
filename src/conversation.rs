@@ -5,7 +5,7 @@ impl Deck {
     pub fn composer(&mut self, ui: &mut Ui<'_>, w: f32, compact: bool) {
         let l = self.data.lang;
         let t = ui.theme();
-        let busy = self.job.is_some();
+        let busy = self.current_run().is_some();
         let modal = [
             "prefs",
             "close-pilotdeck",
@@ -102,8 +102,8 @@ impl Deck {
                             .tooltip(l.t(if busy { "stop" } else { "keys" }))
                             .clicked()
                     });
-                    if clicked && let Some(j) = &self.job {
-                        j.cancel();
+                    if clicked && let Some(run) = self.current_run() {
+                        run.job.cancel();
                     } else if clicked {
                         if self.draft.trim().is_empty() {
                             self.focus = true;
@@ -127,7 +127,7 @@ impl Deck {
     pub fn conversation(&mut self, ui: &mut Ui<'_>, w: f32, h: f32) {
         let l = self.data.lang;
         let t = ui.theme();
-        let busy = self.job.is_some();
+        let busy = self.current_run().is_some();
         let chat = &mut self.data.chats[self.selected.unwrap()];
         let count = chat.turns.len();
         let mut starts = Vec::with_capacity(count);
@@ -161,7 +161,12 @@ impl Deck {
                                     });
                                     if running {
                                         ui.row().w_fill().justify_end().children(|ui| {
-                                            if self.recalling {
+                                            if chat
+                                                .live
+                                                .run
+                                                .as_ref()
+                                                .is_some_and(|run| run.recalling)
+                                            {
                                                 ui.text(l.t("recall_pending"))
                                                     .text_size(12)
                                                     .muted();
@@ -186,7 +191,7 @@ impl Deck {
                                     ui.text(format!(
                                         "{}  {}{}",
                                         l.t("working"),
-                                        self.started.elapsed().as_secs(),
+                                        chat.live.run.as_ref().unwrap().started.elapsed().as_secs(),
                                         l.t("elapsed")
                                     ))
                                     .text_size(12)
@@ -242,9 +247,9 @@ impl Deck {
                 outline::draw(ui, &area, &chat.turns, &starts, l, busy);
             },
         );
-        if recall && let Some(job) = &self.job {
-            self.recalling = true;
-            job.cancel();
+        if recall && let Some(run) = &mut chat.live.run {
+            run.recalling = true;
+            run.job.cancel();
             ui.request_repaint();
         }
         ui.column()

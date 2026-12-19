@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run multiple CodeWhale conversations in parallel. Keep streaming replies, drafts, tool calls, cancellation and withdrawal scoped to their chat.
+
 - Reopen the existing PilotDeck window on repeat launches, including when minimized to the tray.
 - Browse local skill descriptions and instructions without starting CodeWhale or its scheduler.
 

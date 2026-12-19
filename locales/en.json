@@ -315,7 +315,7 @@
   "close_heading": "Close PilotDeck",
   "close_remember": "Remember my choice",
   "close_help": "Use the tray menu to reopen the window after minimizing it to the tray.",
-  "close_active": "Tasks keep running in the tray. Quitting stops active tasks.",
+  "close_active": "All conversations keep running in the tray. Quitting stops every active task.",
   "tray_show": "Show PilotDeck",
   "tray_quit": "Quit PilotDeck",
   "tray_unavailable": "The system tray is unavailable. Quitting stops active tasks.",
@@ -474,5 +474,8 @@
   "skill_local": "Local skills",
   "skill_local_empty": "No SKILL.md files found in this project or your user directory. Connect to see other skills available to CodeWhale.",
   "skill_service_note": "Local files can be read offline. To manage skills, start the local CodeWhale service. It loads activation states and plugin skills, and can run enabled schedules that incur charges.",
-  "skill_unreadable": "This skill file is unavailable. Refresh the list and try again."
+  "skill_unreadable": "This skill file is unavailable. Refresh the list and try again.",
+  "running_chats": "{n} running",
+  "chat_unread": "New activity",
+  "chat_draft": "Unsent draft"
 }

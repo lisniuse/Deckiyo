@@ -315,7 +315,7 @@
   "close_heading": "关闭 PilotDeck",
   "close_remember": "记住我的选择",
   "close_help": "最小化到托盘后，可以从托盘菜单重新打开窗口。",
-  "close_active": "最小化到托盘后任务会继续运行。直接退出会中断正在运行的任务。",
+  "close_active": "最小化到托盘后，所有会话会继续运行。直接退出会停止所有进行中的任务。",
   "tray_show": "显示主窗口",
   "tray_quit": "退出 PilotDeck",
   "tray_unavailable": "系统托盘不可用。退出将中断正在运行的任务。",
@@ -474,5 +474,8 @@
   "skill_local": "本地技能",
   "skill_local_empty": "当前项目和用户目录中没有找到 SKILL.md。连接管理可查看 CodeWhale 识别的其他技能。",
   "skill_service_note": "查看本地文件无需连接。管理技能会启动 CodeWhale 本地服务，加载实际启用状态和插件技能，同时可能执行已有的定时任务并产生费用。",
-  "skill_unreadable": "无法读取此技能文件，请刷新列表后重试。"
+  "skill_unreadable": "无法读取此技能文件，请刷新列表后重试。",
+  "running_chats": "{n} 个运行中",
+  "chat_unread": "有新消息",
+  "chat_draft": "有未发送的草稿"
 }

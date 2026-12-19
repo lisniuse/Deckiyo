@@ -141,8 +141,8 @@ impl Deck {
     }
     fn exit_app(&mut self) {
         self.desktop.exiting = true;
-        if let Some(job) = &self.job {
-            job.cancel();
+        for run in self.data.chats.iter().filter_map(|c| c.live.run.as_ref()) {
+            run.job.cancel();
         }
     }
     pub fn request_window_close(&mut self) -> bool {
@@ -151,7 +151,7 @@ impl Deck {
             || self.data.close_action == CloseAction::Exit
         {
             self.exit_app();
-            return self.job.is_none();
+            return !self.any_running();
         }
         self.desktop.pending = Some(self.data.close_action);
         false
@@ -162,7 +162,7 @@ impl Deck {
             self.desktop.tray = Tray::build(&self.logo, self.data.lang, app.waker());
         }
         self.tick_app_updates(app.waker());
-        if self.desktop.hidden {
+        if self.desktop.hidden || self.desktop.exiting {
             self.poll();
         }
         self.manage_tick(app.waker());
@@ -205,7 +205,7 @@ impl Deck {
             }
             _ => {}
         }
-        if (self.desktop.exiting && self.job.is_none())
+        if (self.desktop.exiting && !self.any_running())
             || (app.windows().is_empty() && !self.desktop.hidden)
         {
             app.quit();
@@ -231,7 +231,7 @@ impl Deck {
             ui.dialog("close-pilotdeck")
                 .title(l.t("close_heading"))
                 .children(|ui| {
-                    let active = self.job.is_some();
+                    let active = self.any_running();
                     ui.text(l.t(if !available {
                         "tray_unavailable"
                     } else if active {
@@ -285,7 +285,7 @@ impl Deck {
                 }
                 Exit => {
                     self.exit_app();
-                    if self.job.is_none() {
+                    if !self.any_running() {
                         ui.quit();
                     }
                 }

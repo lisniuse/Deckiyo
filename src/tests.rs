@@ -129,6 +129,7 @@ fn storage_is_separate() {
     app.file = Some(dir.clone());
     app.data.lang = Lang::En;
     app.data.chats.push(state::Chat {
+        live: Default::default(),
         stamp: 0,
         provider: String::new(),
         external: false,
@@ -210,15 +211,15 @@ fn cli_roundtrip() {
             ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
             ctx.frame(&mut canvas, &mut app);
         }
-        assert!(app.job.is_some(), "send {n}");
+        assert!(app.current_run().is_some(), "send {n}");
         for _ in 0..600 {
             std::thread::sleep(Duration::from_millis(50));
             ctx.frame(&mut canvas, &mut app);
-            if app.job.is_none() {
+            if !app.any_running() {
                 break;
             }
         }
-        assert!(app.job.is_none());
+        assert!(!app.any_running());
         let chat = &app.data.chats[0];
         assert_eq!(chat.turns.len(), n + 1);
         let turn = &chat.turns[n];
@@ -362,6 +363,7 @@ fn sidebar_transition() {
         ("CodeWhale", "检查构建日志"),
     ] {
         app.data.chats.push(state::Chat {
+            live: Default::default(),
             title: prompt.into(),
             cwd: base.join(path),
             session: None,
@@ -527,6 +529,7 @@ fn activity_panels() {
         ..Default::default()
     };
     app.data.chats.push(state::Chat {
+        live: Default::default(),
         title: prompt.into(),
         stamp: 1,
         external: false,
@@ -622,6 +625,7 @@ fn default_permission_persistence() {
         restarted.data = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(restarted.mode(), mode);
         restarted.data.chats.push(state::Chat {
+            live: Default::default(),
             stamp: 1,
             provider: String::new(),
             external: true,
@@ -741,6 +745,7 @@ fn chat_outline() {
         ),
     ];
     app.data.chats.push(state::Chat {
+        live: Default::default(),
         stamp: 1,
         provider: String::new(),
         external: false,
@@ -1027,6 +1032,7 @@ fn recent_menus() {
     .enumerate()
     {
         app.data.chats.push(state::Chat {
+            live: Default::default(),
             title: title.into(),
             cwd: std::env::current_dir()
                 .unwrap()
@@ -1121,7 +1127,7 @@ fn install_guide() {
         ctx.frame(&mut canvas, &mut app);
     }
     preview(&canvas, "installation");
-    assert!(app.job.is_none());
+    assert!(!app.any_running());
     assert_eq!(app.draft, "Keep this draft");
     app.version = "0.10.4".into();
     app.updates = updates::Updates::Available(semver::Version::new(0, 10, 5));
@@ -1146,6 +1152,7 @@ fn markdown_replies() {
     app.data.model = "deepseek-flash".into();
     let prompt = "随便返回一个表格给我";
     app.data.chats.push(state::Chat {
+        live: Default::default(),
         title: prompt.into(),
         stamp: 1,
         external: false,
@@ -1269,6 +1276,7 @@ fn retract_during_reply() {
     app.models.push("deepseek-flash".into());
     let prompt = "帮我梳理一下项目结构";
     app.data.chats.push(state::Chat {
+        live: Default::default(),
         title: prompt.into(),
         stamp: 1,
         external: false,
@@ -1284,7 +1292,7 @@ fn retract_during_reply() {
     });
     app.selected = Some(0);
     let (job, tx, flag) = Job::simulated();
-    app.job = Some(job);
+    app.data.chats[0].live.run = Some(state::RunningTurn::new(job, None));
     let mut t = theme(false);
     t.motion = 0.;
     let mut ctx = Context::new(t);
@@ -1295,7 +1303,7 @@ fn retract_during_reply() {
     preview(&canvas, "recall");
     click(&mut ctx, &mut canvas, &mut app, 1067., 132.);
     assert!(flag.load(std::sync::atomic::Ordering::Acquire));
-    assert!(app.job.is_some() && app.recalling);
+    assert!(app.current_run().is_some() && app.current_run().unwrap().recalling);
     tx.send(Event::Text("late chunk".into())).unwrap();
     tx.send(Event::End(true)).unwrap();
     for _ in 0..4 {
@@ -1306,6 +1314,7 @@ fn retract_during_reply() {
     assert_eq!(app.draft, prompt);
     preview(&canvas, "recalled");
     app.data.chats.push(state::Chat {
+        live: Default::default(),
         title: prompt.into(),
         stamp: 1,
         external: false,
@@ -1326,20 +1335,20 @@ fn retract_during_reply() {
     });
     app.selected = Some(0);
     let (job, tx, _) = Job::simulated();
-    app.job = Some(job);
-    app.recalling = true;
+    app.data.chats[0].live.run = Some(state::RunningTurn::new(job, None));
+    app.data.chats[0].live.run.as_mut().unwrap().recalling = true;
     tx.send(Event::End(true)).unwrap();
     app.poll();
     assert_eq!(app.data.chats[0].turns.len(), 1);
     assert_eq!(app.draft, format!("edit\n\n{prompt}"));
     assert_eq!(app.data.chats[0].session.as_deref(), Some("existing"));
     let (job, tx, _) = Job::simulated();
-    app.job = Some(job);
-    app.recalling = true;
+    app.data.chats[0].live.run = Some(state::RunningTurn::new(job, None));
+    app.data.chats[0].live.run.as_mut().unwrap().recalling = true;
     tx.send(Event::End(false)).unwrap();
     app.poll();
     assert_eq!(app.data.chats[0].turns.len(), 1);
-    assert!(!app.recalling);
+    assert!(!app.any_running());
 }
 
 #[test]
@@ -1380,7 +1389,7 @@ fn cli_lifecycle() {
     click(&mut ctx, &mut canvas, &mut app, 1067., 132.);
     rx.recv_timeout(Duration::from_secs(4)).unwrap();
     app.poll();
-    assert!(app.job.is_none());
+    assert!(!app.any_running());
     assert_eq!(app.draft, request);
     assert!(app.data.chats.is_empty());
     app.data =
@@ -1392,7 +1401,7 @@ fn cli_lifecycle() {
     app.desktop.hidden = true;
     rx.recv_timeout(Duration::from_secs(15)).unwrap();
     app.poll();
-    assert!(app.job.is_none());
+    assert!(!app.any_running());
     let saved: Vec<state::Chat> =
         serde_json::from_slice(&std::fs::read(temp.path().join("history.json")).unwrap()).unwrap();
     assert_eq!(saved.len(), 1);
@@ -1409,8 +1418,8 @@ fn cli_lifecycle() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(marker.exists());
-    app.recalling = true;
-    app.job.as_ref().unwrap().cancel();
+    app.data.chats[0].live.run.as_mut().unwrap().recalling = true;
+    app.current_run().unwrap().job.cancel();
     rx.recv_timeout(Duration::from_secs(4)).unwrap();
     app.poll();
     assert_eq!(app.draft, "withdraw follow-up");
@@ -1480,6 +1489,7 @@ fn readme_previews() {
                 "## Desktop release checklist\n\nThe workflow builds **three desktop versions**. Each archive needs just one executable.\n\n| Platform | Architecture | Executable |\n|:---|:---|:---|\n| Windows | x64 | `PilotDeck.exe` |\n| macOS | Intel and Apple Silicon | `pilotdeck` |\n| Linux | x64 | `pilotdeck` |\n\nBefore tagging the release, run the tests and build with the locked dependencies.\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
             };
             app.data.chats.push(state::Chat {
+                live: Default::default(),
                 stamp: 10 - n as u64,
                 external: false,
                 provider: "deepseek".into(),
@@ -1662,6 +1672,7 @@ fn search_navigation() {
     app.data.lang = Lang::Zh;
     for n in 0..16 {
         app.data.chats.push(state::Chat {
+            live: Default::default(),
             title: format!("桌面界面 {n}"),
             cwd: PathBuf::from(if n == 0 { "one/Deck" } else { "two/Deck" }),
             session: None,
@@ -1726,7 +1737,7 @@ fn search_navigation() {
     ctx.input.push_shortcut(Shortcut::new(Key::Enter));
     render(&mut ctx, &mut app, &mut canvas);
     assert_eq!(app.selected, Some(1));
-    assert!(app.job.is_none());
+    assert!(!app.any_running());
     app.draft = "再次打开当前会话".into();
     let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
     ctx.input.push_shortcut(Shortcut::command('k'));
@@ -1743,3 +1754,5 @@ fn search_navigation() {
     click(&mut ctx, &mut canvas, &mut app, 191., 265.);
     assert_eq!(app.selected, Some(0));
 }
+
+mod parallel;

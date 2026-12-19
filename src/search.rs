@@ -15,6 +15,7 @@ pub struct Search {
 
 struct ResultRow {
     chat: usize,
+    live_id: u64,
     turn: usize,
     folder: Option<String>,
     snippet: String,
@@ -119,6 +120,7 @@ impl ResultRow {
         };
         Some(Self {
             chat,
+            live_id: ch.live.id,
             turn,
             folder: None,
             snippet: snippet.replace(['\n', '\r', '\t'], " "),
@@ -208,6 +210,12 @@ impl Search {
         if self.cached.as_ref() == Some(&q) {
             return false;
         }
+        // A background completion may refresh the index as the user navigates.
+        let keep = self
+            .rows
+            .get(self.index)
+            .filter(|_| self.cached.is_none())
+            .map(|r| r.live_id);
         self.rows.clear();
         self.index = 0;
         for group in history::groups(chats) {
@@ -215,6 +223,9 @@ impl Search {
             for i in group.indices {
                 if let Some(mut row) = ResultRow::find(i, &chats[i], &q) {
                     row.folder = folder.take();
+                    if keep == Some(row.live_id) {
+                        self.index = self.rows.len();
+                    }
                     self.rows.push(row);
                 }
             }
@@ -474,6 +485,7 @@ mod tests {
     #[test]
     fn latest_match_and_cache_invalidation() {
         let mut chats = vec![Chat {
+            live: Default::default(),
             title: "发布日程".into(),
             cwd: "docs/Project".into(),
             stamp: 1,

@@ -196,6 +196,7 @@ fn parse(path: &Path) -> Option<Chat> {
         .ok()?
         .as_millis() as u64;
     Some(Chat {
+        live: Default::default(),
         title,
         cwd: m.workspace,
         session: Some(m.id),
@@ -296,7 +297,11 @@ pub fn now() -> u64 {
 }
 impl Deck {
     pub fn sync_history(&mut self) {
-        if self.syncing.is_some() || self.job.is_some() {
+        if self.any_running() {
+            self.refresh_pending = true;
+            return;
+        }
+        if self.syncing.is_some() {
             return;
         }
         let Some(home) = home() else {
@@ -309,6 +314,10 @@ impl Deck {
         });
     }
     pub fn merge_history(&mut self, mut native: Vec<Chat>) {
+        if self.any_running() {
+            self.refresh_pending = true;
+            return;
+        }
         self.search.invalidate();
         native.retain_mut(|chat| {
             if let Some(marks) = chat
@@ -335,7 +344,15 @@ impl Deck {
         let current = self
             .selected
             .filter(|_| id.is_none())
-            .map(|i| self.data.chats[i].stamp);
+            .map(|i| self.data.chats[i].live.id);
+        // Carry unsubmitted follow-ups and unread indicators across a native
+        // refresh, even when the newer snapshot replaces the whole chat.
+        let mut live = HashMap::new();
+        for chat in &mut self.data.chats {
+            if let Some(id) = &chat.session {
+                live.insert(id.clone(), std::mem::take(&mut chat.live));
+            }
+        }
         let mut positions = HashMap::new();
         let mut merged = Vec::<Chat>::new();
         for chat in self
@@ -382,6 +399,9 @@ impl Deck {
             merged.push(chat);
         }
         for chat in &mut merged {
+            if let Some(state) = chat.session.as_ref().and_then(|s| live.remove(s)) {
+                chat.live = state;
+            }
             if let Some(title) = chat.session.as_ref().and_then(|id| self.titles.get(id)) {
                 chat.title.clone_from(title);
             }
@@ -389,7 +409,7 @@ impl Deck {
         merged.sort_by_key(|c| std::cmp::Reverse(c.stamp));
         self.selected = merged.iter().position(|chat| match &id {
             Some(id) => chat.session.as_ref() == Some(id),
-            None => current == Some(chat.stamp) && chat.session.is_none(),
+            None => current == Some(chat.live.id) && chat.session.is_none(),
         });
         if (id.is_some() || current.is_some()) && self.selected.is_none() {
             self.mode_override = None;
@@ -490,11 +510,15 @@ impl Deck {
         let list = groups(&self.data.chats);
         let mut pick = None;
         let mut action = None;
-        let busy = self.job.is_some();
+
         ui.scroll().fill().gap(4).children(|ui| {
             for group in &list {
                 ui.key(&group.key, |ui| {
                     let open = !self.data.closed_folders.contains(&group.key);
+                    let busy = group
+                        .indices
+                        .iter()
+                        .any(|&i| self.data.chats[i].live.run.is_some());
                     let folder = ui
                         .row()
                         .h(33)
@@ -519,6 +543,16 @@ impl Deck {
                                 .font_semibold()
                                 .text_size(13)
                                 .truncate();
+                            if !open && busy {
+                                ui.spinner().size(12);
+                            } else if !open
+                                && group
+                                    .indices
+                                    .iter()
+                                    .any(|&i| self.data.chats[i].live.unread)
+                            {
+                                ui.row().size(7, 7).rounded(4).bg(active);
+                            }
                             ui.text(group.indices.len()).text_size(11).muted();
                         })
                         .1;
@@ -560,6 +594,7 @@ impl Deck {
                                 ui.column().w_fill().opacity(shown).children(|ui| {
                                     for &i in &group.indices {
                                         let chat = &self.data.chats[i];
+                                        let busy = chat.live.run.is_some();
                                         let selected =
                                             self.hub.page.is_empty() && self.selected == Some(i);
                                         let resp = ui
@@ -576,8 +611,14 @@ impl Deck {
                                             })
                                             .hover(|s| s.bg(t.muted))
                                             .children_with_response(|ui| {
-                                                if selected && self.job.is_some() {
+                                                if busy {
                                                     ui.spinner().size(12);
+                                                } else if !selected && chat.live.unread {
+                                                    ui.row().size(7, 7).rounded(4).bg(active);
+                                                } else if !selected && !chat.live.draft.is_empty() {
+                                                    ui.icon(I::Edit)
+                                                        .size(12)
+                                                        .text_color(t.muted_foreground);
                                                 }
                                                 ui.text(&chat.title)
                                                     .text_size(13)
@@ -590,10 +631,26 @@ impl Deck {
                                                     .truncate();
                                             })
                                             .1;
-                                        ui.tooltip(
-                                            &resp,
-                                            format!("{}\n{}", chat.title, chat.cwd.display()),
-                                        );
+                                        let status = if let Some(run) = &chat.live.run {
+                                            Some(if run.recalling {
+                                                l.t("recall_pending")
+                                            } else {
+                                                l.t("working")
+                                            })
+                                        } else if chat.live.unread {
+                                            Some(l.t("chat_unread"))
+                                        } else if !chat.live.draft.is_empty() {
+                                            Some(l.t("chat_draft"))
+                                        } else {
+                                            None
+                                        };
+                                        let mut tip =
+                                            format!("{}\n{}", chat.title, chat.cwd.display());
+                                        if let Some(s) = status {
+                                            tip.push('\n');
+                                            tip.push_str(s);
+                                        }
+                                        ui.tooltip(&resp, tip);
                                         ui.context_menu(&resp).children(|ui| {
                                             if ui
                                                 .menu_item(l.t("rename_chat"))
@@ -631,11 +688,7 @@ impl Deck {
         if let Some(action) = action {
             self.begin_history_action(ui, action);
         } else if let Some(i) = pick {
-            if self.job.is_some() {
-                ui.toast(l.t("wait"));
-            } else {
-                self.switch(Some(i));
-            }
+            self.switch(Some(i));
         }
     }
     pub fn open_group(&mut self, i: usize) {
@@ -650,6 +703,7 @@ fn group_paths_not_basenames() {
     let list = vec!["a/project", "b/project", "a/project"]
         .into_iter()
         .map(|s| Chat {
+            live: Default::default(),
             cwd: root.join(s),
             session: None,
             external: false,
@@ -682,7 +736,11 @@ pub enum HistoryAction {
 
 impl Deck {
     pub fn begin_history_action(&mut self, ui: &mut Ui<'_>, action: HistoryAction) {
-        if self.job.is_some() {
+        let busy = |i: usize| self.data.chats.get(i).is_none_or(|c| c.live.run.is_some());
+        if match &action {
+            HistoryAction::Rename { index, .. } | HistoryAction::Delete(index) => busy(*index),
+            HistoryAction::Folder { indices, .. } => indices.iter().any(|&i| busy(i)),
+        } {
             return;
         }
         ui.open_dialog(if matches!(action, HistoryAction::Rename { .. }) {
@@ -707,7 +765,11 @@ impl Deck {
         self.save();
     }
     fn remove_recent(&mut self, indices: &[usize]) {
-        if self.job.is_some() || indices.is_empty() {
+        if indices.is_empty()
+            || indices
+                .iter()
+                .any(|&i| self.data.chats.get(i).is_none_or(|c| c.live.run.is_some()))
+        {
             return;
         }
         let removed = indices
@@ -728,7 +790,10 @@ impl Deck {
             }
             keep
         });
+        self.search.invalidate();
         if active {
+            self.selected = None;
+            self.draft.clear();
             self.switch(None);
         } else if let Some(i) = self.selected {
             self.selected = Some(i - removed.range(..i).count());

@@ -150,22 +150,21 @@ pub(super) fn save(api: &Api, a: &Action, l: Lang) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn result_text(snap: &V, turn: &str) -> String {
-    rows(&snap["items"])
-        .iter()
-        .filter(|v| {
-            let visible = |v: &V| {
-                !matches!(val(v, "visibility"), "internal" | "private" | "hidden")
-                    && v["redacted"] != true
-            };
-            v["turn_id"] == turn
-                && v["kind"] == "agent_message"
-                && visible(v)
-                && visible(&v["metadata"])
-        })
-        .filter_map(|v| v["detail"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+pub(super) fn messages(snap: &V) -> HashMap<&str, Vec<&str>> {
+    let visible = |v: &V| {
+        !matches!(val(v, "visibility"), "internal" | "private" | "hidden") && v["redacted"] != true
+    };
+    let mut result = HashMap::<&str, Vec<&str>>::new();
+    for item in rows(&snap["items"]) {
+        if item["kind"] == "agent_message"
+            && visible(item)
+            && visible(&item["metadata"])
+            && let (Some(id), Some(text)) = (item["turn_id"].as_str(), item["detail"].as_str())
+        {
+            result.entry(id).or_default().push(text);
+        }
+    }
+    result
 }
 pub(super) fn runs(api: &Api, id: &str, item: &V, l: Lang) -> Result<V, String> {
     let mut runs = api.request(
@@ -187,12 +186,9 @@ pub(super) fn runs(api: &Api, id: &str, item: &V, l: Lang) -> Result<V, String> 
             let Ok(snap) = api.request("GET", &format!("threads/{tid}"), &V::Null, l) else {
                 return HashMap::new();
             };
-            rows(&snap["turns"])
-                .iter()
-                .map(|turn| {
-                    let id = val(turn, "id");
-                    (id.to_owned(), result_text(&snap, id))
-                })
+            messages(&snap)
+                .into_iter()
+                .map(|(id, parts)| (id.to_owned(), parts.join("\n\n")))
                 .collect::<HashMap<_, _>>()
         });
         if let Some(answer) = answers.get(val(run, "turn_id")) {
@@ -277,7 +273,8 @@ pub(super) fn checkpoint(api: &Api, target: Target, l: Lang) -> Result<Loaded, S
     }
     let saved = api.request("PUT", "sessions", &json!({"thread_id":tid}), l)?;
     let session = val(&saved, "session_id");
-    let chat = history::load_session(session).ok_or_else(fail)?;
+    let mut chat = history::load_session(session).ok_or_else(fail)?;
+    timing::apply(&mut chat, timing::records(&snap));
     Ok(Loaded { target, chat })
 }
 impl Deck {
@@ -404,6 +401,7 @@ impl Deck {
                             updated.imported = prior.imported;
                             updated.usage = prior.usage.or(updated.usage);
                             updated.completed_ms = prior.completed_ms.or(updated.completed_ms);
+                            updated.duration_ms = prior.duration_ms.or(updated.duration_ms);
                             updated
                                 .activity
                                 .supplement(std::mem::take(&mut prior.activity), &updated.answer);

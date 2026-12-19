@@ -589,5 +589,11 @@
   "task_result_missing": "未获取到本次运行的回复内容。",
   "skill_no_path": "未提供本地目录",
   "skill_open_dir": "打开技能目录",
-  "skill_filter": "搜索技能名称、说明或目录…"
+  "skill_filter": "搜索技能名称、说明或目录…",
+  "turn_duration": "用时 {time}",
+  "turn_hour": "小时",
+  "turn_minute": "分钟",
+  "turn_second": "秒",
+  "turn_subsecond": "不到 1 秒",
+  "turn_process": "执行过程"
 }

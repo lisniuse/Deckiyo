@@ -299,7 +299,14 @@ impl Deck {
                                             .muted();
                                         }
                                     });
-                                    turn.activity.draw(ui, &turn.tools, &turn.answer, l);
+                                    turn.activity.draw(
+                                        ui,
+                                        &turn.tools,
+                                        &turn.answer,
+                                        l,
+                                        !running && turn.error.is_empty(),
+                                        turn.duration_ms,
+                                    );
                                     if !turn.error.is_empty() {
                                         ui.text(&turn.error)
                                             .text_color(t.danger)

@@ -433,6 +433,7 @@ fn native_delivery() {
     assert_eq!(first.thread, fixed);
     assert!(app.data.task_sessions.contains(&fixed));
     assert_eq!(app.data.chats[0].turns[0].answer, "Report 1");
+    assert!(app.data.chats[0].turns[0].duration_ms.is_some());
     app.draft = "do not lose".into();
     let second = run(&mut app, &task);
     assert_eq!(second.thread, fixed);
@@ -445,6 +446,14 @@ fn native_delivery() {
     let loaded = delivery::checkpoint(&api, second.clone(), l).unwrap();
     app.accept_schedule(loaded, true);
     assert_eq!(app.data.schedule_read[&second.task], second.run);
+    // Reopen a chat saved before duration tracking was added.
+    let first = &mut app.data.chats[0].turns[0];
+    let duration = first.duration_ms.take();
+    first.tools.push("read".into());
+    pump(&mut app, &|a| {
+        a.data.chats[0].turns[0].duration_ms.is_some()
+    });
+    assert_eq!(app.data.chats[0].turns[0].duration_ms, duration);
     app.draft = "follow-up".into();
     app.send();
     pump(&mut app, &|app| !app.any_running());
@@ -482,7 +491,10 @@ fn schedule_results_use_only_the_requested_public_turn() {
         {"kind":"agent_message","turn_id":"one","detail":"first"},
         {"kind":"agent_message","turn_id":"one","detail":"second"}
     ]});
-    assert_eq!(delivery::result_text(&snap, "one"), "first\n\nsecond");
+    assert_eq!(
+        delivery::messages(&snap)["one"].join("\n\n"),
+        "first\n\nsecond"
+    );
     assert_eq!(delivery::existing(&V::Null), delivery::FIXED);
     assert_eq!(delivery::existing(&json!({"id":"old"})), delivery::FRESH);
     assert_eq!(

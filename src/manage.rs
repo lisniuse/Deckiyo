@@ -4,6 +4,7 @@ pub(crate) mod delivery;
 mod editor;
 mod local;
 pub(crate) mod runtime;
+mod timing;
 mod view;
 
 use super::*;
@@ -51,6 +52,7 @@ pub(crate) fn segment(id: &str) -> Result<String, ()> {
 #[derive(Default)]
 pub struct Center {
     profile: Option<PathBuf>,
+    timing: timing::Lookup,
     pub(crate) feed: Vec<delivery::Entry>,
     pub(crate) loaded_runs: std::collections::HashMap<String, String>,
     run_task: Option<V>,
@@ -397,7 +399,6 @@ impl Deck {
         let server = self.center.runtime.as_ref()?;
         (server.exe == self.data.exe).then(|| server.connection.clone())
     }
-    #[cfg(test)]
     pub(crate) fn chat_api(&self) -> Option<Api> {
         let server = self.center.runtime.as_ref()?;
         (server.exe == self.data.exe)
@@ -460,6 +461,7 @@ impl Deck {
             self.center.profile = self.file.clone();
         }
         self.finish_schedule_open();
+        self.restore_durations(&wake);
         // Only try once per launch. Switching chats, an explicit stop or a
         // failed startup must never repeatedly restart the scheduler.
         if !self.center.started && self.file.is_some() {
@@ -491,6 +493,7 @@ impl Deck {
                 self.notice = l.t("runtime_start_error").into();
             }
             Some(Event::Ready(api)) => {
+                c.timing = Default::default();
                 self.workspaces.connected(api.clone());
                 c.watcher = Some(Watch::new(api.clone(), wake.clone()));
                 c.runtime.as_mut().unwrap().api = Some(api);

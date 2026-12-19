@@ -481,6 +481,7 @@ impl Deck {
                             }
                             if a.prompt == b.prompt && a.answer == b.answer {
                                 a.completed_ms = b.completed_ms.or(a.completed_ms);
+                                a.duration_ms = b.duration_ms.or(a.duration_ms);
                                 a.usage = b.usage;
                                 a.mode = b.mode;
                                 a.imported = b.imported;
@@ -499,6 +500,7 @@ impl Deck {
                             if a.prompt == b.prompt {
                                 if a.answer == b.answer && a.error.is_empty() {
                                     a.completed_ms = a.completed_ms.or(b.completed_ms);
+                                    a.duration_ms = a.duration_ms.or(b.duration_ms);
                                 }
                                 a.activity.supplement(b.activity, &a.answer);
                             }

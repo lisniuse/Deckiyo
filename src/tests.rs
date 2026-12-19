@@ -47,8 +47,11 @@ pub(crate) fn click_control(
     app: &mut Deck,
     key: &'static str,
 ) {
-    use cpui::accesskit::Role;
     let name = app.data.lang.t(key);
+    click_named(ctx, canvas, app, name);
+}
+fn click_named(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, name: &str) {
+    use cpui::accesskit::Role;
     let rect = ctx
         .accessibility()
         .nodes
@@ -603,6 +606,8 @@ fn activity_panels() {
             ..Default::default()
         }],
     });
+    let (job, _tx, _stop) = engine::Job::simulated();
+    app.data.chats[0].live.run = Some(state::RunningTurn::new(job, None));
     app.selected = Some(0);
     let mut t = theme(false);
     t.motion = 0.;
@@ -1614,6 +1619,7 @@ fn readme_previews() {
                     answer: answer.into(),
                     model: "deepseek-flash".into(),
                     activity,
+                    duration_ms: Some(12600),
                     usage: Some((1248, 186)),
                     ..Default::default()
                 }],

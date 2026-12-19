@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fold completed work into an elapsed-time row above the final reply. Restore earlier timings from matching CodeWhale turns when available.
+
 - Interleave visible reasoning, replies and independently collapsible groups of consecutive tool calls in live and restored conversations.
 - Show searchable skill folder paths and open them from skill cards.
 - Route schedules to a dedicated chat, the current chat or a new chat per run. Open unread results from the sidebar or a notification, review Markdown reports and continue the conversation.

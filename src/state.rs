@@ -18,6 +18,8 @@ pub struct Turn {
     pub imported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<attachments::Sent>,
     pub prompt: String,
@@ -900,6 +902,8 @@ impl Deck {
             } else {
                 if !stopped && turn.error.is_empty() {
                     turn.completed_ms = Some(chrono::Utc::now().timestamp_millis());
+                    turn.duration_ms = Some(finished.started.elapsed().as_millis() as u64);
+                    turn.activity.process_open = false;
                     completed.push(crate::notifications::Completion::chat(
                         chat.live.id,
                         chat.session.clone(),

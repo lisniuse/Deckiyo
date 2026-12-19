@@ -589,5 +589,11 @@
   "task_result_missing": "The reply for this run is unavailable.",
   "skill_no_path": "No local directory available",
   "skill_open_dir": "Open skill folder",
-  "skill_filter": "Search skills by name, description or folder…"
+  "skill_filter": "Search skills by name, description or folder…",
+  "turn_duration": "Worked for {time}",
+  "turn_hour": "h",
+  "turn_minute": "m",
+  "turn_second": "s",
+  "turn_subsecond": "less than a second",
+  "turn_process": "Activity"
 }

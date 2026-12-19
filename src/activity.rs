@@ -31,6 +31,7 @@ pub struct Activity {
     pub thinking: String,
     pub thinking_open: bool,
     pub tools_open: bool,
+    pub process_open: bool,
     pub(crate) parts: Vec<Part>,
 }
 
@@ -323,7 +324,15 @@ impl Activity {
             }
         }
     }
-    pub fn draw(&mut self, ui: &mut Ui<'_>, legacy: &[String], answer: &str, l: Lang) {
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui<'_>,
+        legacy: &[String],
+        answer: &str,
+        l: Lang,
+        completed: bool,
+        duration_ms: Option<u64>,
+    ) {
         if self.tools.is_empty() && !legacy.is_empty() {
             self.tools = legacy
                 .iter()
@@ -334,8 +343,79 @@ impl Activity {
                 })
                 .collect();
         }
-        if !self.parts.is_empty() && self.covers(answer) {
+        let ordered = !self.parts.is_empty() && self.covers(answer);
+        let has_process = !self.tools.is_empty() || !self.thinking.trim().is_empty();
+        if !has_process {
+            if !answer.is_empty() {
+                crate::markdown_view::draw(ui, answer, l);
+            }
+            return;
+        }
+        // Keep the final Markdown reply outside the disclosure. Earlier text
+        // belongs with the actions it introduced and keeps its original key.
+        let last = (ordered && completed)
+            .then(|| {
+                self.parts.iter().rposition(|p| {
+                    p.stream == Stream::Text && !answer[p.range.clone()].trim().is_empty()
+                })
+            })
+            .flatten();
+        if completed && !answer.trim().is_empty() {
+            let label = duration_label(duration_ms, l);
+            let mut theme = ui.theme();
+            theme.font_size_sm = 14.;
+            theme.control_height_sm = 28.;
+            let trigger = ui.with_theme(theme, |ui| {
+                ui.button(label)
+                    .small()
+                    .ghost()
+                    .icon_end(if self.process_open {
+                        I::ChevronDown
+                    } else {
+                        I::ChevronRight
+                    })
+                    .response()
+            });
+            if trigger.clicked() {
+                self.process_open = !self.process_open;
+                ui.request_repaint();
+            }
+            ui.reveal("process", self.process_open)
+                .restore_focus(&trigger)
+                .children(|ui, shown| {
+                    ui.column().w_fill().gap(16).opacity(shown).children(|ui| {
+                        self.draw_process(ui, answer, l, ordered, last);
+                    });
+                });
+        } else {
+            self.draw_process(ui, answer, l, ordered, last);
+        }
+        if let Some(index) = last {
+            ui.key(("activity", index), |ui| {
+                crate::markdown_view::draw(
+                    ui,
+                    answer[self.parts[index].range.clone()].trim_start_matches(['\r', '\n']),
+                    l,
+                );
+            });
+        } else if !ordered && !answer.is_empty() {
+            crate::markdown_view::draw(ui, answer, l);
+        }
+    }
+
+    fn draw_process(
+        &mut self,
+        ui: &mut Ui<'_>,
+        answer: &str,
+        l: Lang,
+        ordered: bool,
+        last: Option<usize>,
+    ) {
+        if ordered {
             for (index, part) in self.parts.iter_mut().enumerate() {
+                if Some(index) == last {
+                    continue;
+                }
                 ui.key(("activity", index), |ui| match part.stream {
                     Stream::Text => {
                         let text = answer[part.range.clone()].trim_start_matches(['\r', '\n']);
@@ -365,24 +445,41 @@ impl Activity {
             return;
         }
         // Older PilotDeck records may only contain tool names and a reply.
-        if !self.tools.is_empty() || !self.thinking.trim().is_empty() {
-            ui.column().w_fill().gap(3).children(|ui| {
-                if !self.thinking.trim().is_empty() {
-                    ui.key("thinking", |ui| {
-                        thought(ui, &self.thinking, &mut self.thinking_open, false, l);
-                    });
-                }
-                if !self.tools.is_empty() {
-                    ui.key("tools", |ui| {
-                        tools(ui, &mut self.tools, &mut self.tools_open, l)
-                    });
-                }
-            });
-        }
-        if !answer.is_empty() {
-            crate::markdown_view::draw(ui, answer, l);
-        }
+        ui.column().w_fill().gap(3).children(|ui| {
+            if !self.thinking.trim().is_empty() {
+                ui.key("thinking", |ui| {
+                    thought(ui, &self.thinking, &mut self.thinking_open, false, l);
+                });
+            }
+            if !self.tools.is_empty() {
+                ui.key("tools", |ui| {
+                    tools(ui, &mut self.tools, &mut self.tools_open, l)
+                });
+            }
+        });
     }
+}
+
+pub(crate) fn duration_label(ms: Option<u64>, l: Lang) -> String {
+    let Some(ms) = ms else {
+        return l.t("turn_process").to_owned();
+    };
+    let seconds = ms / 1000;
+    let mut units = Vec::new();
+    if seconds >= 3600 {
+        units.push(format!("{}{}", seconds / 3600, l.t("turn_hour")));
+    }
+    if seconds / 60 % 60 > 0 {
+        units.push(format!("{}{}", seconds / 60 % 60, l.t("turn_minute")));
+    }
+    if seconds % 60 > 0 || units.is_empty() {
+        units.push(if ms < 1000 {
+            l.t("turn_subsecond").to_owned()
+        } else {
+            format!("{}{}", seconds % 60, l.t("turn_second"))
+        });
+    }
+    l.t("turn_duration").replace("{time}", &units.join(" "))
 }
 
 fn thought(ui: &mut Ui<'_>, text: &str, open: &mut bool, preview: bool, l: Lang) -> bool {
@@ -887,4 +984,17 @@ fn localized_activity_summaries() {
             .description(Lang::En)
             .contains("not allowed")
     );
+}
+
+#[test]
+fn elapsed_labels() {
+    assert_eq!(duration_label(Some(406_980), Lang::Zh), "用时 6分钟 46秒");
+    assert_eq!(duration_label(Some(406_980), Lang::En), "Worked for 6m 46s");
+    assert_eq!(duration_label(Some(3_600_000), Lang::Zh), "用时 1小时");
+    assert_eq!(
+        duration_label(Some(3_659_400), Lang::En),
+        "Worked for 1h 59s"
+    );
+    assert_eq!(duration_label(Some(920), Lang::Zh), "用时 不到 1 秒");
+    assert_eq!(duration_label(None, Lang::Zh), "执行过程");
 }

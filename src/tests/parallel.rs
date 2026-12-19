@@ -285,7 +285,6 @@ fn interleaved_activity_keeps_independent_folds() {
             "\n\n**恢复测试通过。** 两组命令分别保留在对应的进度说明下方，回复只显示一次。".into(),
         ),
         Event::Session("abcd1234".into()),
-        Event::End(false),
     ] {
         tx.send(event).unwrap();
     }
@@ -304,6 +303,30 @@ fn interleaved_activity_keeps_independent_folds() {
     assert!(!turn.answer.contains("核对"));
     assert!(!serde_json::to_string(turn).unwrap().contains("核对"));
     preview(&canvas, "timeline");
+    tx.send(Event::End(false)).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let turn = &app.data.chats[0].turns[0];
+    assert!(!turn.activity.process_open && turn.duration_ms.is_some());
+    app.data.chats[0].turns[0].duration_ms = Some(406_000);
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let turn = &app.data.chats[0].turns[0];
+    let saved: state::Turn = serde_json::from_slice(&serde_json::to_vec(turn).unwrap()).unwrap();
+    assert_eq!(saved.duration_ms, turn.duration_ms);
+    let label = activity::duration_label(turn.duration_ms, Lang::Zh);
+    let shown = |ctx: &mut Context| {
+        ctx.accessibility()
+            .nodes
+            .into_iter()
+            .any(|(_, n)| n.label() == Some(Lang::Zh.t("commands_ran_one")))
+    };
+    assert!(!shown(&mut ctx));
+    preview(&canvas, "timedone");
+    click_named(&mut ctx, &mut canvas, &mut app, &label);
+    assert!(shown(&mut ctx));
     click_control(&mut ctx, &mut canvas, &mut app, "commands_ran_one");
     let parts = &app.data.chats[0].turns[0].activity.parts;
     assert!(!parts[1].open && parts[4].open);
@@ -313,4 +336,8 @@ fn interleaved_activity_keeps_independent_folds() {
     click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
     let parts = &app.data.chats[0].turns[0].activity.parts;
     assert!(!parts[2].open && parts[5].open && parts[4].open);
+    click_named(&mut ctx, &mut canvas, &mut app, &label);
+    assert!(!shown(&mut ctx));
+    click_named(&mut ctx, &mut canvas, &mut app, &label);
+    assert!(app.data.chats[0].turns[0].activity.parts[4].open);
 }

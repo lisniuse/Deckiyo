@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Manage skills, MCP servers and scheduled tasks through CodeWhale from the sidebar.
+- Show line numbers and theme-aware syntax colors in Markdown code blocks.
+- Add separate completion banners and sound preferences for conversations and scheduled tasks.
+
 - Replace the command browser and embedded terminal with desktop controls for configuration diagnostics and session receipts.
 - Group session search results by project, show matching excerpts and preview the latest matching exchange with keyboard navigation.
 - Check for stable PilotDeck releases manually or automatically and optionally install a verified package for the next launch.

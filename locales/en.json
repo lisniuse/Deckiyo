@@ -360,5 +360,12 @@
   "supported_actions": "Available actions",
   "hook_kind": "Behavior",
   "provider_protocol": "Protocol",
-  "credential_vars": "Credential variables"
+  "credential_vars": "Credential variables",
+  "search_results": "Matching sessions",
+  "search_open": "Open session",
+  "search_jump": "Navigate",
+  "search_retry": "Try a different keyword or clear the search to see recent sessions.",
+  "search_blank": "No messages in this session",
+  "search_esc": "Esc",
+  "search_navigate": "↑ ↓"
 }

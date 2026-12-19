@@ -95,6 +95,45 @@ fn matches(query: &str, keys: &[&'static str]) -> bool {
         })
 }
 
+// Keep CPUI's native modal focus, dismissal and scrim. The inner panel has its
+// own bounds because the built-in dialog body is limited to 512 logical pixels.
+pub(crate) fn panel(
+    ui: &mut Ui<'_>,
+    id: &'static str,
+    w: f32,
+    h: f32,
+    draw: impl FnOnce(&mut Ui<'_>),
+) {
+    let mut t = ui.theme();
+    let mut shell = t;
+    shell.surface = shell.surface.alpha(0.);
+    shell.border = shell.border.alpha(0.);
+    shell.shadow = shell.shadow.alpha(0.);
+    shell.spacing = 0.;
+    t.control_height = 28.;
+    t.control_height_sm = 26.;
+    t.radius = 6.;
+    t.radius_lg = 10.;
+    let open = ui.is_dialog_open(id);
+    let fade = ui.animate(("panel-opacity", id), if open { 1. } else { 0. });
+    ui.with_theme(shell, |ui| {
+        ui.dialog(id).children(|ui| {
+            ui.with_theme(t, |ui| {
+                ui.overlay(Place::Center)
+                    .size(w, h)
+                    .rounded(12)
+                    .overflow_hidden()
+                    .shadow(36, 12, t.shadow)
+                    .bg(t.background)
+                    .border(1, t.border)
+                    .opacity(fade)
+                    .offset(0., (1. - fade) * 6.)
+                    .children(draw);
+            });
+        });
+    });
+}
+
 impl Deck {
     pub fn engine_settings(&mut self, ui: &mut Ui<'_>) {
         self.action(ui, "prefs");
@@ -102,94 +141,62 @@ impl Deck {
             self.prefs.page = Page::Engine;
         }
     }
-    // Keep CPUI's native modal focus, dismissal and scrim. The inner panel has its
-    // own bounds because the built-in dialog body is limited to 512 logical pixels.
     pub fn preferences_dialog(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
         let (ww, wh) = ui.window_size();
         let (w, h) = ((ww - 64.).min(800.), (wh - 64.).min(560.));
-        let mut t = ui.theme();
-        let mut shell = t;
-        shell.surface = shell.surface.alpha(0.);
-        shell.border = shell.border.alpha(0.);
-        shell.shadow = shell.shadow.alpha(0.);
-        shell.spacing = 0.;
-        t.control_height = 28.;
-        t.control_height_sm = 26.;
-        t.radius = 6.;
-        t.radius_lg = 10.;
-        let open = ui.is_dialog_open("prefs");
-        let fade = ui.animate("prefs-opacity", if open { 1. } else { 0. });
-        ui.with_theme(shell, |ui| {
-            ui.dialog("prefs").children(|ui| {
-                ui.with_theme(t, |ui| {
-                    ui.overlay(Place::Center)
-                        .size(w, h)
-                        .rounded(12)
-                        .overflow_hidden()
-                        .shadow(36, 12, t.shadow)
-                        .bg(t.background)
-                        .border(1, t.border)
-                        .opacity(fade)
-                        .offset(0., (1. - fade) * 6.)
-                        .children(|ui| {
-                            ui.row().fill().items_stretch().children(|ui| {
-                                self.preferences_nav(ui, l, w);
-                                let page = self.prefs.page;
-                                let search = self.prefs.query.trim().to_lowercase();
-                                ui.column().fill().children(|ui| {
-                                    ui.row().w_fill().h(52).pl(20).pr(12).gap(5).children(|ui| {
-                                        ui.text(l.t("settings")).muted();
-                                        ui.icon(I::ChevronRight)
-                                            .size(12)
-                                            .text_color(t.muted_foreground);
-                                        ui.text(if search.is_empty() {
-                                            page.label(l)
+        panel(ui, "prefs", w, h, |ui| {
+            let t = ui.theme();
+            ui.row().fill().items_stretch().children(|ui| {
+                self.preferences_nav(ui, l, w);
+                let page = self.prefs.page;
+                let search = self.prefs.query.trim().to_lowercase();
+                ui.column().fill().children(|ui| {
+                    ui.row().w_fill().h(52).pl(20).pr(12).gap(5).children(|ui| {
+                        ui.text(l.t("settings")).muted();
+                        ui.icon(I::ChevronRight)
+                            .size(12)
+                            .text_color(t.muted_foreground);
+                        ui.text(if search.is_empty() {
+                            page.label(l)
+                        } else {
+                            l.t("prefs_results")
+                        })
+                        .font_semibold();
+                        ui.spacer();
+                        if icon(ui, I::Close, l.t("close")) {
+                            ui.close_dialog("prefs");
+                        }
+                    });
+                    ui.key((page, &search), |ui| {
+                        ui.scroll()
+                            .fill()
+                            .px(20)
+                            .pb(24)
+                            .gap(16)
+                            .scrollbar(Scrollbar::Scroll)
+                            .children(|ui| {
+                                let mut found = false;
+                                for p in Page::ALL {
+                                    if !search.is_empty() || page == p {
+                                        let query = if [Lang::Zh, Lang::En]
+                                            .iter()
+                                            .any(|l| p.label(*l).to_lowercase().contains(&search))
+                                        {
+                                            ""
                                         } else {
-                                            l.t("prefs_results")
-                                        })
-                                        .font_semibold();
-                                        ui.spacer();
-                                        if icon(ui, I::Close, l.t("close")) {
-                                            ui.close_dialog("prefs");
-                                        }
-                                    });
-                                    ui.key((page, &search), |ui| {
-                                        ui.scroll()
-                                            .fill()
-                                            .px(20)
-                                            .pb(24)
-                                            .gap(16)
-                                            .scrollbar(Scrollbar::Scroll)
-                                            .children(|ui| {
-                                                let mut found = false;
-                                                for p in Page::ALL {
-                                                    if !search.is_empty() || page == p {
-                                                        let query = if [Lang::Zh, Lang::En]
-                                                            .iter()
-                                                            .any(|l| {
-                                                                p.label(*l)
-                                                                    .to_lowercase()
-                                                                    .contains(&search)
-                                                            }) {
-                                                            ""
-                                                        } else {
-                                                            &search
-                                                        };
-                                                        ui.key(p, |ui| {
-                                                            found |= self
-                                                                .preferences_page(ui, l, p, query);
-                                                        });
-                                                    }
-                                                }
-                                                if !found {
-                                                    ui.text(l.t("prefs_empty")).muted();
-                                                }
-                                            });
-                                    });
-                                });
+                                            &search
+                                        };
+                                        ui.key(p, |ui| {
+                                            found |= self.preferences_page(ui, l, p, query);
+                                        });
+                                    }
+                                }
+                                if !found {
+                                    ui.text(l.t("prefs_empty")).muted();
+                                }
                             });
-                        });
+                    });
                 });
             });
         });

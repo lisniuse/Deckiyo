@@ -309,6 +309,7 @@ impl Deck {
         });
     }
     pub fn merge_history(&mut self, mut native: Vec<Chat>) {
+        self.search.invalidate();
         native.retain_mut(|chat| {
             if let Some(marks) = chat
                 .session
@@ -446,13 +447,13 @@ fn identity(path: &Path) -> String {
         raw.to_string()
     }
 }
-struct Group {
+pub(crate) struct Group {
     path: PathBuf,
     key: String,
-    label: String,
-    indices: Vec<usize>,
+    pub label: String,
+    pub indices: Vec<usize>,
 }
-fn groups(chats: &[Chat]) -> Vec<Group> {
+pub(crate) fn groups(chats: &[Chat]) -> Vec<Group> {
     let mut by_path: HashMap<String, usize> = HashMap::new();
     let mut counts = HashMap::<String, usize>::new();
     let mut list = vec![];

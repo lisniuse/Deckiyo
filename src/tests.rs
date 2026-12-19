@@ -1502,6 +1502,35 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidechat{suffix}"));
+        let prompts = if zh {
+            [
+                "发布前如何验证重启后能继续之前的对话？",
+                "发布前检查一下折叠动画是否平滑。",
+                "本地调试要用发布版的配置吗？",
+                "浅色主题什么时候发布？",
+            ]
+        } else {
+            [
+                "How do we test session recovery before release?",
+                "Review the sidebar animation for the next release.",
+                "Can I use release settings for local testing?",
+                "When will we release the new theme?",
+            ]
+        };
+        for (ch, prompt) in app.data.chats.iter_mut().skip(1).zip(prompts) {
+            ch.turns[0].prompt = prompt.into();
+            ch.turns[0].answer.clear();
+        }
+        ctx.input.push_shortcut(Shortcut::command('k'));
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        ctx.input.text = if zh { "发布" } else { "release" }.into();
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guidesearch{suffix}"));
+        assert_eq!(app.search.query, if zh { "发布" } else { "release" });
         app.switch(None);
         app.data.dark = false;
         app.focus = false;
@@ -1589,4 +1618,95 @@ fn desktop_navigation() {
         assert!(visible("Configuration") && visible("Search chats"));
         assert!(!visible("Terminal") && !visible("Commands"));
     }
+}
+
+#[test]
+fn search_navigation() {
+    use cpui::Key;
+    let mut app = Deck::new();
+    let tmp = tempfile::tempdir().unwrap();
+    app.file = Some(tmp.path().to_owned());
+    app.data.lang = Lang::Zh;
+    for n in 0..16 {
+        app.data.chats.push(state::Chat {
+            title: format!("桌面界面 {n}"),
+            cwd: PathBuf::from(if n == 0 { "one/Deck" } else { "two/Deck" }),
+            session: None,
+            stamp: 20 - n,
+            external: false,
+            provider: String::new(),
+            turns: vec![state::Turn {
+                prompt: format!("恢复历史对话 {n}"),
+                answer: if n == 1 {
+                    format!("{}İ😀蓝鲸 CODEwhale", "🐳".repeat(400))
+                } else {
+                    "已完成".into()
+                },
+                ..Default::default()
+            }],
+        });
+    }
+    app.switch(Some(0));
+    app.draft = "草稿".into();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(740., 550., 1.).unwrap();
+    let render = |ctx: &mut Context, app: &mut Deck, canvas: &mut Offscreen| {
+        for _ in 0..4 {
+            ctx.frame(canvas, app);
+        }
+    };
+    render(&mut ctx, &mut app, &mut canvas);
+    ctx.input.push_shortcut(Shortcut::command('k'));
+    render(&mut ctx, &mut app, &mut canvas);
+    preview(&canvas, "searchcompact");
+    ctx.input.text = "未找到的内容".into();
+    render(&mut ctx, &mut app, &mut canvas);
+    preview(&canvas, "searchempty");
+    assert_eq!(app.search.query, "未找到的内容");
+    for key in [Key::Enter, Key::Escape] {
+        ctx.input.push_shortcut(Shortcut::new(key));
+        render(&mut ctx, &mut app, &mut canvas);
+    }
+    assert_eq!(app.draft, "草稿");
+    assert_eq!(app.selected, Some(0));
+    ctx.input.push_shortcut(Shortcut::command('k'));
+    render(&mut ctx, &mut app, &mut canvas);
+    assert!(app.search.query.is_empty());
+    for _ in 0..10 {
+        ctx.input.push_shortcut(Shortcut::new(Key::Down));
+        ctx.frame(&mut canvas, &mut app);
+    }
+    render(&mut ctx, &mut app, &mut canvas);
+    preview(&canvas, "searchscrolled");
+    ctx.input.push_shortcut(Shortcut::new(Key::Up));
+    render(&mut ctx, &mut app, &mut canvas);
+    ctx.input.push_shortcut(Shortcut::new(Key::Enter));
+    render(&mut ctx, &mut app, &mut canvas);
+    assert_eq!(app.selected, Some(9));
+    ctx.input.push_shortcut(Shortcut::command('k'));
+    render(&mut ctx, &mut app, &mut canvas);
+    ctx.input.text = " 蓝鲸 codeWhAle ".into();
+    render(&mut ctx, &mut app, &mut canvas);
+    preview(&canvas, "searchunicode");
+    ctx.input.push_shortcut(Shortcut::new(Key::Enter));
+    render(&mut ctx, &mut app, &mut canvas);
+    assert_eq!(app.selected, Some(1));
+    assert!(app.job.is_none());
+    app.draft = "再次打开当前会话".into();
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.input.push_shortcut(Shortcut::command('k'));
+    render(&mut ctx, &mut app, &mut canvas);
+    ctx.input.text = "TWO/DECK".into();
+    render(&mut ctx, &mut app, &mut canvas);
+    click(&mut ctx, &mut canvas, &mut app, 191., 265.);
+    assert_eq!(app.draft, "再次打开当前会话");
+    ctx.input.push_shortcut(Shortcut::command('k'));
+    render(&mut ctx, &mut app, &mut canvas);
+    assert!(app.search.query.is_empty());
+    ctx.input.pointer = Some((211., 268.));
+    render(&mut ctx, &mut app, &mut canvas);
+    click(&mut ctx, &mut canvas, &mut app, 191., 265.);
+    assert_eq!(app.selected, Some(0));
 }

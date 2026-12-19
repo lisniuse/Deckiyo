@@ -22,14 +22,14 @@ PilotDeck uses Rust and CPUI to render the interface directly on the CPU. The de
 
 | Windows x64 release build | Measured result |
 | --- | ---: |
-| Executable size | **12.41 MiB** |
-| Time to a visible main window | **168 ms** median |
-| Idle working set | **31.64 MiB** median |
+| Executable size | **12.24 MiB** |
+| Time to a visible main window | **145 ms** median |
+| Idle working set | **31.15 MiB** median |
 
 <details>
 <summary>How we measured it</summary>
 
-We measured the unreleased 0.2.0 build on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 154 to 201 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
+We measured the unreleased 0.2.0 build on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 139 to 181 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
 
 To reproduce the measurement, build in release mode and run [the benchmark](scripts/measure-windows.ps1) in PowerShell 7 on Windows.
 
@@ -63,6 +63,12 @@ PilotDeck ships as a single executable for each platform. CodeWhale runs in the 
 | Keep working in the background | Close the window and choose **Minimize to tray**. Change a remembered choice under **Settings → General**. |
 
 Press **Enter** to send and **Shift + Enter** for a new line. Use **Ctrl + N** for a new chat, **Ctrl + K** to search, **Ctrl + O** to open a folder, and **Ctrl + ,** for settings. On macOS use **Command** in place of Ctrl.
+
+## Find a conversation
+
+Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths, prompts and replies locally. Hover over a result or use **↑** and **↓** to preview the latest matching exchange. Click a result or press **Enter** to open it. **Esc** closes search and keeps your draft.
+
+![Project groups, matching snippets and a Markdown conversation preview](docs/screenshots/search-en.png)
 
 ## Make it yours
 

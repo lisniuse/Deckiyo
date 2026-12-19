@@ -360,5 +360,12 @@
   "supported_actions": "可用操作",
   "hook_kind": "触发方式",
   "provider_protocol": "接口协议",
-  "credential_vars": "凭据环境变量"
+  "credential_vars": "凭据环境变量",
+  "search_results": "匹配会话",
+  "search_open": "打开会话",
+  "search_jump": "切换选择",
+  "search_retry": "试试其他关键词，或清空搜索查看最近会话",
+  "search_blank": "会话中还没有消息",
+  "search_esc": "Esc",
+  "search_navigate": "↑ ↓"
 }

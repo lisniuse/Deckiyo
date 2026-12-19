@@ -13,6 +13,7 @@ mod outline;
 mod permissions;
 mod preferences;
 mod routes;
+mod search;
 mod startup;
 mod state;
 mod tray;
@@ -103,7 +104,7 @@ impl Deck {
             "new" => self.switch(None),
             "config" => self.hub.show_config(&self.data.exe, &self.data.cwd),
             "find" => {
-                self.search.clear();
+                self.search = Default::default();
                 ui.open_dialog("find");
             }
 
@@ -462,45 +463,7 @@ impl Deck {
                 ui.close_dialog("licenses");
             }
         });
-        ui.dialog("find").title(l.t("find")).children(|ui| {
-            ui.text_input(&mut self.search)
-                .placeholder(l.t("search_hint"))
-                .icon(I::Search)
-                .clearable()
-                .autofocus();
-            let query = self.search.to_lowercase();
-            ui.scroll().w_fill().h(255).gap(4).children(|ui| {
-                let mut count = 0;
-                for i in 0..self.data.chats.len() {
-                    let ch = &self.data.chats[i];
-                    if !query.is_empty()
-                        && !name(&ch.cwd).to_lowercase().contains(&query)
-                        && !ch.title.to_lowercase().contains(&query)
-                        && !ch.turns.iter().any(|t| {
-                            t.prompt.to_lowercase().contains(&query)
-                                || t.answer.to_lowercase().contains(&query)
-                        })
-                    {
-                        continue;
-                    }
-                    count += 1;
-                    if ui
-                        .button(short(&ch.title, 32))
-                        .icon(I::MessageSquare)
-                        .ghost()
-                        .w_fill()
-                        .clicked()
-                    {
-                        self.switch(Some(i));
-                        ui.close_dialog("find");
-                        break;
-                    }
-                }
-                if count == 0 {
-                    ui.text(l.t("no_match")).muted();
-                }
-            });
-        });
+        self.search_dialog(ui);
         self.permission_dialogs(ui);
         self.history_dialogs(ui);
     }

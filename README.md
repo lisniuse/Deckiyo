@@ -12,7 +12,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Open a project, pick up a CodeWhale session, and see which files the agent reads or changes as it works. PilotDeck brings chats, model settings, and a terminal into one window on Windows, macOS, and Linux.
+Open a project, pick up a CodeWhale session, and see which files the agent reads or changes as it works. Manage chats, providers, permissions, and model settings in one native window on Windows, macOS, and Linux.
 
 ![PilotDeck in dark mode with workspace history, tool calls, a Markdown table and a code block](docs/screenshots/chat-en.png)
 
@@ -42,11 +42,11 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 ## Get started
 
 1. Download the build for your platform from [PilotDeck releases](https://github.com/lisniuse/PilotDeck/releases) or [build from source](#build-from-source).
-2. Install [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases). PilotDeck looks for the CLI on your `PATH` and in common installation folders. If it cannot find it, open **Settings → CodeWhale** to download the CLI or select its executable. Save the path.
-3. Open **Settings → General → Providers & models** to check your provider and model. Changes saved here update CodeWhale's own configuration. If your provider requires sign-in, use **Terminal**.
+2. Install [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases). PilotDeck looks for the executable on your `PATH` and in common installation folders. If it cannot find it, open **Settings → CodeWhale** to download CodeWhale or select the installed program. Save the path.
+3. Open **Settings → General → Providers & models** to check your provider and model. Changes saved here update CodeWhale's own configuration. Enter an API key for a supported provider or use credentials already available to CodeWhale.
 4. Pick a project folder in the title bar. Start in **Read only** and ask, “Where does this project load its configuration?” Expand the tool calls to inspect the files CodeWhale read.
 
-PilotDeck ships as a single executable for each platform. The CodeWhale CLI runs separately. This release was tested with CodeWhale `0.10.5`. Existing CodeWhale users can keep their configuration and credentials.
+PilotDeck ships as a single executable for each platform. CodeWhale runs in the background. This build was tested with CodeWhale `0.10.5`. Existing CodeWhale users can keep their configuration and credentials.
 
 ![Light theme with recent chats grouped by project and the model selector beside Send](docs/screenshots/home-en.png)
 
@@ -58,7 +58,8 @@ PilotDeck ships as a single executable for each platform. The CodeWhale CLI runs
 | Review a long answer | Follow the streaming Markdown, expand tool calls or available reasoning, and use the marks beside the chat to jump between turns. |
 | Change models | Click the model beside Send. Choose a model and adjust reasoning effort. The ∞ button selects CodeWhale's **Auto** mode. |
 | Correct a running request | Click the pencil below your message to stop the task and return the prompt to the editor. Existing draft text stays below it. |
-| Run a CLI command | Browse **Commands** for a generated form or use **Terminal** for slash commands, approvals, and interactive workflows. |
+| Inspect changes | Open the receipt in the chat header for a summary of files changed, approvals, failures, and token usage. |
+| Check your setup | Open **Configuration** and select **Check config** to review credential and endpoint issues. |
 | Keep working in the background | Close the window and choose **Minimize to tray**. Change a remembered choice under **Settings → General**. |
 
 Press **Enter** to send and **Shift + Enter** for a new line. Use **Ctrl + N** for a new chat, **Ctrl + K** to search, **Ctrl + O** to open a folder, and **Ctrl + ,** for settings. On macOS use **Command** in place of Ctrl.
@@ -78,13 +79,13 @@ These controls are available in the development build on `main`. The 0.1.0 relea
 - **Settings → General → Launch PilotDeck at login** starts the app for your account only. It is off by default. Keep the executable in a stable location.
 - **Settings → About** shows the running version and checks GitHub for a newer stable release. Automatic checks run at startup and every 24 hours while the app stays open. You can disable them and still check manually.
 - **Install updates automatically** is off by default. If enabled, PilotDeck downloads the matching archive, checks its size and SHA-256 digest against the GitHub release metadata, and replaces the executable. The new version starts on your next launch. Active chats keep running. If the app directory is read-only, use the release page for manual installation.
-- **Settings → CodeWhale** checks the separate CLI. PilotDeck's updater leaves the engine unchanged.
+- **Settings → CodeWhale** checks the engine version. PilotDeck's updater leaves the engine unchanged.
 
 ![PilotDeck version, automatic checks and installation controls](docs/screenshots/updates-en.png)
 
 ## Permissions and local data
 
-New installations start in **Read only**. Set a default under **Settings → General** or change it for the current chat in the composer. The embedded terminal follows CodeWhale's own permission settings.
+New installations start in **Read only**. Set a default under **Settings → General** or change it for the current chat in the composer.
 
 > [!WARNING]
 > **Full access (YOLO)** skips approvals and disables the CodeWhale sandbox. It can run commands and change files outside the workspace with your account privileges. Setting it as the default applies it to new and resumed chats across all projects.

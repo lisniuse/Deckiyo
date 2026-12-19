@@ -17,6 +17,7 @@ impl Deck {
             "default-edit",
             "default-yolo",
             "licenses",
+            "engine-report",
         ]
         .iter()
         .any(|s| ui.is_dialog_open(*s));

@@ -133,12 +133,10 @@ impl Hub {
                             .disabled(self.loading.is_some())
                             .changed()
                         {
-                            pending = Some(Action::Set(vec![
-                                "features".into(),
-                                "set".into(),
-                                key.into(),
-                                enabled.to_string(),
-                            ]));
+                            pending = Some(Change::Feature {
+                                key: key.into(),
+                                enabled,
+                            });
                         }
                     });
                     line(ui);
@@ -146,7 +144,7 @@ impl Hub {
             }
         });
         if let Some(action) = pending {
-            self.confirm(ui, action, l);
+            self.confirm(ui, action);
         }
     }
 }

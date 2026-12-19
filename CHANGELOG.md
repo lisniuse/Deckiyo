@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replace the command browser and embedded terminal with desktop controls for configuration diagnostics and session receipts.
+
 - Check for stable PilotDeck releases manually or automatically and optionally install a verified package for the next launch.
 - Launch PilotDeck at login for the current user on Windows, macOS and Linux.
 - Document Windows startup and memory measurements with a reproducible PowerShell benchmark.

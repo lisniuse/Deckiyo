@@ -284,115 +284,64 @@ fn native_pages() {
     t.motion = 0.;
     let mut ctx = Context::new(t);
     let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
-    for id in ["config", "commands", "terminal"] {
-        app.hub.show(id, &app.data.exe, &app.data.cwd);
-        for _ in 0..200 {
+    app.hub.show_config(&app.data.exe, &app.data.cwd);
+    for _ in 0..200 {
+        ctx.frame(&mut canvas, &mut app);
+        if app.hub.ready() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(35));
+    }
+    assert!(app.hub.ready());
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 345., 211.);
+    preview(&canvas, "config");
+    click(&mut ctx, &mut canvas, &mut app, 346., 175.);
+    preview(&canvas, "modelsettings");
+    click(&mut ctx, &mut canvas, &mut app, 336., 326.);
+    preview(&canvas, "sliders");
+    click(&mut ctx, &mut canvas, &mut app, 332., 247.);
+    preview(&canvas, "display");
+    click(&mut ctx, &mut canvas, &mut app, 340., 207.);
+    click(&mut ctx, &mut canvas, &mut app, 1085., 226.);
+    preview(&canvas, "change");
+    click(&mut ctx, &mut canvas, &mut app, 1130., 272.);
+    preview(&canvas, "configapply");
+    if std::env::var_os("PILOTDECK_ISOLATED_TEST").is_some() {
+        let base = app.data.cwd.join("state");
+        assert!(base.join("pilotdeck-test-marker").is_file());
+        let read = || {
+            std::process::Command::new(&app.data.exe)
+                .current_dir(&app.data.cwd)
+                .args(["config", "get", "allow_shell"])
+                .output()
+                .unwrap()
+                .stdout
+        };
+        let before = read();
+        click_control(&mut ctx, &mut canvas, &mut app, "apply");
+        for _ in 0..170 {
             ctx.frame(&mut canvas, &mut app);
             if app.hub.ready() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(35));
+            std::thread::sleep(Duration::from_millis(40));
         }
         assert!(app.hub.ready());
-        for _ in 0..3 {
-            ctx.frame(&mut canvas, &mut app);
-        }
-        if id == "config" {
-            click(&mut ctx, &mut canvas, &mut app, 345., 211.);
-        }
-        preview(&canvas, id);
-        if id == "config" {
-            click(&mut ctx, &mut canvas, &mut app, 346., 175.);
-            preview(&canvas, "modelsettings");
-            click(&mut ctx, &mut canvas, &mut app, 336., 326.);
-            preview(&canvas, "sliders");
-            click(&mut ctx, &mut canvas, &mut app, 332., 247.);
-            preview(&canvas, "display");
-            click(&mut ctx, &mut canvas, &mut app, 340., 207.);
-            click(&mut ctx, &mut canvas, &mut app, 1085., 226.);
-            preview(&canvas, "change");
-            click(&mut ctx, &mut canvas, &mut app, 1130., 272.);
-            preview(&canvas, "configapply");
-            if std::env::var_os("PILOTDECK_ISOLATED_TEST").is_some() {
-                let base = app.data.cwd.join("state");
-                assert!(base.join("pilotdeck-test-marker").is_file());
-                let read = || {
-                    std::process::Command::new(&app.data.exe)
-                        .current_dir(&app.data.cwd)
-                        .args(["config", "get", "allow_shell"])
-                        .output()
-                        .unwrap()
-                        .stdout
-                };
-                let before = read();
-                click(&mut ctx, &mut canvas, &mut app, 750., 447.);
-                for _ in 0..170 {
-                    ctx.frame(&mut canvas, &mut app);
-                    if app.hub.ready() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(40));
-                }
-                assert!(app.hub.ready());
-                let after = std::process::Command::new(&app.data.exe)
-                    .current_dir(&app.data.cwd)
-                    .args(["config", "get", "allow_shell"])
-                    .output()
-                    .unwrap()
-                    .stdout;
-                assert_ne!(before, after);
-            } else {
-                ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
-                ctx.frame(&mut canvas, &mut app);
-            }
-        }
-    }
-    let mut term = console::Terminal::spawn(
-        &app.data.exe,
-        &app.data.cwd,
-        &["--version".into()],
-        "version".into(),
-        false,
-    )
-    .unwrap();
-    for _ in 0..120 {
-        term.poll();
-        if term.exit.is_some() && term.text().contains("codewhale") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(term.text().contains("codewhale"), "{}", term.text());
-    drop(term);
-    app.hub.term = Some(
-        console::Terminal::spawn(
-            &app.data.exe,
-            &app.data.cwd,
-            &["--no-project-config".into(), "--fresh".into()],
-            "codewhale".into(),
-            true,
-        )
-        .unwrap(),
-    );
-    for _ in 0..85 {
+        let after = std::process::Command::new(&app.data.exe)
+            .current_dir(&app.data.cwd)
+            .args(["config", "get", "allow_shell"])
+            .output()
+            .unwrap()
+            .stdout;
+        assert_ne!(before, after);
+    } else {
+        ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
         ctx.frame(&mut canvas, &mut app);
-        std::thread::sleep(Duration::from_millis(45));
     }
-    preview(&canvas, "tui");
-    ctx.input.text = "/theme".into();
-    for _ in 0..16 {
-        ctx.frame(&mut canvas, &mut app);
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    preview(&canvas, "tuikeys");
-    assert!(app.hub.term.as_ref().unwrap().text().contains("/theme"));
-    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
-    for _ in 0..15 {
-        ctx.frame(&mut canvas, &mut app);
-        std::thread::sleep(Duration::from_millis(45));
-    }
-    preview(&canvas, "nativepalette");
-    assert!(!app.hub.term.as_ref().unwrap().text().trim().is_empty());
+    hub::test_reports(&app.data);
 }
 
 #[test]
@@ -1097,15 +1046,15 @@ fn recent_menus() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 335.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 261.);
     preview(&canvas, "foldermenu");
     ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
     for _ in 0..3 {
         ctx.frame(&mut canvas, &mut app);
     }
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 370.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 296.);
     preview(&canvas, "chatmenu");
-    click(&mut ctx, &mut canvas, &mut app, 190., 390.);
+    click(&mut ctx, &mut canvas, &mut app, 190., 316.);
     preview(&canvas, "rename");
     assert!(matches!(
         app.history_action,
@@ -1121,8 +1070,8 @@ fn recent_menus() {
     assert!(app.selected.is_none());
     app.switch(Some(2));
     app.draft = "保留我的草稿".into();
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 370.);
-    click(&mut ctx, &mut canvas, &mut app, 186., 427.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 296.);
+    click(&mut ctx, &mut canvas, &mut app, 186., 353.);
     preview(&canvas, "confirmchat");
     assert!(matches!(
         app.history_action,
@@ -1134,8 +1083,8 @@ fn recent_menus() {
         ctx.frame(&mut canvas, &mut app);
     }
     assert_eq!(app.data.chats.len(), 3);
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 335.);
-    click(&mut ctx, &mut canvas, &mut app, 180., 355.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 261.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 281.);
     preview(&canvas, "confirmfolder");
     assert!(matches!(
         app.history_action,
@@ -1617,4 +1566,27 @@ fn update_preference_controls() {
     app.tick_app_updates(cpui::Waker::new(|| {}));
     assert!(!app.app_update.busy());
     preview(&canvas, "updatesoff");
+}
+
+#[test]
+fn desktop_navigation() {
+    for width in [1180., 740.] {
+        let mut app = Deck::new();
+        let mut ctx = Context::new(theme(false));
+        let mut canvas = Offscreen::new(width, 700., 1.).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        if width < 875. {
+            click_control(&mut ctx, &mut canvas, &mut app, "toggle");
+        }
+        let nodes = ctx.accessibility().nodes;
+        let visible = |text: &str| {
+            nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+        };
+        assert!(visible("Configuration") && visible("Search chats"));
+        assert!(!visible("Terminal") && !visible("Commands"));
+    }
 }

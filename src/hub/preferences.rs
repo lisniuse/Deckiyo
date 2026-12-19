@@ -1,8 +1,8 @@
 use super::*;
 use std::sync::LazyLock;
 // The manifest describes which rows exist. These resources only translate them.
-static TERMINAL: LazyLock<BTreeMap<String, BTreeMap<String, String>>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../locales/terminal-options.json")).unwrap()
+static ENGINE_CHOICES: LazyLock<BTreeMap<String, BTreeMap<String, String>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../locales/engine-options.json")).unwrap()
 });
 type Labels = BTreeMap<String, [String; 5]>;
 static LABELS: LazyLock<Labels> =
@@ -147,7 +147,7 @@ fn editor(
         choices = array(&meta["enum"]).iter().map(label).collect();
     }
     if key == "locale" {
-        let languages = &TERMINAL["locale"];
+        let languages = &ENGINE_CHOICES["locale"];
         let mut opts = languages
             .iter()
             .map(|(k, v)| {
@@ -233,7 +233,7 @@ fn editor(
             .iter()
             .map(|p| (val(p, "id").to_string(), val(p, "label").to_owned()))
             .collect(),
-        "theme" => TERMINAL["theme"]
+        "theme" => ENGINE_CHOICES["theme"]
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
@@ -457,11 +457,10 @@ impl Hub {
                                                     .disabled(self.loading.is_some())
                                                     .clicked()
                                             {
-                                                next = Some(Action::Set(vec![
-                                                    "config".into(),
-                                                    "unset".into(),
-                                                    key.into(),
-                                                ]));
+                                                next = Some(Change::Setting {
+                                                    key: key.into(),
+                                                    value: None,
+                                                });
                                             }
                                         });
                                 }
@@ -486,12 +485,10 @@ impl Hub {
                                             .disabled(self.loading.is_some())
                                             .clicked()
                                         {
-                                            next = Some(Action::Set(vec![
-                                                "config".into(),
-                                                "set".into(),
-                                                key.into(),
-                                                value.clone(),
-                                            ]));
+                                            next = Some(Change::Setting {
+                                                key: key.into(),
+                                                value: Some(value.clone()),
+                                            });
                                         }
                                     });
                                 }
@@ -506,7 +503,7 @@ impl Hub {
             });
         });
         if let Some(a) = next {
-            self.confirm(ui, a, l);
+            self.confirm(ui, a);
         }
     }
 }

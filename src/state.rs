@@ -188,7 +188,6 @@ pub struct Deck {
     pub prefs: crate::preferences::Preferences,
     pub routes: crate::routes::Routes,
     pub syncing: Option<Receiver<Vec<Chat>>>,
-    pub terminal_live: bool,
     pub desktop: crate::tray::Desktop,
     pub recalling: bool,
     pub logo: Bitmap,
@@ -293,7 +292,6 @@ impl Deck {
             prefs: Default::default(),
             routes: Default::default(),
             syncing: None,
-            terminal_live: false,
             desktop: Default::default(),
             recalling: false,
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
@@ -370,10 +368,6 @@ impl Deck {
         }
         if let Some(i) = idx {
             if self.data.cwd != self.data.chats[i].cwd {
-                if self.hub.busy() {
-                    self.notice = self.data.lang.t("running_cli").to_owned();
-                    return;
-                }
                 self.hub = Default::default();
             }
             self.open_group(i);

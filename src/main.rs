@@ -2,7 +2,6 @@
 mod activity;
 mod app_update;
 mod chrome;
-mod console;
 mod conversation;
 mod effort;
 mod engine;
@@ -90,29 +89,19 @@ fn open_folder(d: &std::path::Path) -> std::io::Result<()> {
 }
 impl Deck {
     fn settings(&mut self, ui: &mut Ui<'_>) {
-        if self.hub.busy() {
-            ui.toast(self.data.lang.t("running_cli"));
-            return;
-        }
         self.prefs = preferences::Preferences::default();
         self.edit_exe = self.data.exe.to_string_lossy().into_owned();
 
         ui.open_dialog("prefs");
     }
     fn action(&mut self, ui: &mut Ui<'_>, act: &'static str) {
-        if self.hub.busy() && matches!(act, "workspace" | "prefs") {
-            ui.toast(self.data.lang.t("running_cli"));
-            return;
-        }
         if self.job.is_some() {
             ui.toast(self.data.lang.t("wait"));
             return;
         }
         match act {
             "new" => self.switch(None),
-            "commands" | "config" | "terminal" => {
-                self.hub.show(act, &self.data.exe, &self.data.cwd)
-            }
+            "config" => self.hub.show_config(&self.data.exe, &self.data.cwd),
             "find" => {
                 self.search.clear();
                 ui.open_dialog("find");
@@ -145,9 +134,7 @@ impl Deck {
                 for (key, i, keycap) in [
                     ("new", I::Plus, "N"),
                     ("find", I::Search, "K"),
-                    ("commands", I::Terminal, ""),
                     ("config", I::Settings, ""),
-                    ("terminal", I::Prompt, ""),
                 ] {
                     let main = key == "new";
                     let col = if main {
@@ -309,12 +296,7 @@ impl Deck {
                         .ghost()
                         .response();
                     ui.dropdown_menu(&nav).children(|ui| {
-                        for (key, i) in [
-                            ("find", I::Search),
-                            ("commands", I::Terminal),
-                            ("config", I::Settings),
-                            ("terminal", I::Prompt),
-                        ] {
+                        for (key, i) in [("find", I::Search), ("config", I::Settings)] {
                             if ui.menu_item(l.t(key)).icon(i).clicked() {
                                 self.action(ui, key);
                             }
@@ -384,7 +366,7 @@ impl Deck {
                         && self.job.is_none()
                         && icon(ui, I::Receipt, l.t("session_receipts"))
                     {
-                        self.hub.receipt(ui, id, l);
+                        self.hub.receipt(ui, &self.data, id);
                     }
                     if ui
                         .button(l.t("hidden_chat"))
@@ -528,11 +510,6 @@ impl App for Deck {
         self.poll();
         self.updates.poll(ui);
         self.hub.poll(ui);
-        let running = self.hub.busy();
-        if self.terminal_live && !running {
-            self.sync_history();
-        }
-        self.terminal_live = running;
         self.poll_routes(ui);
         if std::mem::take(&mut self.hub.changed) {
             ui.toast(self.data.lang.t("saved"));
@@ -586,14 +563,11 @@ impl App for Deck {
         .iter()
         .any(|s| ui.is_dialog_open(*s));
         if !modal
-            && self.hub.page != "terminal"
             && ![
                 "route-save",
                 "route-clear",
                 "apply-native",
-                "cli-help",
-                "slash",
-                "quit-cli",
+                "engine-report",
                 "licenses",
             ]
             .iter()

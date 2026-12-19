@@ -16,6 +16,7 @@ Enable the versioned hook with `git config --local core.hooksPath .githooks`. Ch
 
 - Use PowerShell 7 on Windows. Respect local command wrappers where configured.
 - Support Windows, macOS and Linux. Keep resources embedded and retain the single executable per platform.
+- Keep CodeWhale execution behind task-specific desktop controls. Do not add a command launcher or an interactive terminal.
 - Keep new installations in English. Add interface strings to both `locales/en.json` and `locales/zh-CN.json`.
 - Store application preferences under `~/.pilot-deck/`. Use the OS login mechanism only when enabled by the user.
 - Use synthetic data in tests and screenshots. Never commit credentials, user settings, conversation files or machine-specific paths.

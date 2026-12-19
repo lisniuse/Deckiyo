@@ -8,7 +8,7 @@ Include the PilotDeck and CodeWhale versions, operating system, permission mode,
 
 - PilotDeck launches the CodeWhale executable you configure. Obtain the CLI from its official releases and check the path in Settings.
 - CodeWhale may send selected project content to your provider. Check the provider URL before saving or entering credentials.
-- Full access skips approvals and disables sandboxing. Only enable it in workspaces you trust. The embedded terminal follows CodeWhale's own policy.
+- Full access skips approvals and disables sandboxing. Only enable it in workspaces you trust.
 - Chat history under `~/.pilot-deck/` is plaintext. Tool output and screenshots may contain sensitive content even when common secret fields are masked.
 
 ## Desktop updates

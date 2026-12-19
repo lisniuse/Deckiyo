@@ -216,7 +216,7 @@ impl Deck {
             ui.dialog("close-pilotdeck")
                 .title(l.t("close_heading"))
                 .children(|ui| {
-                    let active = self.job.is_some() || self.hub.busy();
+                    let active = self.job.is_some();
                     ui.text(l.t(if !available {
                         "tray_unavailable"
                     } else if active {

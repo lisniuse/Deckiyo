@@ -424,7 +424,7 @@ impl Deck {
                 } else {
                     332
                 };
-                ui.image(&self.whale).size(size, size as f32 / 2.625);
+                ui.image(&self.helm).size(size, size as f32 / 2.625);
                 ui.row()
                     .pt(if compact { 5 } else { 12 })
                     .pb(if compact { 18 } else { 30 })

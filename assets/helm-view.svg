@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="630" height="240" viewBox="0 0 630 240">
+  <defs>
+    <linearGradient id="day" x2="0" y2="1">
+      <stop stop-color="#ffda79"/><stop offset="1" stop-color="#ffefba"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#a2d8ff"/><stop offset=".44" stop-color="#529ffd"/><stop offset="1" stop-color="#185ad6"/>
+    </linearGradient>
+    <linearGradient id="sail" x1=".75" y1="0" x2=".28" y2="1">
+      <stop stop-color="#fbfdff"/><stop offset=".54" stop-color="#d8eeff"/><stop offset="1" stop-color="#7ebaff"/>
+    </linearGradient>
+    <linearGradient id="royal" x1=".73" y1="0" x2=".3" y2="1">
+      <stop stop-color="#7adaff"/><stop offset=".54" stop-color="#409dff"/><stop offset="1" stop-color="#2263dd"/>
+    </linearGradient>
+    <linearGradient id="deck" x2="0" y2="1">
+      <stop stop-color="#fff8dc"/><stop offset="1" stop-color="#ffd079"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".3" y1="0" x2=".6" y2="1">
+      <stop stop-color="#69c5ff"/><stop offset=".3" stop-color="#2c91fb"/><stop offset=".7" stop-color="#2464e4"/><stop offset="1" stop-color="#1743b7"/>
+    </linearGradient>
+    <linearGradient id="bar">
+      <stop stop-color="#1c4ec4"/><stop offset=".42" stop-color="#3792ff"/><stop offset=".76" stop-color="#3275e2"/><stop offset="1" stop-color="#133d9e"/>
+    </linearGradient>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#ffecaa"/><stop offset="1" stop-color="#ffb43e"/>
+    </linearGradient>
+    <path id="spark" d="M0-9 2-2 9 0 2 2 0 9-2 2-9 0-2-2Z"/>
+    <path id="cloud" d="M0 0Q0-10 12-10Q16-29 36-24Q47-44 66-36Q77-32 79-20Q94-21 98-9Q111-10 115 0Z"/>
+    <path id="gull" d="M-12-4Q-5-5 0 2Q5-5 13-6" fill="none" stroke="#61acff" stroke-width="2.4" stroke-linecap="round"/>
+    <g id="spoke">
+      <path d="M-8-17Q-9-25-6-31Q-3-41-7-51L-7-66Q-5-70-7-77C-13-97 13-97 7-77Q5-70 7-66L7-51Q3-41 6-31Q9-25 8-17Z" stroke="#143c9f" stroke-width="1.8" fill="url(#bar)"/>
+      <rect x="-8" y="-74" width="16" height="5" rx="2" fill="url(#gold)"/>
+      <rect x="-8" y="-32" width="16" height="4" rx="2" fill="url(#gold)"/>
+      <path d="M-4-81Q-5-86 0-88" fill="none" stroke="#ace5ff" stroke-width="2.8" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <!-- A view forward from the helm -->
+  <circle cx="399" cy="91" r="55" fill="url(#day)"/>
+  <g fill="#d8ebff">
+    <use xlink:href="#cloud" transform="translate(68 123) scale(.87)"/>
+    <use xlink:href="#cloud" transform="translate(124 90) scale(.54)"/>
+    <use xlink:href="#cloud" transform="translate(426 101) scale(.87)"/>
+    <use xlink:href="#cloud" transform="translate(502 125) scale(.64)"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke="#b5d9ff" stroke-width="3">
+    <path d="M70 101H95M77 131H112M154 97H176M485 109H506M516 109H527M529 133H555"/>
+  </g>
+  <g fill="#70b3ff">
+    <use xlink:href="#spark" transform="translate(97 78) scale(.72)"/>
+    <use xlink:href="#spark" transform="translate(217 31)"/>
+    <use xlink:href="#spark" transform="translate(350 22) scale(.65)"/>
+    <use xlink:href="#spark" transform="translate(536 79) scale(.86)"/>
+    <use xlink:href="#spark" transform="translate(60 122) scale(.42)"/>
+    <use xlink:href="#spark" transform="translate(447 37) scale(.42)"/>
+    <circle cx="203" cy="66" r="2.5"/><circle cx="475" cy="92" r="2"/>
+  </g>
+  <use xlink:href="#gull" transform="translate(147 57)"/>
+  <use xlink:href="#gull" transform="translate(170 65) scale(.6)"/>
+  <use xlink:href="#gull" transform="translate(467 60) scale(.93)"/>
+  <use xlink:href="#gull" transform="translate(489 52) scale(.6)"/>
+  <!-- Distant headland, horizon and sunlit ripples -->
+  <path fill="#9acbff" d="M90 139L135 132L161 118L170 121L185 110L248 139ZM423 139L467 116L482 121L497 131L533 139Z"/>
+  <path fill="url(#sea)" d="M22 139H608L507 150L554 154L482 165L580 171Q487 188 389 189H232L57 170L139 161L75 151L124 148Z"/>
+  <path fill="#fff1b5" d="M370 139H428L414 143H384ZM389 146H423L417 149H384ZM376 152H413L404 155H371Z"/>
+  <path fill="#e0f5ff" d="M81 142H165L133 146ZM102 156H200L175 161L129 159ZM458 147H516L462 151ZM465 164H531L476 169Z"/>
+  <!-- Standing rigging, pennant, mast and two wind-filled sails -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path d="M145 169L303 27L475 169M198 175L303 26L424 171" stroke="#69a4e6" stroke-width="2.4" fill="none"/>
+    <path fill="#235abb" d="M300 15H305L310 150H295Z"/>
+    <path fill="#2c81f1" d="M303 16C277 23 270 2 235 17L251 22L237 31C268 18 275 40 303 30Z"/>
+    <path fill="#78caff" d="M236 17Q252 9 266 12T303 16Q288 21 271 16Q255 13 236 17Z"/>
+    <circle cx="303" cy="15" r="4.5" fill="#ffbd4c"/>
+    <path fill="url(#royal)" d="M294 36Q222 76 161 139Q231 108 293 123Q275 91 294 36Z"/>
+    <path fill="#a0e3ff" d="M287 41Q258 63 232 91L192 115Q233 73 287 41Z"/>
+    <path fill="#2266d2" d="M161 139Q229 97 284 111L293 123Q232 110 161 139Z"/>
+    <path fill="url(#sail)" stroke="#9ad4ff" stroke-width="1.8" d="M312 36Q377 74 411 129Q357 110 313 126Q330 86 312 36Z"/>
+    <path fill="url(#royal)" d="M317 39Q389 87 411 129L382 120Q369 83 317 39Z"/>
+    <path stroke="#f4fcff" stroke-width="3" d="M322 52Q346 83 344 103" fill="none"/>
+    <path fill="url(#deck)" d="M309 130Q265 139 136 195Q304 223 500 195Q381 147 309 130Z"/>
+    <path fill="none" stroke="#f4ae55" stroke-width="2" d="M292 140L205 201M333 140L424 201M299 147L272 201M328 147L363 201"/>
+    <path fill="#6ab4ff" d="M65 181Q139 186 285 135L165 196ZM565 181Q491 186 345 135L465 196Z"/>
+    <path stroke="#2573de" stroke-width="5" fill="none" d="M141 190V156M205 172V142M489 190V156M425 172V142"/>
+    <path stroke="#2673de" stroke-width="4" fill="none" d="M97 158Q192 156 288 128M533 158Q438 156 342 128"/>
+    <path stroke="#1a54c2" stroke-width="9" fill="none" d="M115 193L279 139M515 193L351 139"/>
+    <path fill="#92c8ff" d="M9 188Q73 187 109 176Q140 166 182 189L286 208L121 198ZM621 188Q557 187 521 176Q490 166 448 189L344 208L509 198Z"/>
+    <path fill="#3d95ff" d="M55 189Q128 175 164 188Q211 202 303 204L282 215ZM575 189Q502 175 466 188Q419 202 327 204L348 215Z"/>
+    <path fill="#2462cf" d="M131 195Q204 178 277 198H353Q426 178 499 195Q315 230 131 195Z"/>
+    <path stroke="#a4d3ff" stroke-width="3" d="M106 203H141M155 206H175M197 211H222M408 211H433M462 206H481M493 202H519"/>
+  </g>
+  <!-- Eight handgrips and a brass compass boss -->
+  <g transform="translate(315 141) scale(.95)">
+    <use xlink:href="#spoke"/>
+    <use xlink:href="#spoke" transform="rotate(45)"/>
+    <use xlink:href="#spoke" transform="rotate(90)"/>
+    <use xlink:href="#spoke" transform="rotate(135)"/>
+    <use xlink:href="#spoke" transform="rotate(180)"/>
+    <use xlink:href="#spoke" transform="rotate(225)"/>
+    <use xlink:href="#spoke" transform="rotate(270)"/>
+    <use xlink:href="#spoke" transform="rotate(315)"/>
+    <g fill="none">
+      <circle r="60" stroke="#153b9e" stroke-width="19"/>
+      <circle r="60" stroke="url(#rim)" stroke-width="15"/>
+      <circle r="64" stroke="#abdfff" stroke-opacity=".75" stroke-width="2"/>
+      <circle r="54" stroke="#12338b" stroke-opacity=".55" stroke-width="2"/>
+    </g>
+    <g fill="#ffda75">
+      <circle cy="-60" r="3.3"/><circle cy="60" r="3.3"/><circle cx="-60" r="3.3"/><circle cx="60" r="3.3"/>
+      <circle cx="-42.4" cy="42.4" r="3.3"/><circle cx="42.4" cy="42.4" r="3.3"/>
+      <circle cx="-42.4" cy="-42.4" r="3.3"/><circle cx="42.4" cy="-42.4" r="3.3"/>
+    </g>
+    <circle r="26" fill="url(#gold)" stroke="#143789" stroke-width="3"/>
+    <circle r="20.5" fill="url(#rim)" stroke="#fff0ba" stroke-width="2"/>
+    <path fill="white" d="M0-18L4.6-5L16 0L4.6 4L0 16L-4.6 4L-16 0L-4.6-5Z"/>
+    <path fill="#a1deff" d="M0-18V0L-4.6-5ZM16 0H0L4.6-5ZM0 16V0L4.6 4ZM-16 0H0L-4.6 4Z"/>
+  </g>
+</svg>

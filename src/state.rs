@@ -272,7 +272,7 @@ pub struct Deck {
     pub notifications: crate::notifications::Notifications,
     pub file_preview: Option<attachments::Preview>,
     pub logo: Bitmap,
-    pub whale: Bitmap,
+    pub helm: Bitmap,
     pub send_icon: Bitmap,
 }
 impl Deck {
@@ -365,7 +365,7 @@ impl Deck {
             notifications: Default::default(),
             file_preview: None,
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
-            whale: Bitmap::from_png(include_bytes!("../assets/whale.png")).unwrap(),
+            helm: Bitmap::from_png(include_bytes!("../assets/helm-view.png")).unwrap(),
             // CPUI button icons take bitmaps. This is the 4x rendering of send.svg.
             send_icon: Bitmap::from_png(include_bytes!("../assets/send.png")).unwrap(),
         }

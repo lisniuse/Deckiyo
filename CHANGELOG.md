@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse the running CodeWhale service across workspaces for schedules and global skills. Preview local project skills separately. Keep scheduled work from temporary chats in persistent folders.
+- Show the view from a sailboat helm on the home screen.
+
 - Answer CodeWhale questions in the original turn, including multiple questions, multiple selections, custom responses and skips. Preserve drafts across concurrent chats.
 - Manage schedules, skills, MCP servers and providers from chat through per-turn dynamic tools. Review changes locally and enter API keys in a separate masked field.
 

@@ -1,5 +1,5 @@
 //! Native GitHub-flavored Markdown for assistant replies, including partial streams.
-use crate::{I, Lang, Ui, icon, line};
+use crate::{I, Lang, Ui, line};
 use cpui::{Align, RichTextUi};
 use markdown::{
     ParseOptions,
@@ -234,32 +234,12 @@ impl View<'_> {
                             }
                         });
                 }
-                Node::Code(code) => {
-                    ui.column()
-                        .w_fill()
-                        .p(12)
-                        .gap(5)
-                        .rounded(9)
-                        .bg(t.muted)
-                        .children(|ui| {
-                            ui.row().w_fill().children(|ui| {
-                                ui.text(code.lang.as_deref().unwrap_or_default())
-                                    .muted()
-                                    .text_size(12);
-                                ui.spacer();
-                                if icon(ui, I::Copy, self.l.t("copy")) {
-                                    ui.copy_text(&code.value);
-                                    ui.toast(self.l.t("copied"));
-                                }
-                            });
-                            ui.text(&code.value)
-                                .mono()
-                                .text_size(13)
-                                .line_height(20)
-                                .selectable()
-                                .w_fill();
-                        });
-                }
+                Node::Code(code) => crate::code::block(
+                    ui,
+                    code.lang.as_deref().unwrap_or_default(),
+                    &code.value,
+                    self.l,
+                ),
                 Node::FootnoteDefinition(note) => {
                     ui.row().w_fill().items_start().gap(6).children(|ui| {
                         ui.text(format!("[{}]", note.identifier))

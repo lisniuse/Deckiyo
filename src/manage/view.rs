@@ -1,0 +1,563 @@
+use super::*;
+use editor::{Editor, summary};
+
+fn create(page: &str) -> &'static str {
+    match page {
+        SKILLS => "skill_install",
+        MCP => "mcp_add",
+        _ => "task_add",
+    }
+}
+fn symbol(page: &str) -> I {
+    match page {
+        SKILLS => I::Sparkle,
+        MCP => I::Server,
+        _ => I::Clock,
+    }
+}
+fn tools(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Action> {
+    let mut picked = None;
+    let active = if page == TASKS {
+        item["status"] == "active"
+    } else {
+        item["enabled"] == true
+    };
+    let bundled = item["is_bundled"] == true || item["plugin_id"].is_string();
+    let t = ui.theme();
+    let status = if page == TASKS && active && item["scheduled_here"] == false {
+        "task_elsewhere"
+    } else if active {
+        "manage_active"
+    } else {
+        "manage_inactive"
+    };
+    ui.row().w_fill().gap(9).children(|ui| {
+        ui.row()
+            .size(7, 7)
+            .rounded(4)
+            .bg(if status == "manage_active" {
+                t.success
+            } else {
+                t.muted_foreground
+            });
+        ui.text(l.t(status)).muted().text_size(12);
+        ui.spacer();
+        let mut button = |ui: &mut Ui<'_>, key, icon| {
+            if ui
+                .button(l.t(key))
+                .ghost()
+                .small()
+                .icon(icon)
+                .icon_only()
+                .tooltip(l.t(key))
+                .disabled(busy)
+                .clicked()
+            {
+                picked = Some(action(key, item));
+            }
+        };
+        match page {
+            SKILLS => {
+                button(ui, "skill_read", I::Eye);
+                if !bundled {
+                    button(ui, "skill_audit", I::Shield);
+                    button(ui, "skill_update", I::Download);
+                }
+            }
+            MCP => {
+                if active {
+                    button(ui, "mcp_check", I::Link);
+                    button(ui, "mcp_tools", I::Wrench);
+                }
+                if val(item, "target").starts_with("http") {
+                    button(ui, "mcp_login", I::FileKey);
+                    if val(item, "auth").contains("oauth") {
+                        button(ui, "mcp_logout", I::FileLock);
+                    }
+                }
+            }
+            _ => {
+                button(ui, "task_edit", I::Edit);
+                button(ui, "task_runs", I::History);
+                if item["execution_ownership"]
+                    .as_str()
+                    .is_some_and(|v| v != "owned")
+                {
+                    button(ui, "task_adopt", I::Download);
+                } else {
+                    button(ui, "task_run", I::Play);
+                }
+            }
+        }
+        if page != SKILLS || !bundled {
+            button(ui, "delete_now", I::Trash);
+        }
+        let mut on = active;
+        if ui
+            .switch(&mut on, "")
+            .aria_label(val(item, "name"))
+            .disabled(busy)
+            .changed()
+        {
+            picked = Some(action(if on { "manage_on" } else { "manage_off" }, item));
+        }
+    });
+    picked
+}
+fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Action> {
+    let t = ui.theme();
+    let mut picked = None;
+    ui.column()
+        .w_fill()
+        .px(16)
+        .py(12)
+        .gap(7)
+        .border(1, t.border)
+        .rounded(11)
+        .bg(t.surface)
+        .children(|ui| {
+            ui.row().w_fill().gap(11).children(|ui| {
+                ui.row()
+                    .size(34, 34)
+                    .rounded(9)
+                    .justify_center()
+                    .bg(chrome::selected(t))
+                    .children(|ui| {
+                        ui.icon(symbol(page)).size(18).text_color(t.ring);
+                    });
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text(val(item, "name"))
+                        .font_semibold()
+                        .text_size(15)
+                        .w_fill()
+                        .truncate();
+                    let subtitle = match page {
+                        SKILLS => l
+                            .t(if item["is_bundled"] == true {
+                                "skill_builtin"
+                            } else if item["plugin_id"].is_string() {
+                                "skill_plugin"
+                            } else {
+                                "skill_custom"
+                            })
+                            .to_owned(),
+                        MCP => format!(
+                            "{}  ·  {}",
+                            val(item, "target"),
+                            match val(item, "auth") {
+                                "" => l.t("mcp_noauth"),
+                                s => s,
+                            }
+                        ),
+                        _ => summary(val(item, "rrule"), l),
+                    };
+                    ui.text(subtitle).w_fill().muted().text_size(12).truncate();
+                });
+            });
+            if page != MCP {
+                ui.text(val(
+                    item,
+                    if page == SKILLS {
+                        "description"
+                    } else {
+                        "prompt"
+                    },
+                ))
+                .text_size(13)
+                .line_height(20)
+                .w_fill()
+                .line_clamp(2);
+            }
+            if page == TASKS {
+                let next = val(item, "next_run_at");
+                ui.row().w_fill().gap(7).children(|ui| {
+                    ui.icon(I::Folder).size(13).text_color(t.muted_foreground);
+                    ui.text(
+                        rows(&item["cwds"])
+                            .iter()
+                            .filter_map(V::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    )
+                    .muted()
+                    .text_size(12)
+                    .w_fill()
+                    .truncate();
+                    if !next.is_empty() {
+                        ui.text(format!(
+                            "{}  {}",
+                            l.t("task_next"),
+                            next.replace('T', " ").replace('Z', " UTC")
+                        ))
+                        .text_size(12)
+                        .muted();
+                    }
+                });
+            }
+            picked = tools(ui, l, page, item, busy);
+        });
+    picked
+}
+fn detail(ui: &mut Ui<'_>, l: Lang, verb: &'static str, data: &V) {
+    ui.scroll().fill().p(22).gap(12).children(|ui| match verb {
+        "skill_read" => {
+            ui.text(val(data, "name")).font_semibold().text_size(18);
+            ui.text(val(data, "path")).muted().w_fill().selectable();
+            markdown_view::draw(ui, val(data, "body"), l);
+        }
+        "skill_audit" => {
+            for row in rows(&data["skills"]) {
+                ui.text(val(row, "name")).font_semibold();
+                ui.text(val(row, "safe_display_path")).muted().w_fill();
+                for (k, key) in [
+                    ("scope", "skill_scope"),
+                    ("integrity", "skill_integrity"),
+                    ("trust", "skill_trust"),
+                ] {
+                    ui.text(format!("{}   {}", l.t(key), val(row, k))).w_fill();
+                }
+                for warning in rows(&row["warnings"]).iter().filter_map(V::as_str) {
+                    ui.text(warning).w_fill();
+                }
+                line(ui);
+            }
+        }
+        "task_runs" => {
+            if rows(data).is_empty() {
+                ui.text(l.t("task_none")).muted();
+            }
+            for run in rows(data) {
+                let state = match val(run, "status") {
+                    "completed" => "task_completed",
+                    "failed" => "task_failed",
+                    "running" => "task_running",
+                    "queued" => "task_queued",
+                    _ => "cancelled",
+                };
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.text(l.t(state)).font_medium();
+                    ui.spacer();
+                    ui.text(val(run, "scheduled_for").replace('T', " "))
+                        .text_size(12)
+                        .muted();
+                });
+                if let Some(e) = run["error"].as_str() {
+                    ui.text(e).w_fill().muted().line_clamp(4);
+                }
+                if let Some(id) = run["task_id"].as_str() {
+                    ui.text(id).muted().text_size(12).selectable();
+                }
+                line(ui);
+            }
+        }
+        _ => {
+            let list = if data.is_array() {
+                rows(data)
+            } else {
+                rows(&data["tools"])
+            };
+            if list.is_empty() {
+                ui.text(l.t("mcp_no_tools")).muted();
+            }
+            for row in list {
+                ui.text(row.as_str().unwrap_or_else(|| val(row, "name")))
+                    .font_medium()
+                    .w_fill();
+                ui.text(val(row, "description"))
+                    .muted()
+                    .w_fill()
+                    .line_clamp(4);
+                line(ui);
+            }
+        }
+    });
+}
+
+impl Deck {
+    pub fn open_manage(&mut self, ui: &mut Ui<'_>, key: &'static str) {
+        if self.center.busy.is_some() {
+            ui.toast(self.data.lang.t("wait"));
+            return;
+        }
+        self.hub.page = key;
+        self.center.load(key, &self.data, ui.waker());
+    }
+    pub fn manage_view(&mut self, ui: &mut Ui<'_>) {
+        let page = self.hub.page;
+        let l = self.data.lang;
+        let t = ui.theme();
+        let c = &mut self.center;
+        if c.current != page || c.root != self.data.cwd || c.exe != self.data.exe {
+            c.load(page, &self.data, ui.waker());
+        }
+        let busy = c.busy.is_some();
+        let ready = page == MCP || c.ready();
+        let mut remember = self.data.runtime_workspace.as_ref() == Some(&self.data.cwd);
+        let initial = remember;
+        let mut pick = None;
+        let mut back = false;
+        let showing = c.detail.is_some() || c.edit.is_some();
+        ui.row().h(56).w_fill().px(16).gap(10).children(|ui| {
+            back = icon(
+                ui,
+                I::ArrowLeft,
+                l.t(if showing { "manage_back" } else { "back" }),
+            );
+            let title = if let Some((verb, _)) = &c.detail {
+                *verb
+            } else if let Some(edit) = &c.edit {
+                if edit.original.is_null() {
+                    create(page)
+                } else {
+                    "task_edit"
+                }
+            } else {
+                page
+            };
+            ui.text(l.t(title)).text_size(17).font_semibold();
+            if busy {
+                ui.spinner().size(16);
+            }
+            ui.spacer();
+            if !showing && ready {
+                if icon(ui, I::Refresh, l.t("refresh")) && !busy {
+                    pick = Some(action("load", &V::Null));
+                }
+                if ui
+                    .button(l.t(create(page)))
+                    .primary()
+                    .icon(I::Plus)
+                    .disabled(busy)
+                    .clicked()
+                {
+                    c.edit = Some(Editor::new(page, V::Null));
+                }
+            }
+        });
+        line(ui);
+        if !c.error.is_empty() {
+            ui.row().px(22).py(8).w_fill().children(|ui| {
+                ui.text(&c.error)
+                    .w_fill()
+                    .line_clamp(4)
+                    .text_color(t.danger)
+                    .selectable();
+                if icon(ui, I::Close, l.t("close")) {
+                    c.error.clear();
+                }
+            });
+        }
+        if back && !busy {
+            c.edit = None;
+            c.detail = None;
+            c.error.clear();
+            if !showing {
+                self.hub.page = "";
+                return;
+            }
+        }
+        if !ready {
+            ui.column()
+                .fill()
+                .items_center()
+                .justify_center()
+                .gap(15)
+                .children(|ui| {
+                    ui.icon(symbol(page)).size(36).text_color(t.ring);
+                    ui.text(l.t("runtime_title")).text_size(18).font_semibold();
+                    ui.column().w(420).gap(12).children(|ui| {
+                        ui.text(l.t("runtime_hint"))
+                            .w_fill()
+                            .line_height(22)
+                            .muted();
+                        ui.text(c.root.display()).w_fill().truncate().text_size(12);
+                        if let Some(r) = &c.runtime
+                            && r.api.is_none()
+                        {
+                            ui.spinner().size(18);
+                        } else if c.runtime.is_some() {
+                            ui.text(l.t("runtime_switch_hint"))
+                                .w_fill()
+                                .text_color(t.warning);
+                            if ui.button(l.t("runtime_switch")).primary().clicked() {
+                                pick = Some(action("runtime_switch", &V::Null));
+                            }
+                        } else if ui
+                            .button(l.t("runtime_start"))
+                            .primary()
+                            .icon(I::Play)
+                            .clicked()
+                        {
+                            c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
+                        }
+                    });
+                });
+        } else if let Some(edit) = &mut c.edit {
+            let (cancel, save) = edit.draw(ui, page, l, &c.root, busy);
+            if cancel {
+                c.edit = None;
+                c.error.clear();
+            }
+            if save.is_some() {
+                pick = save;
+            }
+        } else if let Some((verb, data)) = &c.detail {
+            detail(ui, l, verb, data);
+        } else {
+            ui.row().w_fill().px(20).pt(14).gap(8).children(|ui| {
+                ui.icon(I::Folder).size(14).text_color(t.muted_foreground);
+                ui.text(c.root.display())
+                    .text_size(12)
+                    .muted()
+                    .w_fill()
+                    .truncate();
+                if page != MCP {
+                    ui.checkbox(&mut remember, l.t("runtime_auto"));
+                    if icon(ui, I::Power, l.t("runtime_stop")) && !busy {
+                        pick = Some(action("runtime_stop", &V::Null));
+                    }
+                }
+            });
+            ui.row().w_fill().px(20).py(14).gap(12).children(|ui| {
+                ui.text_input(&mut c.query)
+                    .icon(I::Search)
+                    .placeholder(l.t("filter"))
+                    .clearable()
+                    .w_fill();
+                let n = c
+                    .items
+                    .iter()
+                    .filter(|r| {
+                        if page == TASKS {
+                            r["status"] == "active"
+                        } else {
+                            r["enabled"] == true
+                        }
+                    })
+                    .count();
+                ui.text(format!("{n} / {}  {}", c.items.len(), l.t("manage_active")))
+                    .text_size(12)
+                    .muted();
+            });
+            let q = c.query.trim().to_lowercase();
+            ui.key((page, &q), |ui| {
+                ui.scroll().fill().px(20).pb(18).gap(10).children(|ui| {
+                    let mut found = false;
+                    for item in &c.items {
+                        if !q.is_empty()
+                            && !["name", "description", "target", "prompt"]
+                                .iter()
+                                .any(|k| val(item, k).to_lowercase().contains(&q))
+                        {
+                            continue;
+                        }
+                        found = true;
+                        ui.key((val(item, "name"), val(item, "id")), |ui| {
+                            if let Some(op) = card(ui, l, page, item, busy) {
+                                pick = Some(op);
+                            }
+                        });
+                    }
+                    if !found && !busy {
+                        ui.column()
+                            .w_fill()
+                            .pt(64)
+                            .gap(12)
+                            .items_center()
+                            .children(|ui| {
+                                ui.icon(symbol(page))
+                                    .size(32)
+                                    .text_color(t.muted_foreground);
+                                ui.text(l.t(if !q.is_empty() {
+                                    "manage_empty"
+                                } else {
+                                    match page {
+                                        MCP => "mcp_empty",
+                                        TASKS => "task_empty",
+                                        _ => "skill_empty",
+                                    }
+                                }))
+                                .font_medium();
+                                if q.is_empty() {
+                                    ui.text(l.t(match page {
+                                        MCP => "mcp_note",
+                                        TASKS => "task_note",
+                                        _ => "skill_note",
+                                    }))
+                                    .w_fill()
+                                    .muted()
+                                    .text_align(cpui::Align::Center);
+                                }
+                            });
+                    }
+                });
+            });
+        }
+        if let Some(op) = pick {
+            match op.verb {
+                "task_edit" if op.data.is_null() => c.edit = Some(Editor::new(page, op.item)),
+                "load" | "skill_read" | "skill_audit" | "task_runs" => {
+                    c.dispatch(op, ui.waker(), l)
+                }
+                _ => {
+                    c.pending = Some(op);
+                    ui.open_dialog("manage-confirm");
+                }
+            }
+        }
+        if remember != initial {
+            let prev = self.data.runtime_workspace.take();
+            self.data.runtime_workspace = remember.then(|| self.data.cwd.clone());
+            if !self.save_preferences() {
+                self.data.runtime_workspace = prev;
+            }
+        }
+    }
+
+    pub fn manage_dialog(&mut self, ui: &mut Ui<'_>) {
+        let l = self.data.lang;
+        let c = &mut self.center;
+        if let Some(a) = &c.pending {
+            let title = l.t(a.verb);
+            let info = l.t(match a.verb {
+                "runtime_stop" | "runtime_switch" => "runtime_switch_hint",
+                "delete_now" => match c.current {
+                    SKILLS => "skill_remove_hint",
+                    MCP => "mcp_remove_hint",
+                    _ => "task_remove_hint",
+                },
+                "task_run" => "task_run_hint",
+                "task_adopt" => "task_adopt_hint",
+                _ if c.current == MCP => "mcp_note",
+                _ if c.current == TASKS => "task_note",
+                _ => "skill_note",
+            });
+            let name = val(&a.item, "name");
+            let alert = ui
+                .alert_dialog("manage-confirm", title)
+                .description(format!("{name}\n{info}"))
+                .confirm(l.t("apply"))
+                .cancel(l.t("cancel"))
+                .confirmed();
+            if alert {
+                let op = c.pending.take().unwrap();
+                match op.verb {
+                    "runtime_switch" | "runtime_stop" => {
+                        c.watcher = None;
+                        c.runtime = None;
+                        c.items.clear();
+                        if op.verb == "runtime_switch" {
+                            c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
+                        }
+                        if self.data.runtime_workspace.take().is_some() {
+                            self.save_preferences();
+                        }
+                    }
+                    _ => c.dispatch(op, ui.waker(), l),
+                }
+            } else if !ui.is_dialog_open("manage-confirm") {
+                c.pending = None;
+            }
+        }
+    }
+}

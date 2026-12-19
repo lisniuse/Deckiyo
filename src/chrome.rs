@@ -22,7 +22,7 @@ pub struct Palette {
     warning: u32,
     gutter: [u32; 2],
     git: [u32; 5],
-    syntax: [u32; 10],
+    pub(crate) syntax: [u32; 10],
 }
 pub static THEMES: LazyLock<Vec<Palette>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../locales/themes.json")).expect("embedded themes")

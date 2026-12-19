@@ -1941,6 +1941,7 @@ version = "0.2.0"
 dependencies = [
  "cpui",
  "flate2",
+ "getrandom 0.4.4",
  "libc",
  "markdown",
  "open",

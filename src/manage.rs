@@ -1,0 +1,367 @@
+//! Task-specific controls over CodeWhale's own skill, MCP and automation stores.
+mod editor;
+mod runtime;
+mod view;
+
+use super::*;
+use runtime::{Api, Event, Server, Watch};
+use serde_json::{Value as V, json};
+use std::{
+    path::Path,
+    sync::mpsc::{self, Receiver},
+    thread,
+};
+
+const SKILLS: &str = "skills";
+const MCP: &str = "mcp";
+const TASKS: &str = "schedules";
+pub fn page(key: &str) -> bool {
+    matches!(key, SKILLS | MCP | TASKS)
+}
+fn val<'a>(row: &'a V, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or_default()
+}
+fn rows(v: &V) -> &[V] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn segment(id: &str) -> Result<String, ()> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.starts_with('-')
+        || id.contains(['/', '\\', '\0'])
+    {
+        return Err(());
+    }
+    Ok(id
+        .bytes()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || b"._-".contains(&c) {
+                (c as char).to_string()
+            } else {
+                format!("%{c:02X}")
+            }
+        })
+        .collect())
+}
+
+#[derive(Default)]
+pub struct Center {
+    runtime: Option<Server>,
+    watcher: Option<Watch>,
+    started: bool,
+    #[cfg(test)]
+    fixture: bool,
+    current: &'static str,
+    query: String,
+    items: Vec<V>,
+    error: String,
+    edit: Option<editor::Editor>,
+    pending: Option<Action>,
+    detail: Option<(&'static str, V)>,
+    busy: Option<Receiver<Result<V, String>>>,
+    op: &'static str,
+    root: PathBuf,
+    exe: PathBuf,
+}
+#[derive(Default)]
+struct Action {
+    verb: &'static str,
+    item: V,
+    data: V,
+}
+fn action(verb: &'static str, item: &V) -> Action {
+    Action {
+        verb,
+        item: item.clone(),
+        data: V::Null,
+    }
+}
+fn mcp(exe: &Path, cwd: &Path, action: &Action, l: Lang) -> Result<V, String> {
+    let fail = || l.t("mcp_error").to_owned();
+    let execute = |args: &[&str]| -> Result<String, String> {
+        let out = engine::command(exe)
+            .current_dir(cwd)
+            .arg("mcp")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|_| fail())?;
+        if !out.status.success() {
+            return Err(fail());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let list = || -> Result<V, String> {
+        let mut list =
+            serde_json::from_str::<Vec<V>>(&execute(&["list", "--json"])?).map_err(|_| fail())?;
+        // Never show stdio arguments, URL credentials, query strings or paths containing tokens.
+        for row in &mut list {
+            let target = val(row, "target");
+            let public = if let Some((scheme, rest)) = target
+                .split_once("://")
+                .filter(|(s, _)| matches!(*s, "http" | "https"))
+            {
+                let host = rest
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or_default()
+                    .rsplit('@')
+                    .next()
+                    .unwrap_or_default();
+                format!("{scheme}://{host}")
+            } else {
+                "stdio".to_string()
+            };
+            row["target"] = public.into();
+        }
+        Ok(V::Array(list))
+    };
+    if action.verb == "load" {
+        return list();
+    }
+    let name = val(&action.item, "name");
+    segment(name).map_err(|_| fail())?;
+    let existing = list()?;
+    if action.verb == "mcp_add" {
+        if rows(&existing)
+            .iter()
+            .any(|r| val(r, "name").eq_ignore_ascii_case(name))
+        {
+            return Err(l.t("manage_duplicate").into());
+        }
+        let data = &action.data;
+        let mut args = vec!["add".to_owned(), name.to_owned()];
+        let target = val(data, "target").trim();
+        match val(data, "transport") {
+            "stdio" => {
+                args.push(format!("--command={target}"));
+                for arg in val(data, "args").lines().filter(|s| !s.is_empty()) {
+                    args.push(format!("--arg={arg}"));
+                }
+            }
+            transport => {
+                args.push(format!("--url={target}"));
+                if transport == "sse" {
+                    args.push("--transport=sse".into());
+                }
+                let key = val(data, "env").trim();
+                if !key.is_empty() {
+                    args.push(format!("--bearer-token-env-var={key}"));
+                }
+            }
+        }
+        execute(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    } else {
+        if !rows(&existing).iter().any(|r| val(r, "name") == name) {
+            return Err(fail());
+        }
+        let op = match action.verb {
+            "manage_on" => "enable",
+            "manage_off" => "disable",
+            "delete_now" => "remove",
+            "mcp_check" => {
+                execute(&["connect", name])?;
+                return Ok(V::Null);
+            }
+            "mcp_tools" => {
+                return serde_json::from_str(&execute(&["tools", name, "--json"])?)
+                    .map_err(|_| fail());
+            }
+            "mcp_login" => "login",
+            "mcp_logout" => "logout",
+            _ => return Err(fail()),
+        };
+        execute(&[op, name])?;
+    }
+    list()
+}
+
+fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
+    let skill = page == SKILLS;
+    let service = if skill { "skills" } else { "automations" };
+    let request = |method, path: &str, body: V| api.request(method, path, &body, l);
+    match a.verb {
+        "load" => {}
+        "skill_install" => {
+            request("POST", "skills/install", a.data.clone())?;
+        }
+        "task_add" => {
+            request("POST", service, a.data.clone())?;
+        }
+        op => {
+            let id = segment(val(&a.item, if skill { "name" } else { "id" }))
+                .map_err(|_| l.t("runtime_error"))?;
+            let base = format!("{service}/{id}");
+            let rev = a.item["revision"]
+                .as_u64()
+                .map(|n| format!("?expected_revision={n}"))
+                .unwrap_or_default();
+            match op {
+                "manage_on" | "manage_off" if skill => {
+                    request("POST", &base, json!({"enabled":op=="manage_on"}))?;
+                }
+                "skill_read" => return request("GET", &base, V::Null),
+                "skill_audit" => return request("GET", &format!("{base}/audit"), V::Null),
+                "skill_update" => {
+                    request("POST", &format!("{base}/update"), json!({}))?;
+                }
+                "task_runs" => return request("GET", &format!("{base}/runs?limit=30"), V::Null),
+                "task_edit" => {
+                    request("PATCH", &base, a.data.clone())?;
+                }
+                "delete_now" => {
+                    request("DELETE", &base, V::Null)?;
+                }
+                "manage_on" | "manage_off" | "task_run" | "task_adopt" => {
+                    let verb = match op {
+                        "manage_on" => "resume",
+                        "manage_off" => "pause",
+                        "task_adopt" => "adopt",
+                        _ => "run",
+                    };
+                    request("POST", &format!("{base}/{verb}{rev}"), json!({}))?;
+                }
+                _ => return Err(l.t("runtime_error").into()),
+            }
+        }
+    }
+    let list = request("GET", service, V::Null)?;
+    if skill {
+        Ok(list["skills"].clone())
+    } else {
+        Ok(list)
+    }
+}
+
+impl Center {
+    fn start(&mut self, exe: &Path, root: &Path, wake: cpui::Waker, l: Lang) {
+        self.started = true;
+        self.watcher = None;
+        self.runtime = None;
+        self.error.clear();
+        match Server::start(exe, root, wake) {
+            Ok(s) => self.runtime = Some(s),
+            Err(_) => self.error = l.t("runtime_error").into(),
+        }
+    }
+    fn load(&mut self, page: &'static str, s: &state::Store, wake: cpui::Waker) {
+        self.current = page;
+        self.root = s.cwd.clone();
+        self.exe = s.exe.clone();
+        self.items.clear();
+        self.query.clear();
+        self.detail = None;
+        self.pending = None;
+        self.edit = None;
+        self.error.clear();
+        self.busy = None;
+        if page == MCP || self.ready() {
+            self.dispatch(action("load", &V::Null), wake, s.lang);
+        }
+    }
+    fn ready(&self) -> bool {
+        #[cfg(test)]
+        if self.fixture {
+            return true;
+        }
+        self.runtime
+            .as_ref()
+            .is_some_and(|r| r.root == self.root && r.exe == self.exe && r.api.is_some())
+    }
+    fn dispatch(&mut self, a: Action, wake: cpui::Waker, l: Lang) {
+        let (tx, rx) = mpsc::channel();
+        self.busy = Some(rx);
+        self.error.clear();
+        self.op = a.verb;
+        let (page, exe, root) = (self.current, self.exe.clone(), self.root.clone());
+        let api = self.runtime.as_ref().and_then(|r| r.api.clone());
+        thread::spawn(move || {
+            let result = if page == MCP {
+                mcp(&exe, &root, &a, l)
+            } else if let Some(api) = api {
+                manage(&api, page, &a, l)
+            } else {
+                Err(l.t("runtime_error").into())
+            };
+            let _ = tx.send(result);
+            wake.wake();
+        });
+    }
+    pub fn finish(&mut self, l: Lang) -> Option<&'static str> {
+        let result = match self.busy.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err(l.t("runtime_error").into()),
+        };
+        self.busy = None;
+        match result {
+            Ok(data)
+                if matches!(
+                    self.op,
+                    "skill_read" | "skill_audit" | "task_runs" | "mcp_tools"
+                ) =>
+            {
+                self.detail = Some((self.op, data))
+            }
+            Ok(_) if self.op == "mcp_check" => return Some(l.t("mcp_ok")),
+            Ok(data) => {
+                self.items = rows(&data).to_vec();
+                self.edit = None;
+                if self.op != "load" {
+                    return Some(l.t(if self.op == "task_run" {
+                        "task_started"
+                    } else {
+                        "saved"
+                    }));
+                }
+            }
+            Err(err) => self.error = err,
+        }
+        None
+    }
+}
+
+impl Deck {
+    pub fn manage_tick(&mut self, wake: cpui::Waker) {
+        let l = self.data.lang;
+        let c = &mut self.center;
+        if !c.started
+            && let Some(root) = &self.data.runtime_workspace
+        {
+            c.start(&self.data.exe, root, wake.clone(), l);
+        }
+        let event = c
+            .runtime
+            .as_ref()
+            .and_then(|s| s.events.try_recv().ok())
+            .or_else(|| c.watcher.as_ref()?.events.try_recv().ok());
+        match event {
+            Some(Event::Failed) => {
+                c.watcher = None;
+                c.runtime = None;
+                c.error = l.t("runtime_error").into();
+                self.notice = c.error.clone();
+            }
+            Some(Event::Ready(api)) => {
+                c.watcher = Some(Watch::new(api.clone(), wake.clone()));
+                c.runtime.as_mut().unwrap().api = Some(api);
+                if matches!(c.current, SKILLS | TASKS) && c.ready() {
+                    c.dispatch(action("load", &V::Null), wake, l);
+                }
+            }
+            Some(Event::Snapshot(list, done)) => {
+                if c.current == TASKS && c.ready() && c.busy.is_none() {
+                    c.items = rows(&list).to_vec();
+                }
+                if done {
+                    self.notify_complete(true);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

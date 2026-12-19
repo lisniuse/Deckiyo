@@ -2,13 +2,16 @@
 mod activity;
 mod app_update;
 mod chrome;
+mod code;
 mod conversation;
 mod effort;
 mod engine;
 mod history;
 mod hub;
 mod i18n;
+mod manage;
 mod markdown_view;
+mod notifications;
 mod outline;
 mod permissions;
 mod preferences;
@@ -102,6 +105,7 @@ impl Deck {
         }
         match act {
             "new" => self.switch(None),
+            key if manage::page(key) => self.open_manage(ui, key),
             "config" => self.hub.show_config(&self.data.exe, &self.data.cwd),
             "find" => {
                 self.search = Default::default();
@@ -135,6 +139,9 @@ impl Deck {
                 for (key, i, keycap) in [
                     ("new", I::Plus, "N"),
                     ("find", I::Search, "K"),
+                    ("skills", I::Sparkle, ""),
+                    ("mcp", I::Server, ""),
+                    ("schedules", I::Clock, ""),
                     ("config", I::Settings, ""),
                 ] {
                     let main = key == "new";
@@ -297,7 +304,13 @@ impl Deck {
                         .ghost()
                         .response();
                     ui.dropdown_menu(&nav).children(|ui| {
-                        for (key, i) in [("find", I::Search), ("config", I::Settings)] {
+                        for (key, i) in [
+                            ("find", I::Search),
+                            ("skills", I::Sparkle),
+                            ("mcp", I::Server),
+                            ("schedules", I::Clock),
+                            ("config", I::Settings),
+                        ] {
                             if ui.menu_item(l.t(key)).icon(i).clicked() {
                                 self.action(ui, key);
                             }
@@ -470,9 +483,15 @@ impl Deck {
 }
 impl App for Deck {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.banner(ui) {
+            return;
+        }
         self.poll();
         self.updates.poll(ui);
         self.hub.poll(ui);
+        if let Some(msg) = self.center.finish(self.data.lang) {
+            ui.toast(msg);
+        }
         self.poll_routes(ui);
         if std::mem::take(&mut self.hub.changed) {
             ui.toast(self.data.lang.t("saved"));
@@ -531,6 +550,7 @@ impl App for Deck {
                 "route-clear",
                 "apply-native",
                 "engine-report",
+                "manage-confirm",
                 "licenses",
             ]
             .iter()
@@ -588,7 +608,9 @@ impl App for Deck {
                         .bg(bg)
                         .items_center()
                         .children(|ui| {
-                            if self.hub.page == "routes" {
+                            if manage::page(self.hub.page) {
+                                self.manage_view(ui);
+                            } else if self.hub.page == "routes" {
                                 self.route_view(ui);
                             } else if !self.hub.page.is_empty() {
                                 self.hub.view(ui, &self.data, &self.models);
@@ -603,6 +625,7 @@ impl App for Deck {
                     }
                 });
             });
+        self.manage_dialog(ui);
         self.route_dialogs(ui);
         self.hub.dialogs(ui, &self.data);
         self.dialogs(ui);
@@ -611,8 +634,8 @@ impl App for Deck {
     fn update(&mut self, app: &mut cpui::AppControl<'_>) {
         self.desktop_update(app);
     }
-    fn close_requested(&mut self, _window: cpui::Window) -> bool {
-        self.request_window_close()
+    fn close_requested(&mut self, window: cpui::Window) -> bool {
+        window != cpui::Window::MAIN || self.request_window_close()
     }
 }
 #[cfg(test)]

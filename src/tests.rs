@@ -41,7 +41,12 @@ fn click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x: f32, y: f
     }
 }
 // The dialog height depends on platform fonts, translated text and workspace path.
-fn click_control(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, key: &'static str) {
+pub(crate) fn click_control(
+    ctx: &mut Context,
+    canvas: &mut Offscreen,
+    app: &mut Deck,
+    key: &'static str,
+) {
     use cpui::accesskit::Role;
     let name = app.data.lang.t(key);
     let rect = ctx
@@ -1046,15 +1051,15 @@ fn recent_menus() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 261.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 372.);
     preview(&canvas, "foldermenu");
     ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
     for _ in 0..3 {
         ctx.frame(&mut canvas, &mut app);
     }
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 296.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 407.);
     preview(&canvas, "chatmenu");
-    click(&mut ctx, &mut canvas, &mut app, 190., 316.);
+    click(&mut ctx, &mut canvas, &mut app, 190., 427.);
     preview(&canvas, "rename");
     assert!(matches!(
         app.history_action,
@@ -1070,8 +1075,8 @@ fn recent_menus() {
     assert!(app.selected.is_none());
     app.switch(Some(2));
     app.draft = "保留我的草稿".into();
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 296.);
-    click(&mut ctx, &mut canvas, &mut app, 186., 353.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 407.);
+    click(&mut ctx, &mut canvas, &mut app, 186., 464.);
     preview(&canvas, "confirmchat");
     assert!(matches!(
         app.history_action,
@@ -1083,8 +1088,8 @@ fn recent_menus() {
         ctx.frame(&mut canvas, &mut app);
     }
     assert_eq!(app.data.chats.len(), 3);
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 261.);
-    click(&mut ctx, &mut canvas, &mut app, 180., 281.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 372.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 392.);
     preview(&canvas, "confirmfolder");
     assert!(matches!(
         app.history_action,
@@ -1502,6 +1507,33 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidechat{suffix}"));
+        let turn = &mut app.data.chats[0].turns[0];
+        let old = std::mem::replace(
+            turn,
+            state::Turn {
+                prompt: if zh {
+                    "给我一段冒泡排序法"
+                } else {
+                    "Show me bubble sort in Python."
+                }
+                .into(),
+                answer: format!(
+                    "~~~python\ndef bubble_sort(arr):\n    n = len(arr)\n    for i in range(n - 1):\n        swapped = False       # {}\n        for j in range(n - 1 - i):\n            if arr[j] > arr[j + 1]:\n                arr[j], arr[j + 1] = arr[j + 1], arr[j]\n                swapped = True\n        if not swapped:\n            break\n    return arr\n\nif __name__ == \"__main__\":\n    data = [3, 2, 1, 5, 6]\n    print(bubble_sort(data))\n~~~",
+                    if zh {
+                        "本轮是否发生过交换"
+                    } else {
+                        "Track swaps"
+                    }
+                ),
+                model: "deepseek-flash".into(),
+                ..Default::default()
+            },
+        );
+        for _ in 0..5 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("bubble{suffix}"));
+        app.data.chats[0].turns[0] = old;
         let prompts = if zh {
             [
                 "发布前如何验证重启后能继续之前的对话？",
@@ -1616,6 +1648,7 @@ fn desktop_navigation() {
                 .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
         };
         assert!(visible("Configuration") && visible("Search chats"));
+        assert!(visible("Skills") && visible("MCP servers") && visible("Scheduled tasks"));
         assert!(!visible("Terminal") && !visible("Commands"));
     }
 }

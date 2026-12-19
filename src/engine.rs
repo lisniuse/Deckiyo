@@ -290,13 +290,13 @@ impl Drop for Job {
 
 // A cancelled turn can leave a suspended extension host or a tool
 // holding inherited pipes. Group only this invocation, never the GUI.
-struct TurnProcess {
+pub(crate) struct TurnProcess {
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
-    child: std::process::Child,
+    pub(crate) child: std::process::Child,
 }
 impl TurnProcess {
-    fn spawn(mut command: Command) -> std::io::Result<Self> {
+    pub(crate) fn spawn(mut command: Command) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -327,7 +327,7 @@ impl TurnProcess {
             job,
         })
     }
-    fn interrupt(&mut self) -> std::io::Result<()> {
+    pub(crate) fn interrupt(&mut self) -> std::io::Result<()> {
         #[cfg(windows)]
         if let Some(job) = &self.job {
             use std::os::windows::io::AsRawHandle;

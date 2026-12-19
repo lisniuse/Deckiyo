@@ -164,7 +164,10 @@ impl Deck {
         if self.desktop.hidden {
             self.poll();
         }
-        let mut intent = app.reopened().then_some(Action::Show);
+        self.manage_tick(app.waker());
+        self.update_banner(app);
+        let mut intent = (app.reopened() | std::mem::take(&mut self.notifications.show_main))
+            .then_some(Action::Show);
         if let Some(tray) = &self.desktop.tray {
             for action in tray.actions.try_iter() {
                 intent = Some(action);

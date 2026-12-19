@@ -341,6 +341,55 @@ impl Deck {
                         }
                     });
                 }
+                if matches(q, &["notify_title", "notify_banner", "notify_sound"]) {
+                    found = true;
+                    group(ui, l.t("notify_title"), |ui| {
+                        for (key, desc, mut on) in [
+                            (
+                                "notify_banner",
+                                "notify_banner_info",
+                                self.data.completion_banner,
+                            ),
+                            (
+                                "notify_sound",
+                                "notify_sound_info",
+                                self.data.completion_sound,
+                            ),
+                        ] {
+                            if key == "notify_sound" {
+                                line(ui);
+                            }
+                            field(ui, l.t(key), l.t(desc), |ui| {
+                                if ui.switch(&mut on, "").aria_label(l.t(key)).changed() {
+                                    let old =
+                                        (self.data.completion_banner, self.data.completion_sound);
+                                    if key == "notify_sound" {
+                                        self.data.completion_sound = on;
+                                    } else {
+                                        self.data.completion_banner = on;
+                                    }
+                                    if !self.save_preferences() {
+                                        (self.data.completion_banner, self.data.completion_sound) =
+                                            old;
+                                    }
+                                }
+                            });
+                        }
+                        line(ui);
+                        field(ui, l.t("notify_test"), "", |ui| {
+                            if ui
+                                .button(l.t("notify_test_action"))
+                                .icon(I::Bell)
+                                .disabled(
+                                    !self.data.completion_sound && !self.data.completion_banner,
+                                )
+                                .clicked()
+                            {
+                                self.notify_complete(false);
+                            }
+                        });
+                    });
+                }
                 if matches(
                     q,
                     &[

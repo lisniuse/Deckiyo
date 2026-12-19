@@ -49,6 +49,9 @@ pub struct Store {
     pub close_action: crate::tray::CloseAction,
     pub auto_check: bool,
     pub auto_install: bool,
+    pub completion_banner: bool,
+    pub completion_sound: bool,
+    pub runtime_workspace: Option<PathBuf>,
     pub exe: PathBuf,
     pub cwd: PathBuf,
     pub dark: bool,
@@ -75,6 +78,9 @@ impl Default for Store {
             close_action: Default::default(),
             auto_check: true,
             auto_install: false,
+            completion_banner: true,
+            completion_sound: false,
+            runtime_workspace: None,
             hidden: Vec::new(),
             withdrawn: Default::default(),
             sidebar_width: None,
@@ -161,6 +167,7 @@ pub fn short(s: &str, n: usize) -> String {
 pub struct Deck {
     pub data: Store,
     pub hub: crate::hub::Hub,
+    pub center: crate::manage::Center,
     pub native_bar: bool,
     lock: Option<fs::File>,
     pub file: Option<PathBuf>,
@@ -189,6 +196,7 @@ pub struct Deck {
     pub routes: crate::routes::Routes,
     pub syncing: Option<Receiver<Vec<Chat>>>,
     pub desktop: crate::tray::Desktop,
+    pub notifications: crate::notifications::Notifications,
     pub recalling: bool,
     pub logo: Bitmap,
     pub whale: Bitmap,
@@ -265,6 +273,7 @@ impl Deck {
         Self {
             data: Store::default(),
             hub: Default::default(),
+            center: Default::default(),
             native_bar: false,
             lock: None,
             file: None,
@@ -293,6 +302,7 @@ impl Deck {
             routes: Default::default(),
             syncing: None,
             desktop: Default::default(),
+            notifications: Default::default(),
             recalling: false,
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
             whale: Bitmap::from_png(include_bytes!("../assets/whale.png")).unwrap(),
@@ -538,6 +548,7 @@ impl Deck {
             }
         }
         if let Some(stopped) = done {
+            let completed = !stopped && !self.recalling && turn.error.is_empty();
             self.job = None;
             if std::mem::take(&mut self.recalling) && stopped {
                 let turn = chat.turns.pop().unwrap();
@@ -563,6 +574,9 @@ impl Deck {
                 self.end = true;
             }
             self.save();
+            if completed {
+                self.notify_complete(false);
+            }
         }
     }
 }

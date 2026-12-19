@@ -31,6 +31,23 @@ pub struct Activity {
     pub thinking: String,
     pub thinking_open: bool,
     pub tools_open: bool,
+    pub(crate) parts: Vec<Part>,
+}
+
+// Byte offsets refer to the canonical Markdown or visible reasoning. Tool
+// offsets refer to calls, so a late result never moves a call to the end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Stream {
+    Text,
+    Thought,
+    Tools,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Part {
+    pub(crate) stream: Stream,
+    pub(crate) range: std::ops::Range<usize>,
+    pub(crate) open: bool,
+    preview: bool,
 }
 fn confidential(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace('-', "_");
@@ -126,6 +143,52 @@ pub fn pretty(mut v: Value) -> String {
 }
 
 impl Activity {
+    fn record(&mut self, stream: Stream, start: usize, end: usize) {
+        if start == end {
+            return;
+        }
+        if let Some(last) = self.parts.last_mut()
+            && last.stream == stream
+            && last.range.end == start
+        {
+            last.range.end = end;
+        } else {
+            self.parts.push(Part {
+                stream,
+                range: start..end,
+                open: false,
+                preview: stream == Stream::Thought,
+            });
+        }
+    }
+    pub fn text(&mut self, answer: &mut String, chunk: &str) {
+        let start = answer.len();
+        answer.push_str(chunk);
+        self.record(Stream::Text, start, answer.len());
+    }
+    pub fn think(&mut self, chunk: &str) {
+        let start = self.thinking.len();
+        self.thinking.push_str(chunk);
+        self.record(Stream::Thought, start, self.thinking.len());
+    }
+    fn covers(&self, answer: &str) -> bool {
+        let mut ends = [0; 3];
+        for part in &self.parts {
+            let end = &mut ends[part.stream as usize];
+            if part.range.start != *end
+                || !match part.stream {
+                    Stream::Text => answer.get(part.range.clone()).is_some(),
+                    Stream::Thought => self.thinking.get(part.range.clone()).is_some(),
+                    Stream::Tools => part.range.end <= self.tools.len(),
+                }
+            {
+                return false;
+            }
+            *end = part.range.end;
+        }
+        ends == [answer.len(), self.thinking.len(), self.tools.len()]
+    }
+
     pub fn append(&mut self, mut t: Tool) {
         // Native snapshots only have is_error and the original CodeWhale message.
         if t.status == Status::Failed
@@ -149,7 +212,9 @@ impl Activity {
                 return;
             }
         }
+        let start = self.tools.len();
         self.tools.push(t);
+        self.record(Stream::Tools, start, start + 1);
     }
     pub fn finish(&mut self, stopped: bool) {
         for x in &mut self.tools {
@@ -162,8 +227,37 @@ impl Activity {
             }
         }
     }
-    pub fn supplement(&mut self, source: Self) {
-        if source.thinking.starts_with(&self.thinking) {
+    pub fn supplement(&mut self, mut source: Self, answer: &str) {
+        // Saved sessions use execution IDs while the interactive stream uses
+        // item IDs. Match the same sequence by position when these differ.
+        let same_calls = self.tools.len() == source.tools.len()
+            && self
+                .tools
+                .iter()
+                .zip(&source.tools)
+                .all(|(a, b)| a.name == b.name);
+        let complete = source.covers(answer)
+            && (self.tools.is_empty() || same_calls)
+            && (source.thinking.starts_with(&self.thinking)
+                || (!source.thinking.is_empty() && source.thinking.trim() == self.thinking.trim()));
+        if complete
+            && (!self.covers(answer)
+                || source.parts.len() > self.parts.len()
+                || source.thinking.len() > self.thinking.len())
+        {
+            for part in &mut source.parts {
+                if let Some(previous) = self
+                    .parts
+                    .iter()
+                    .find(|old| old.stream == part.stream && old.range.start == part.range.start)
+                {
+                    part.open = previous.open;
+                    part.preview = previous.preview;
+                }
+            }
+            self.parts = source.parts;
+            self.thinking = source.thinking;
+        } else if self.parts.is_empty() && source.thinking.starts_with(&self.thinking) {
             self.thinking = source.thinking;
         }
         if self.tools.is_empty() {
@@ -178,7 +272,10 @@ impl Activity {
                 .or_else(|| {
                     self.tools
                         .get(index)
-                        .filter(|x| x.name == call.name && (x.id.is_empty() || call.id.is_empty()))
+                        .filter(|x| {
+                            x.name == call.name
+                                && (same_calls || x.id.is_empty() || call.id.is_empty())
+                        })
                         .map(|_| index)
                 });
             if let Some(i) = found {
@@ -202,11 +299,31 @@ impl Activity {
                     current.status = call.status;
                 }
             } else {
-                self.tools.insert(index.min(self.tools.len()), call);
+                let at = index.min(self.tools.len());
+                self.tools.insert(at, call);
+                if !self.parts.is_empty() {
+                    if let Some(last) = self
+                        .parts
+                        .iter_mut()
+                        .rev()
+                        .find(|p| p.stream == Stream::Tools && p.range.start <= at)
+                    {
+                        last.range.end += 1;
+                    } else {
+                        self.parts.clear();
+                        continue;
+                    }
+                    for p in &mut self.parts {
+                        if p.stream == Stream::Tools && p.range.start > at {
+                            p.range.start += 1;
+                            p.range.end += 1;
+                        }
+                    }
+                }
             }
         }
     }
-    pub fn draw(&mut self, ui: &mut Ui<'_>, legacy: &[String], l: Lang) {
+    pub fn draw(&mut self, ui: &mut Ui<'_>, legacy: &[String], answer: &str, l: Lang) {
         if self.tools.is_empty() && !legacy.is_empty() {
             self.tools = legacy
                 .iter()
@@ -217,84 +334,144 @@ impl Activity {
                 })
                 .collect();
         }
-        if self.tools.is_empty() && self.thinking.trim().is_empty() {
+        if !self.parts.is_empty() && self.covers(answer) {
+            for (index, part) in self.parts.iter_mut().enumerate() {
+                ui.key(("activity", index), |ui| match part.stream {
+                    Stream::Text => {
+                        let text = answer[part.range.clone()].trim_start_matches(['\r', '\n']);
+                        if !text.trim().is_empty() {
+                            crate::markdown_view::draw(ui, text, l);
+                        }
+                    }
+                    Stream::Thought => {
+                        let text = self.thinking[part.range.clone()].trim();
+                        if !text.is_empty() {
+                            let short = part.preview && text.chars().nth(120).is_none();
+                            if short {
+                                part.open = true;
+                            } else if part.preview {
+                                part.open = false;
+                            }
+                            if thought(ui, text, &mut part.open, part.preview && !short, l) {
+                                part.preview = false;
+                            }
+                        }
+                    }
+                    Stream::Tools => {
+                        tools(ui, &mut self.tools[part.range.clone()], &mut part.open, l)
+                    }
+                });
+            }
             return;
         }
-        let t = ui.theme();
-        ui.column().w_fill().gap(3).children(|ui| {
-            if !self.thinking.trim().is_empty() {
-                ui.key("thinking", |ui| {
-                    let trigger =
-                        heading(ui, I::Lightbulb, l.t("thoughts"), &mut self.thinking_open);
-                    ui.reveal("body", self.thinking_open)
-                        .restore_focus(&trigger)
-                        .children(|ui, shown| {
-                            branch(ui, shown, |ui| {
-                                ui.scroll().w_fill().max_h(212).children(|ui| {
-                                    ui.text(&self.thinking)
-                                        .w_fill()
-                                        .text_size(13)
-                                        .line_height(21)
-                                        .text_color(t.muted_foreground)
-                                        .selectable();
-                                });
-                            });
-                        });
-                });
-            }
-            if !self.tools.is_empty() {
-                ui.key("tools", |ui| {
-                    let (symbol, title) = self.summary(l);
-                    let trigger = heading(ui, symbol, &title, &mut self.tools_open);
-                    ui.reveal("body", self.tools_open)
-                        .restore_focus(&trigger)
-                        .children(|ui, shown| {
-                            branch(ui, shown, |ui| {
-                                for (index, tool) in self.tools.iter_mut().enumerate() {
-                                    ui.key(index, |ui| tool.draw(ui, l));
-                                }
-                            });
-                        });
-                });
-            }
-        });
+        // Older PilotDeck records may only contain tool names and a reply.
+        if !self.tools.is_empty() || !self.thinking.trim().is_empty() {
+            ui.column().w_fill().gap(3).children(|ui| {
+                if !self.thinking.trim().is_empty() {
+                    ui.key("thinking", |ui| {
+                        thought(ui, &self.thinking, &mut self.thinking_open, false, l);
+                    });
+                }
+                if !self.tools.is_empty() {
+                    ui.key("tools", |ui| {
+                        tools(ui, &mut self.tools, &mut self.tools_open, l)
+                    });
+                }
+            });
+        }
+        if !answer.is_empty() {
+            crate::markdown_view::draw(ui, answer, l);
+        }
     }
+}
 
-    fn summary(&self, l: Lang) -> (I, String) {
-        let n = self.tools.len();
-        let shell = self.tools.iter().all(|t| t.kind() == Kind::Command);
-        let active = self.tools.iter().any(|t| t.status == Status::Running);
-        let failed = self
-            .tools
-            .iter()
-            .filter(|t| matches!(t.status, Status::Failed | Status::Denied | Status::Stopped))
-            .count();
-        if n > 0 && self.tools.iter().all(|t| t.status == Status::Denied) {
-            let key = if shell {
-                "commands_denied"
-            } else {
-                "tools_denied"
-            };
-            return (I::Lock, l.t(key).replace("{n}", &n.to_string()));
+fn thought(ui: &mut Ui<'_>, text: &str, open: &mut bool, preview: bool, l: Lang) -> bool {
+    let before = *open;
+    let t = ui.theme();
+    ui.column().w_fill().gap(3).children(|ui| {
+        let trigger = heading(ui, I::Lightbulb, l.t("thoughts"), open);
+        if preview && !*open {
+            let excerpt = text.chars().take(121).collect::<String>();
+            let excerpt = short(&excerpt, 120)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            branch(ui, 1., |ui| {
+                ui.text(excerpt)
+                    .w_fill()
+                    .text_size(13)
+                    .line_height(21)
+                    .text_color(t.muted_foreground)
+                    .selectable();
+            });
         }
-        let key = match (shell, active, n) {
-            (true, false, _) if failed > 0 => "commands_attempted",
-            (true, true, _) => "commands_active",
-            (false, true, _) => "tools_active",
-            (true, false, 1) => "commands_ran_one",
-            (true, false, _) => "commands_ran",
-            (false, false, 1) => "tools_used_one",
-            (false, false, _) => "tools_used",
+        ui.reveal("body", *open)
+            .restore_focus(&trigger)
+            .children(|ui, shown| {
+                branch(ui, shown, |ui| {
+                    ui.scroll().w_fill().max_h(260).children(|ui| {
+                        ui.text(text)
+                            .w_fill()
+                            .text_size(13)
+                            .line_height(21)
+                            .text_color(t.muted_foreground)
+                            .selectable();
+                    });
+                });
+            });
+    });
+    before != *open
+}
+
+fn tools(ui: &mut Ui<'_>, calls: &mut [Tool], open: &mut bool, l: Lang) {
+    ui.column().w_fill().gap(3).children(|ui| {
+        let (symbol, title) = summary(calls, l);
+        let trigger = heading(ui, symbol, &title, open);
+        ui.reveal("body", *open)
+            .restore_focus(&trigger)
+            .children(|ui, shown| {
+                branch(ui, shown, |ui| {
+                    for (index, tool) in calls.iter_mut().enumerate() {
+                        ui.key(index, |ui| tool.draw(ui, l));
+                    }
+                });
+            });
+    });
+}
+
+fn summary(calls: &[Tool], l: Lang) -> (I, String) {
+    let n = calls.len();
+    let shell = calls.iter().all(|t| t.kind() == Kind::Command);
+    let active = calls.iter().any(|t| t.status == Status::Running);
+    let failed = calls
+        .iter()
+        .filter(|t| matches!(t.status, Status::Failed | Status::Denied | Status::Stopped))
+        .count();
+    if n > 0 && calls.iter().all(|t| t.status == Status::Denied) {
+        let key = if shell {
+            "commands_denied"
+        } else {
+            "tools_denied"
         };
-        let mut title = l.t(key).replace("{n}", &n.to_string());
-        if active {
-            title.push_str(&format!("  ·  {n}"));
-        }
-        if failed > 0 {
-            title.push_str(&format!("  ·  {failed} {}", l.t("calls_failed")));
-        }
-        (if shell { I::Terminal } else { I::Wrench }, title)
+        return (I::Lock, l.t(key).replace("{n}", &n.to_string()));
     }
+    let key = match (shell, active, n) {
+        (true, false, _) if failed > 0 => "commands_attempted",
+        (true, true, _) => "commands_active",
+        (false, true, _) => "tools_active",
+        (true, false, 1) => "commands_ran_one",
+        (true, false, _) => "commands_ran",
+        (false, false, 1) => "tools_used_one",
+        (false, false, _) => "tools_used",
+    };
+    let mut title = l.t(key).replace("{n}", &n.to_string());
+    if active {
+        title.push_str(&format!("  ·  {n}"));
+    }
+    if failed > 0 {
+        title.push_str(&format!("  ·  {failed} {}", l.t("calls_failed")));
+    }
+    (if shell { I::Terminal } else { I::Wrench }, title)
 }
 
 fn heading(ui: &mut Ui<'_>, symbol: I, title: &str, open: &mut bool) -> cpui::Response {
@@ -656,7 +833,7 @@ fn tool_results_are_correlated() {
         }],
         ..Default::default()
     };
-    legacy.supplement(a);
+    legacy.supplement(a, "");
     assert!(legacy.tools[0].open);
     assert_eq!(legacy.tools.len(), 2);
     assert_eq!(legacy.tools[1].output, "ok");
@@ -674,7 +851,7 @@ fn localized_activity_summaries() {
     assert_eq!(cmd.description(Lang::Zh), "已运行 cargo test");
     assert_eq!(cmd.description(Lang::En), "Ran cargo test");
     activity.append(cmd);
-    assert_eq!(activity.summary(Lang::En).1, "Ran 1 command");
+    assert_eq!(summary(&activity.tools, Lang::En).1, "Ran 1 command");
     let mut write = Tool::start(
         "2".into(),
         "write".into(),
@@ -683,7 +860,7 @@ fn localized_activity_summaries() {
     write.status = Status::Success;
     assert_eq!(write.description(Lang::Zh), "已写入 src/app.rs");
     activity.append(write);
-    assert_eq!(activity.summary(Lang::Zh).1, "调用了 2 次工具");
+    assert_eq!(summary(&activity.tools, Lang::Zh).1, "调用了 2 次工具");
     let hidden = Tool::start(
         "3".into(),
         "bash".into(),
@@ -704,7 +881,7 @@ fn localized_activity_summaries() {
     ));
     denied.append(Tool{id:"5".into(),status:Status::Failed,output:"Error: Tool 'bash' was denied: Tool 'bash' is not in the allowed-tools list for the current command.".into(),..Default::default()});
     assert_eq!(denied.tools[0].status, Status::Denied);
-    assert!(!denied.summary(Lang::Zh).1.contains("执行了"));
+    assert!(!summary(&denied.tools, Lang::Zh).1.contains("执行了"));
     assert!(
         denied.tools[0]
             .description(Lang::En)

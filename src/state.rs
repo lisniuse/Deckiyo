@@ -784,7 +784,7 @@ impl Deck {
                             form.failed = true;
                         }
                     }
-                    Event::Text(s) => turn.answer.push_str(&s),
+                    Event::Text(s) => turn.activity.text(&mut turn.answer, &s),
                     Event::Interrupted(id, index) => {
                         if run.recalling && !self.workspaces.temporary(&chat.cwd) {
                             self.data
@@ -812,8 +812,8 @@ impl Deck {
                         }
                         turn.activity.append(call);
                     }
-                    Event::Thinking(text) => turn.activity.thinking.push_str(&text),
-                    Event::Snapshot(activity) => turn.activity.supplement(activity),
+                    Event::Thinking(text) => turn.activity.think(&text),
+                    Event::Snapshot(activity) => turn.activity.supplement(activity, &turn.answer),
                     Event::Usage(a, b) => turn.usage = Some((a, b)),
                     Event::Error(s) => {
                         if turn.error.is_empty() {

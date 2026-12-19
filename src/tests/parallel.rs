@@ -234,3 +234,83 @@ fn pin_survives_session_capture_and_reordering() {
     app.toggle_pin(0);
     assert!(app.data.pinned_sessions.is_empty() && !app.data.chats[0].local_pin);
 }
+
+#[test]
+fn interleaved_activity_keeps_independent_folds() {
+    use activity::{Status, Stream::*, Tool};
+    let mut app = Deck::new();
+    let root = tempfile::tempdir().unwrap();
+    app.file = Some(root.path().to_owned());
+    app.data.lang = Lang::Zh;
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    app.data.cwd = "PilotDeck".into();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    let mut theme = chrome::chosen(&app.data, true).skin();
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 930., 1.).unwrap();
+    let (tx, _stop) = start_fake(&mut app, "检查会话恢复逻辑，确认重启后消息顺序是否正确。");
+    let call = |id: &str, cmd: &str| {
+        Event::Tool(Tool::start(
+            id.into(),
+            "bash".into(),
+            serde_json::json!({"command":cmd}),
+        ))
+    };
+    let result = |id: &str| {
+        Event::Tool(Tool {
+            id: id.into(),
+            status: Status::Success,
+            output: "ok".into(),
+            ..Default::default()
+        })
+    };
+    for event in [
+        Event::Text("我会先检查".into()),
+        Event::Text("消息的保存和读取顺序，再跑一次恢复测试。".into()),
+        call("a", "rg -n messages src/history.rs"),
+        call("b", "rg -n activity src/state.rs"),
+        result("b"),
+        Event::Thinking("检查工具结果回传较晚时，界面是否仍按调用开始的顺序排列。".into()),
+        Event::Text(
+            "\n\n历史文件保留了消息顺序。接下来检查界面恢复后是否把连续调用分到了同一组。".into(),
+        ),
+        call("c", "cargo test --release import_filters_and_merges"),
+        result("a"),
+        result("c"),
+        Event::Thinking("\n\n核对恢复后的两组调用数量和最终回复。".into()),
+        Event::Text(
+            "\n\n**恢复测试通过。** 两组命令分别保留在对应的进度说明下方，回复只显示一次。".into(),
+        ),
+        Event::Session("abcd1234".into()),
+        Event::End(false),
+    ] {
+        tx.send(event).unwrap();
+    }
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let turn = &app.data.chats[0].turns[0];
+    let parts = &turn.activity.parts;
+    assert_eq!(
+        parts.iter().map(|p| p.stream).collect::<Vec<_>>(),
+        [Text, Tools, Thought, Text, Tools, Thought, Text]
+    );
+    assert_eq!(parts[1].range, 0..2);
+    assert_eq!(parts[4].range, 2..3);
+    assert_eq!(turn.activity.tools[0].output, "ok");
+    assert!(!turn.answer.contains("核对"));
+    assert!(!serde_json::to_string(turn).unwrap().contains("核对"));
+    preview(&canvas, "timeline");
+    click_control(&mut ctx, &mut canvas, &mut app, "commands_ran_one");
+    let parts = &app.data.chats[0].turns[0].activity.parts;
+    assert!(!parts[1].open && parts[4].open);
+    ctx.input.pointer = None;
+    ctx.frame(&mut canvas, &mut app);
+    preview(&canvas, "timelineopen");
+    click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
+    let parts = &app.data.chats[0].turns[0].activity.parts;
+    assert!(!parts[2].open && parts[5].open && parts[4].open);
+}

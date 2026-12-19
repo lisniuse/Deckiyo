@@ -169,17 +169,18 @@ fn parse(path: &Path) -> Option<Chat> {
             continue;
         }
         let has_image = msg.content.iter().any(|b| b.kind == "image_url");
-        let text = msg
-            .content
-            .iter()
-            .filter(|b| b.kind == "text")
-            .filter_map(|b| b.text.as_deref())
-            .filter(|t| {
-                visible(t) && !(has_image && (t.starts_with("<image path=") || *t == "</image>"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let show = |t: &str| {
+            visible(t) && !(has_image && (t.starts_with("<image path=") || t == "</image>"))
+        };
         if msg.role == "user" {
+            let text = msg
+                .content
+                .iter()
+                .filter(|b| b.kind == "text")
+                .filter_map(|b| b.text.as_deref())
+                .filter(|t| show(t))
+                .collect::<Vec<_>>()
+                .join("\n");
             if let Some(turn) = turns.last_mut() {
                 for b in msg.content.into_iter().filter(|b| b.kind == "tool_result") {
                     let Some(id) = b
@@ -222,8 +223,20 @@ fn parse(path: &Path) -> Option<Chat> {
                 });
             }
         } else if let Some(turn) = turns.last_mut() {
+            let mut first = true;
             for b in msg.content {
                 match b.kind.as_str() {
+                    "text" => {
+                        if let Some(text) = b.text.filter(|s| show(s)) {
+                            if !turn.answer.is_empty() {
+                                turn.activity
+                                    .text(&mut turn.answer, if first { "\n\n" } else { "\n" });
+                            }
+                            first = false;
+                            turn.activity.text(&mut turn.answer, &text);
+                            turn.completed_ms = times.get(index).copied().flatten();
+                        }
+                    }
                     "tool_use" => {
                         if let Some(name) = b.name {
                             turn.tools.push(name.clone());
@@ -237,20 +250,13 @@ fn parse(path: &Path) -> Option<Chat> {
                     "thinking" => {
                         if let Some(thought) = b.thinking.filter(|s| visible(s)) {
                             if !turn.activity.thinking.is_empty() {
-                                turn.activity.thinking.push_str("\n\n");
+                                turn.activity.think("\n\n");
                             }
-                            turn.activity.thinking.push_str(&thought);
+                            turn.activity.think(&thought);
                         }
                     }
                     _ => {}
                 }
-            }
-            if !text.is_empty() {
-                if !turn.answer.is_empty() {
-                    turn.answer.push_str("\n\n");
-                }
-                turn.answer.push_str(&text);
-                turn.completed_ms = times.get(index).copied().flatten();
             }
         }
     }
@@ -473,7 +479,8 @@ impl Deck {
                                 a.mode = b.mode;
                                 a.imported = b.imported;
                                 std::mem::swap(&mut a.activity, &mut b.activity);
-                                a.activity.supplement(std::mem::take(&mut b.activity));
+                                a.activity
+                                    .supplement(std::mem::take(&mut b.activity), &a.answer);
                             }
                         }
                         updated.external = old.external;
@@ -487,7 +494,7 @@ impl Deck {
                                 if a.answer == b.answer && a.error.is_empty() {
                                     a.completed_ms = a.completed_ms.or(b.completed_ms);
                                 }
-                                a.activity.supplement(b.activity);
+                                a.activity.supplement(b.activity, &a.answer);
                             }
                         }
                     }
@@ -545,6 +552,16 @@ fn import_filters_and_merges() {
     assert_eq!(turns[0].answer, "answer");
     assert_eq!(turns[0].tools, ["read"]);
     assert_eq!(turns[0].activity.thinking, "checking");
+    use crate::activity::Stream::*;
+    assert_eq!(
+        turns[0]
+            .activity
+            .parts
+            .iter()
+            .map(|p| p.stream)
+            .collect::<Vec<_>>(),
+        [Tools, Thought, Text]
+    );
     assert_eq!(turns[0].activity.tools[0].output, "demo data");
     assert_eq!(turns[0].activity.tools[0].status, Status::Success);
     assert_eq!(app.data.cwd, root);
@@ -1254,4 +1271,41 @@ fn timestamps_follow_active_branch() {
     snap.leaf_id = Some("d".into());
     snap.journal.as_mut().unwrap().entries[0].parent_id = Some("b".into());
     assert!(snap.message_times().is_none());
+}
+
+#[test]
+fn history_preserves_order_inside_messages_and_across_tool_results() {
+    use crate::activity::Stream::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("1234abcd.json");
+    let snap = serde_json::json!({"metadata":{"workspace":dir.path(),"id":"1234abcd"},
+        "messages":[{"role":"user","content":[{"type":"text","text":"test"}]},
+        {"role":"assistant","content":[{"type":"text","text":"开始"},
+          {"type":"thinking","thinking":"检查"},
+          {"type":"tool_use","id":"a","name":"read"},
+          {"type":"thinking","thinking":"internal","visibility":"private"},
+          {"type":"tool_use","id":"b","name":"read"},
+          {"type":"text","text":"下一步"}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"second"},
+          {"type":"tool_result","tool_use_id":"a","content":"first"}]},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"验证"},
+          {"type":"tool_use","id":"c","name":"read"},{"type":"text","text":"**完成**"}]}]});
+    fs::write(&path, snap.to_string()).unwrap();
+    let mut turn = parse(&path).unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "开始\n下一步\n\n**完成**");
+    assert_eq!(turn.activity.thinking, "检查\n\n验证");
+    let mut resumed = Activity::default();
+    resumed.supplement(turn.activity.clone(), &turn.answer);
+    assert_eq!(
+        resumed.parts.iter().map(|p| p.stream).collect::<Vec<_>>(),
+        [Text, Thought, Tools, Text, Thought, Tools, Text]
+    );
+    assert_eq!(resumed.tools[0].output, "first");
+    resumed.parts[2].open = true;
+    for call in &mut turn.activity.tools {
+        call.id.insert_str(0, "native-");
+    }
+    resumed.supplement(turn.activity, &turn.answer);
+    assert!(resumed.parts[2].open && !resumed.parts[5].open);
+    assert_eq!(resumed.tools.len(), 3);
 }

@@ -85,6 +85,8 @@ Right-click a folder or chat to pin or unpin it. Each sidebar section collapses 
 
 Drop a folder anywhere in the main window to add it under **Projects** without sending a message. Select an empty folder to start a chat there. Right-click a project folder, including one under **Pinned**, to open it in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument.
 
+Replies show progress updates, visible reasoning and tool calls in the order CodeWhale reports them. Expand a reasoning preview or a group of consecutive calls independently. Reopening a chat restores this order when CodeWhale has the original messages.
+
 ## Find a conversation
 
 Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths, prompts and replies locally. Hover over a result or use **↑** and **↓** to preview the latest matching exchange. Click a result or press **Enter** to open it. **Esc** closes search and keeps your draft.

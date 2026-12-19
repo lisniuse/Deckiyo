@@ -299,10 +299,7 @@ impl Deck {
                                             .muted();
                                         }
                                     });
-                                    turn.activity.draw(ui, &turn.tools, l);
-                                    if !turn.answer.is_empty() {
-                                        markdown_view::draw(ui, &turn.answer, l);
-                                    }
+                                    turn.activity.draw(ui, &turn.tools, &turn.answer, l);
                                     if !turn.error.is_empty() {
                                         ui.text(&turn.error)
                                             .text_color(t.danger)

@@ -69,6 +69,10 @@ Press **Enter** to send and **Shift + Enter** for a new line. Use **Ctrl + N** f
 
 Drafts stay in memory while you switch chats. Stop and withdraw apply to the current conversation. Chats that share a workspace can overwrite each other's edits to the same files.
 
+Click a sent attachment to view it. Files link to their original location. PilotDeck keeps pasted screenshots for saved chats under `~/.pilot-deck/attachments/sent/` until you remove the chat. Temporary chats do not keep a permanent copy.
+
+When editing a provider, **API protocol** applies to all models on that route. Custom endpoints offer Chat Completions, Responses, Anthropic Messages and Gemini GenerateContent. Built-in routes control their own available protocols.
+
 ## Choose a workspace
 
 Open **New chat** to choose how to work.
@@ -79,7 +83,7 @@ Open **New chat** to choose how to work.
 
 Right-click a folder or chat to pin or unpin it. Each sidebar section collapses independently. **Recent** lists all unpinned chats by latest activity, including chats in pinned projects. Pinning a temporary chat does not extend its lifetime.
 
-Right-click a project folder, including one under **Pinned**, to open it in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument.
+Drop a folder anywhere in the main window to add it under **Projects** without sending a message. Select an empty folder to start a chat there. Right-click a project folder, including one under **Pinned**, to open it in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument.
 
 ## Find a conversation
 
@@ -97,7 +101,7 @@ Launching PilotDeck again with the same profile brings the existing window forwa
 
 PilotDeck starts the local CodeWhale service automatically for skill management and schedules. It uses an authenticated loopback connection. **Enabled schedules may run and incur provider charges.** Under **Settings → CodeWhale**, check the service, retry a failed connection or disable automatic startup. MCP management and offline skill browsing work independently. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.
 
-Under **Settings → General → Task notifications**, choose a desktop banner and sound independently. The banner is on by default and omits message text. Sound is off by default. Linux sound playback requires a system audio player such as `canberra-gtk-play`, `pw-play` or `paplay`.
+Under **Settings → General → Task notifications**, choose a desktop banner and sound independently. Automatic alerts are silent while PilotDeck has focus. In the background, the banner shows a preview of the submitted message. Click it to return to that chat. Banners default to on and sounds to off. Linux sound playback requires a system audio player such as `canberra-gtk-play`, `pw-play` or `paplay`.
 
 Fenced code blocks have line numbers and theme-aware syntax colors for common languages. Copying a block copies only the code.
 

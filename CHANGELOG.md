@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add folders to Projects by dropping them on the main window. Keep empty projects across restarts.
+- Open sent attachments from chat bubbles and retain clipboard screenshots with saved chats.
+- Show background-only completion alerts with message previews and links back to the originating chat.
+- Select supported API protocols per CodeWhale provider.
+
 - Open pinned and project folders in a file manager, terminal or any editor configured under Settings.
 - Start the local CodeWhale service at launch by default, show failures and provide a retry button and an opt-out.
 - Drop files and images onto the composer without submitting the draft.

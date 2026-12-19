@@ -572,5 +572,8 @@
   "task_dir_error": "Cannot use the task folder. Check the path and write permissions.",
   "task_default_root": "CodeWhale default directory",
   "skill_project_preview": "Project preview",
-  "skill_root_next": "Use this project for project skills next time the service starts"
+  "skill_root_next": "Use this project for project skills next time the service starts",
+  "skill_no_path": "No local directory available",
+  "skill_open_dir": "Open skill folder",
+  "skill_filter": "Search skills by name, description or folder…"
 }

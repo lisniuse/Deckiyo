@@ -572,5 +572,8 @@
   "task_dir_error": "无法使用任务执行目录。请检查目录和写入权限。",
   "task_default_root": "CodeWhale 默认目录",
   "skill_project_preview": "项目 · 预览",
-  "skill_root_next": "下次启动服务时使用当前项目来管理项目技能"
+  "skill_root_next": "下次启动服务时使用当前项目来管理项目技能",
+  "skill_no_path": "未提供本地目录",
+  "skill_open_dir": "打开技能目录",
+  "skill_filter": "搜索技能名称、说明或目录…"
 }

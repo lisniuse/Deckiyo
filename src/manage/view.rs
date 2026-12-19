@@ -119,12 +119,55 @@ fn skill_heading(ui: &mut Ui<'_>, item: &V, source: &str) {
         });
     });
 }
+fn skill_location(ui: &mut Ui<'_>, l: Lang, item: &V) -> bool {
+    let path = Path::new(val(item, "path"));
+    let Some(folder) = path.parent().filter(|p| p.is_absolute()) else {
+        if let Some(plugin) = item["plugin_id"].as_str() {
+            ui.text(format!("{} · {plugin}", l.t("skill_plugin")))
+                .text_size(12)
+                .muted()
+                .w_fill()
+                .truncate();
+        } else {
+            ui.text(l.t("skill_no_path")).text_size(12).muted();
+        }
+        return false;
+    };
+    let t = ui.theme();
+    let r = ui
+        .row()
+        .w_fill()
+        .gap(6)
+        .rounded(4)
+        .hover(|s| s.bg(t.muted))
+        .children_with_response(|ui| {
+            ui.icon(I::Folder).size(14).text_color(t.muted_foreground);
+            ui.text(folder.display())
+                .w_fill()
+                .text_size(12)
+                .muted()
+                .truncate();
+        })
+        .1;
+    ui.tooltip(
+        &r,
+        format!("{}\n{}", l.t("skill_open_dir"), folder.display()),
+    );
+    if hit(ui, r) {
+        if !folder.is_dir() || crate::open_folder(folder).is_err() {
+            ui.toast(l.t("missing_dir"));
+        }
+        return true;
+    }
+    false
+}
 fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Action> {
     let t = ui.theme();
     let mut picked = None;
     if page == SKILLS
         && let Some(scope) = item["local_scope"].as_str()
     {
+        let mut opened = false;
         let source = l.t(match scope {
             "skill_project" => "skill_project_preview",
             "skill_global" => "skill_global",
@@ -164,6 +207,7 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                         .text_size(13)
                         .line_height(20)
                         .line_clamp(2);
+                    opened = skill_location(ui, l, item);
                 });
                 if ui
                     .button(l.t("skill_read"))
@@ -177,7 +221,7 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                     picked = Some(action("skill_read", item));
                 }
             });
-        if !busy && hit(ui, response) {
+        if !opened && !busy && hit(ui, response) {
             picked = Some(action("skill_read", item));
         }
         return picked;
@@ -249,6 +293,9 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                 .w_fill()
                 .line_clamp(2);
             }
+            if page == SKILLS {
+                skill_location(ui, l, item);
+            }
             if page == TASKS {
                 let next = val(item, "next_run_at");
                 ui.row().w_fill().gap(7).children(|ui| {
@@ -283,7 +330,7 @@ fn detail(ui: &mut Ui<'_>, l: Lang, verb: &'static str, data: &V) {
     ui.scroll().fill().p(22).gap(12).children(|ui| match verb {
         "skill_read" => {
             ui.text(val(data, "name")).font_semibold().text_size(18);
-            ui.text(val(data, "path")).muted().w_fill().selectable();
+            skill_location(ui, l, data);
             markdown_view::draw(ui, val(data, "body"), l);
         }
         "skill_audit" => {
@@ -542,7 +589,11 @@ impl Deck {
             ui.row().w_fill().px(20).py(14).gap(12).children(|ui| {
                 ui.text_input(&mut c.query)
                     .icon(I::Search)
-                    .placeholder(l.t("filter"))
+                    .placeholder(l.t(if page == SKILLS {
+                        "skill_filter"
+                    } else {
+                        "filter"
+                    }))
                     .clearable()
                     .w_fill();
                 let n = c
@@ -570,7 +621,7 @@ impl Deck {
                     let mut found = false;
                     for item in &c.items {
                         if !q.is_empty()
-                            && !["name", "description", "target", "prompt"]
+                            && !["name", "description", "target", "prompt", "path"]
                                 .iter()
                                 .any(|k| val(item, k).to_lowercase().contains(&q))
                             && !rows(&item["cwds"])

@@ -67,6 +67,26 @@ fn management_views() {
         app.hub.page = page;
         app.center.current = page;
         app.center.items = rows(&data).to_vec();
+        if page == SKILLS {
+            let prefix = if cfg!(windows) {
+                "C:/demo"
+            } else {
+                "/home/demo"
+            };
+            app.center.items[0]["path"] = json!(format!(
+                "{prefix}/.codewhale/skills/.system/review/SKILL.md"
+            ));
+            app.center.items[1]["path"] =
+                json!(format!("{prefix}/.codewhale/skills/release-notes/SKILL.md"));
+            app.center.items[2]["path"] = json!(format!(
+                "{prefix}/projects/PilotDeck/.codewhale/skills/workspace-guide/SKILL.md"
+            ));
+            app.center.items[2]["managed_scope"] = json!("project");
+            draw(&mut ctx, &mut narrow, &mut app, "skillpathscompact");
+        }
+        if page == TASKS {
+            app.center.items[0]["_dedicated"] = true.into();
+        }
         draw(&mut ctx, &mut canvas, &mut app, page);
         if page == TASKS {
             click_control(&mut ctx, &mut canvas, &mut app, "task_edit");

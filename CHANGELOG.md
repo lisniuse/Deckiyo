@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Open pinned and project folders in a file manager, terminal or any editor configured under Settings.
+- Start the local CodeWhale service at launch by default, show failures and provide a retry button and an opt-out.
+- Drop files and images onto the composer without submitting the draft.
+
 - Paste screenshots and files into the composer, pick multiple attachments, and restore attachments with a withdrawn message.
 - Copy user messages and hover over a completed reply to see its localized date and time. Remove the edit action below completed replies.
 - Place skill origin badges next to skill names in both local and connected views.

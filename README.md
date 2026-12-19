@@ -55,7 +55,7 @@ PilotDeck ships as a single executable for each platform. CodeWhale runs in the 
 | Task | How to do it |
 | --- | --- |
 | Run another task in parallel | Select **New chat** or press **Ctrl + N** while an answer streams. Each chat runs one turn at a time. Use the sidebar to follow active chats and unread replies. |
-| Paste files and screenshots | Press **Ctrl + V** (**Command + V** on macOS) or select the paperclip. Remove an item with **×**. Images require a vision-capable model. Other files require file tools. |
+| Attach files and screenshots | Drop files on the message box, press **Ctrl + V** (**Command + V** on macOS) or select the paperclip. Remove an item with **×**. Images require a vision-capable model. Other files require file tools. |
 | Copy a message or check the time | Copy your own message below its bubble. Hover over a reply for the local completion date and time when available. |
 | Resume a conversation | Open **Pinned**, **Projects** or **Recent**. Select a session to reopen its workspace and continue with its session ID. |
 | Review a long answer | Follow the streaming Markdown, expand tool calls or available reasoning, and use the marks beside the chat to jump between turns. |
@@ -79,6 +79,8 @@ Open **New chat** to choose how to work.
 
 Right-click a folder or chat to pin or unpin it. Each sidebar section collapses independently. **Recent** lists all unpinned chats by latest activity, including chats in pinned projects. Pinning a temporary chat does not extend its lifetime.
 
+Right-click a project folder, including one under **Pinned**, to open it in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument.
+
 ## Find a conversation
 
 Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths, prompts and replies locally. Hover over a result or use **↑** and **↓** to preview the latest matching exchange. Click a result or press **Enter** to open it. **Esc** closes search and keeps your draft.
@@ -89,11 +91,11 @@ Launching PilotDeck again with the same profile brings the existing window forwa
 
 ## Skills, MCP and scheduled tasks
 
-- **Skills** opens a searchable local list of project, user and bundled skills. Click a card to read its instructions offline. **Connect to manage** loads the effective list from CodeWhale, including plugin skills and activation states. Connect before enabling, updating or removing skills.
+- **Skills** shows the effective list from the connected service. Offline, you can still search and read project, user and bundled skills. Choose **Connect to manage** for plugin skills, activation, updates and removal.
 - **MCP servers** lets you add HTTP, SSE and local stdio servers, test connections, browse tools and enable or remove servers. Changes go directly to CodeWhale. Supply an environment variable name for bearer authentication.
 - **Scheduled tasks** supports one-time, hourly, daily, weekly and cron schedules. New tasks start paused unless you enable them. You can edit, pause, resume, run once or review past runs.
 
-Skill management and schedules share a CodeWhale service on an authenticated loopback port. Starting it can run enabled tasks and incur provider charges. Choose **Connect this workspace at launch** to start it with PilotDeck. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.
+PilotDeck starts the local CodeWhale service automatically for skill management and schedules. It uses an authenticated loopback connection. **Enabled schedules may run and incur provider charges.** Under **Settings → CodeWhale**, check the service, retry a failed connection or disable automatic startup. MCP management and offline skill browsing work independently. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.
 
 Under **Settings → General → Task notifications**, choose a desktop banner and sound independently. The banner is on by default and omits message text. Sound is off by default. Linux sound playback requires a system audio player such as `canberra-gtk-play`, `pw-play` or `paplay`.
 

@@ -222,6 +222,38 @@ impl Workspaces {
         Ok(())
     }
 }
+// Uploads have their own registry and no CodeWhale sessions to scan.
+// The instance lock ensures crash recovery cannot collect another live run.
+#[derive(Default)]
+pub struct Uploads {
+    registry: Workspaces,
+    base: Option<PathBuf>,
+}
+impl Uploads {
+    pub fn load(profile: &Path) -> Self {
+        Self {
+            registry: Workspaces::recover(&profile.join("attachments"), None),
+            base: None,
+        }
+    }
+    pub fn scratch(&mut self) -> io::Result<tempfile::TempDir> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("pilotdeck-upload-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        if self.registry.root.as_os_str().is_empty() {
+            return builder.tempdir();
+        }
+        if self.base.is_none() {
+            ensure(&self.registry.root)?;
+            self.base = Some(self.registry.create(true)?);
+        }
+        builder.tempdir_in(self.base.as_ref().unwrap())
+    }
+}
 impl Drop for Workspaces {
     fn drop(&mut self) {
         self.cleanup()
@@ -244,9 +276,8 @@ impl Deck {
             self.notice = self.data.lang.t("missing_dir").into();
             return;
         }
-        if self.selected.is_none() && !self.draft.is_empty() {
-            self.new_drafts
-                .insert(self.data.cwd.clone(), std::mem::take(&mut self.draft));
+        if self.selected.is_none() {
+            self.stash_draft();
         }
         self.change_workspace(path);
     }
@@ -484,4 +515,18 @@ mod tests {
         drop(spaces);
         assert!(keep.is_dir() && path.is_symlink());
     }
+}
+
+#[test]
+fn upload_recovery_is_scoped_to_registered_scratch() {
+    let root = tempfile::tempdir().unwrap();
+    let mut uploads = Uploads::load(root.path());
+    let dir = uploads.scratch().unwrap().keep();
+    fs::write(dir.join("test.txt"), "data").unwrap();
+    let unrelated = root.path().join("attachments/ordinary");
+    fs::create_dir(&unrelated).unwrap();
+    uploads.registry.pending.clear();
+    drop(uploads);
+    drop(Uploads::load(root.path()));
+    assert!(!dir.exists() && unrelated.is_dir());
 }

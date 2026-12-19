@@ -44,6 +44,7 @@ impl Mode {
     }
 }
 pub struct Request {
+    pub extra_dirs: Vec<PathBuf>,
     pub lang: Lang,
     pub exe: PathBuf,
     pub cwd: PathBuf,
@@ -151,6 +152,9 @@ impl Request {
             "--prompt-file",
             "-",
         ]);
+        for dir in &self.extra_dirs {
+            cmd.arg("--add-dir").arg(dir);
+        }
         if let Some(effort) = self.effort {
             cmd.args(["--reasoning-effort", effort.flag()]);
         }
@@ -506,6 +510,7 @@ mod tests {
     #[test]
     fn permissions_and_prompt() {
         let r = Request {
+            extra_dirs: vec![],
             lang: Lang::En,
             exe: "codewhale.exe".into(),
             cwd: ".".into(),
@@ -551,6 +556,7 @@ mod tests {
 fn full_access_is_explicit() {
     for mode in [Mode::Read, Mode::Edit, Mode::Chat, Mode::Yolo] {
         let req = Request {
+            extra_dirs: vec![],
             lang: Lang::En,
             exe: "codewhale".into(),
             cwd: ".".into(),

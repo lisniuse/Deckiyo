@@ -189,6 +189,7 @@ fn cli_roundtrip() {
             app.effort = Some(effort::Effort::Max);
             assert_eq!(app.data.chats[found].turns.len(), 1);
             assert!(app.data.chats[found].external);
+            assert!(app.data.chats[found].turns[0].completed_ms.is_some());
             ctx.frame(&mut canvas, &mut app);
         }
         click(
@@ -226,6 +227,7 @@ fn cli_roundtrip() {
         let turn = &chat.turns[n];
         assert!(turn.error.is_empty(), "{}", turn.error);
         assert_eq!(turn.answer, "PilotDeck test OK");
+        assert!(turn.completed_ms.is_some());
         assert!(chat.session.is_some());
         if std::env::var_os("PILOTDECK_TEST_THINKING").is_some() {
             let first = &chat.turns[0].activity;
@@ -252,6 +254,13 @@ fn cli_roundtrip() {
     let temp = app.data.cwd.clone();
     assert!(app.workspaces.temporary(&temp));
     app.draft = "Check this temporary workspace".into();
+    let picture =
+        cpui::ClipboardImage::from_png(include_bytes!("../assets/pilot.png").to_vec()).unwrap();
+    app.files
+        .push(attachments::Attachment::screenshot(&mut app.uploads, picture, Lang::En).unwrap());
+    let doc = profile.path().join("example.md");
+    std::fs::write(&doc, "test").unwrap();
+    app.attach_paths(vec![doc]);
     app.send();
     for _ in 0..600 {
         app.poll();
@@ -264,6 +273,23 @@ fn cli_roundtrip() {
     assert_eq!(chat.turns[0].answer, "PilotDeck test OK");
     let snapshot = sessions.join(format!("{}.json", chat.session.as_ref().unwrap()));
     assert!(snapshot.is_file());
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    assert!(
+        record["messages"][0]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["type"] == "image_url")
+    );
+    assert!(
+        history::latest(
+            &root.join("state"),
+            chat.session.as_ref().unwrap(),
+            &chat.turns[0].prompt
+        )
+        .is_some()
+    );
     drop(app);
     assert!(!temp.exists() && !snapshot.exists());
     assert!(
@@ -586,27 +612,27 @@ fn activity_panels() {
         ctx.frame(&mut canvas, &mut app);
     }
     preview(&canvas, "collapsed");
-    click(&mut ctx, &mut canvas, &mut app, 400., 184.);
+    click(&mut ctx, &mut canvas, &mut app, 400., 210.);
     let a = &app.data.chats[0].turns[0].activity;
     assert!(a.thinking_open && !a.tools_open);
-    click(&mut ctx, &mut canvas, &mut app, 400., 239.);
-    click(&mut ctx, &mut canvas, &mut app, 460., 272.);
+    click(&mut ctx, &mut canvas, &mut app, 400., 265.);
+    click(&mut ctx, &mut canvas, &mut app, 460., 298.);
     let a = &app.data.chats[0].turns[0].activity;
     assert!(a.thinking_open && a.tools_open && a.tools[0].open && !a.tools[1].open);
     ctx.input.pointer = None;
     ctx.frame(&mut canvas, &mut app);
     preview(&canvas, "activity");
-    click(&mut ctx, &mut canvas, &mut app, 400., 184.);
+    click(&mut ctx, &mut canvas, &mut app, 400., 210.);
     let a = &app.data.chats[0].turns[0].activity;
     assert!(!a.thinking_open && a.tools_open && a.tools[0].open);
-    click(&mut ctx, &mut canvas, &mut app, 460., 250.);
+    click(&mut ctx, &mut canvas, &mut app, 460., 276.);
     assert!(!app.data.chats[0].turns[0].activity.tools[0].open);
     app.data.dark = true;
     app.data.night_theme = "ink".into();
     let mut ink = chrome::chosen(&app.data, true).skin();
     ink.motion = 0.;
     ctx.set_theme(ink);
-    ctx.input.pointer = Some((440., 214.));
+    ctx.input.pointer = Some((440., 240.));
     for _ in 0..3 {
         ctx.frame(&mut canvas, &mut app);
     }
@@ -634,7 +660,7 @@ fn activity_panels() {
         ctx.frame(&mut canvas, &mut app);
     }
     preview(&canvas, "commandsfailed");
-    click(&mut ctx, &mut canvas, &mut app, 400., 214.);
+    click(&mut ctx, &mut canvas, &mut app, 400., 240.);
     assert!(!app.data.chats[0].turns[0].activity.tools_open);
     let json = serde_json::to_string(&app.data.chats[0]).unwrap();
     assert!(!json.contains("Cargo.toml") && !json.contains("正在核对"));
@@ -1246,7 +1272,7 @@ fn markdown_replies() {
     // Check all four body rows for pixels different from their cell background.
     // A successful parse alone would not catch an accidentally collapsed CPUI table.
     let pixels = &canvas.snapshot().pixels;
-    for y in [225, 262, 299, 336] {
+    for y in [251, 288, 325, 362] {
         for x in [357, 726] {
             assert!(
                 (y - 10..y + 10).any(|row| {
@@ -1359,6 +1385,12 @@ fn retract_during_reply() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
+    let image =
+        cpui::ClipboardImage::from_png(include_bytes!("../assets/pilot.png").to_vec()).unwrap();
+    let run = app.data.chats[0].live.run.as_mut().unwrap();
+    run.files
+        .push(attachments::Attachment::screenshot(&mut app.uploads, image, Lang::Zh).unwrap());
+    run.original = Some(prompt.into());
     preview(&canvas, "recall");
     click(&mut ctx, &mut canvas, &mut app, 1067., 132.);
     assert!(flag.load(std::sync::atomic::Ordering::Acquire));
@@ -1371,7 +1403,9 @@ fn retract_during_reply() {
     assert!(app.selected.is_none() && app.data.chats.is_empty());
     assert!(app.focused);
     assert_eq!(app.draft, prompt);
+    assert_eq!(app.files.len(), 1);
     preview(&canvas, "recalled");
+    app.files.clear();
     app.data.chats.push(state::Chat {
         local_pin: false,
         live: Default::default(),
@@ -1870,4 +1904,76 @@ fn workspace_menu() {
     assert_eq!(app.draft, "draft");
     drop(app);
     assert!(persistent.is_dir() && project.is_dir() && !temporary.exists());
+}
+
+#[test]
+fn message_actions_and_hover_time() {
+    use chrono::TimeZone;
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.data.lang = Lang::Zh;
+    let prompt = "这个项目使用了哪些界面框架？";
+    let completed = chrono::Local
+        .with_ymd_and_hms(2026, 12, 19, 15, 7, 9)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    app.data.chats.push(state::Chat {
+        local_pin: false,
+        live: Default::default(),
+        title: prompt.into(),
+        stamp: 1,
+        external: false,
+        session: None,
+        cwd: "PilotDeck".into(),
+        provider: String::new(),
+        turns: vec![state::Turn {
+            prompt: prompt.into(),
+            answer: "项目使用 **CPUI** 构建原生桌面界面，入口位于 `src/main.rs`。".into(),
+            model: "deepseek-flash".into(),
+            usage: Some((10254, 283)),
+            completed_ms: Some(completed),
+            ..Default::default()
+        }],
+    });
+    let saved = serde_json::to_vec(&app.data.chats).unwrap();
+    app.data.chats = serde_json::from_slice(&saved).unwrap();
+    app.selected = Some(0);
+    app.draft = "untouched".into();
+    let mut theme = theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let draw = |ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck| {
+        for _ in 0..4 {
+            ctx.frame(canvas, app);
+        }
+    };
+    draw(&mut ctx, &mut canvas, &mut app);
+    let idle = canvas.snapshot().pixels.clone();
+    ctx.input.pointer = Some((435., 208.));
+    draw(&mut ctx, &mut canvas, &mut app);
+    preview(&canvas, "completedzh");
+    let hover = &canvas.snapshot().pixels;
+    assert_ne!(idle[225 * 1180..277 * 1180], hover[225 * 1180..277 * 1180]);
+    ctx.input.pointer = None;
+    draw(&mut ctx, &mut canvas, &mut app);
+    assert_eq!(
+        idle[225 * 1180..277 * 1180],
+        canvas.snapshot().pixels[225 * 1180..277 * 1180]
+    );
+    app.data.lang = Lang::En;
+    ctx.input.pointer = Some((436., 248.));
+    draw(&mut ctx, &mut canvas, &mut app);
+    preview(&canvas, "completeden");
+    let mut copied = None;
+    for phase in 0..4 {
+        ctx.input.pointer = Some((1070., 128.));
+        ctx.input.down = phase == 1;
+        ctx.input.pressed = phase == 1;
+        ctx.input.released = phase == 2;
+        copied = ctx.frame(&mut canvas, &mut app).clipboard.or(copied);
+    }
+    assert_eq!(copied.as_deref(), Some(prompt));
+    assert_eq!(app.draft, "untouched");
 }

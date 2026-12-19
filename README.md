@@ -55,6 +55,8 @@ PilotDeck ships as a single executable for each platform. CodeWhale runs in the 
 | Task | How to do it |
 | --- | --- |
 | Run another task in parallel | Select **New chat** or press **Ctrl + N** while an answer streams. Each chat runs one turn at a time. Use the sidebar to follow active chats and unread replies. |
+| Paste files and screenshots | Press **Ctrl + V** (**Command + V** on macOS) or select the paperclip. Remove an item with **×**. Images require a vision-capable model. Other files require file tools. |
+| Copy a message or check the time | Copy your own message below its bubble. Hover over a reply for the local completion date and time when available. |
 | Resume a conversation | Open **Pinned**, **Projects** or **Recent**. Select a session to reopen its workspace and continue with its session ID. |
 | Review a long answer | Follow the streaming Markdown, expand tool calls or available reasoning, and use the marks beside the chat to jump between turns. |
 | Change models | Click the model beside Send. Choose a model and adjust reasoning effort. The ∞ button selects CodeWhale's **Auto** mode. |

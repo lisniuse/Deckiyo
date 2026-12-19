@@ -1,5 +1,15 @@
 use super::*;
+use chrono::{DateTime, Local, Utc};
 use cpui::Key;
+
+fn completed_at(ms: i64, l: Lang) -> Option<String> {
+    Some(
+        DateTime::<Utc>::from_timestamp_millis(ms)?
+            .with_timezone(&Local)
+            .format(l.t("completed_at"))
+            .to_string(),
+    )
+}
 
 impl Deck {
     pub fn composer(&mut self, ui: &mut Ui<'_>, w: f32, compact: bool) {
@@ -43,12 +53,14 @@ impl Deck {
             )
             .focus_within(|s| s.border(1, t.ring))
             .children(|ui| {
+                self.file_chips(ui);
                 ui.column().w_fill().px(3).pt(3).pb(9).children(|ui| {
                     let hint = l.t(if self.selected.is_some() {
                         "follow_up"
                     } else {
                         "placeholder"
                     });
+                    let before = self.draft.clone();
                     let field = ui
                         .textarea(&mut self.draft)
                         .multiline(if compact { 2 } else { 3 })
@@ -58,6 +70,10 @@ impl Deck {
                         .unframed()
                         .w_fill()
                         .response();
+                    if field.pasted() && !modal {
+                        self.pasted(ui, before);
+                        ui.request_repaint();
+                    }
                     self.focused = field.focused();
                     if self.focus && !modal {
                         ui.focus(&field);
@@ -71,13 +87,12 @@ impl Deck {
                         .icon(I::Paperclip)
                         .icon_only()
                         .ghost()
-                        .disabled(self.mode() == Mode::Chat)
                         .tooltip(l.t("reference"))
                         .clicked()
                     {
                         ui.show_file_dialog(
                             "reference",
-                            FileDialog::open_file()
+                            FileDialog::open_files()
                                 .title(l.t("reference"))
                                 .directory(&self.data.cwd),
                         );
@@ -142,7 +157,7 @@ impl Deck {
             .children_with_response(|ui| {
                 for (idx, turn) in chat.turns.iter_mut().enumerate() {
                     let running = busy && idx + 1 == count;
-                    ui.key(idx, |ui| {
+                    ui.key((chat.live.id, idx), |ui| {
                         ui.column().w(w).gap(16).children(|ui| {
                             let (_, bubble) =
                                 ui.column().w_fill().gap(2).children_with_response(|ui| {
@@ -157,11 +172,25 @@ impl Deck {
                                                 if self.data.dark { 0.22 } else { 0.09 },
                                             ))
                                             .children(|ui| {
-                                                ui.text(&turn.prompt).line_height(22).selectable();
+                                                ui.text(attachments::display(&turn.prompt))
+                                                    .line_height(22)
+                                                    .selectable();
                                             });
                                     });
-                                    if running {
-                                        ui.row().w_fill().justify_end().children(|ui| {
+                                    ui.row().w_fill().gap(3).justify_end().children(|ui| {
+                                        if ui
+                                            .button(l.t("copy_prompt"))
+                                            .small()
+                                            .ghost()
+                                            .icon(I::Copy)
+                                            .icon_only()
+                                            .tooltip(l.t("copy_prompt"))
+                                            .clicked()
+                                        {
+                                            ui.copy_text(attachments::display(&turn.prompt));
+                                            ui.toast(l.t("copied"));
+                                        }
+                                        if running {
                                             if chat
                                                 .live
                                                 .run
@@ -174,65 +203,87 @@ impl Deck {
                                             } else if icon(ui, I::Edit, l.t("recall")) {
                                                 recall = true;
                                             }
+                                        }
+                                    });
+                                });
+                            starts.push(bubble.rect().y);
+                            let show_time = ui.local_mut("reply-hover", || false, |hover| *hover);
+                            let (_, reply) =
+                                ui.column().w_fill().gap(16).children_with_response(|ui| {
+                                    ui.row().gap(9).w_fill().children(|ui| {
+                                        ui.image(&self.logo).size(24, 24);
+                                        ui.text("CodeWhale").font_semibold();
+                                        ui.text(&turn.model).text_size(12).muted();
+                                        if !turn.imported {
+                                            ui.text("·").muted();
+                                            ui.text(turn.mode.label(l)).text_size(12).muted();
+                                        }
+                                        ui.spacer();
+                                        if running {
+                                            ui.spinner().size(15);
+                                            ui.text(format!(
+                                                "{}  {}{}",
+                                                l.t("working"),
+                                                chat.live
+                                                    .run
+                                                    .as_ref()
+                                                    .unwrap()
+                                                    .started
+                                                    .elapsed()
+                                                    .as_secs(),
+                                                l.t("elapsed")
+                                            ))
+                                            .text_size(12)
+                                            .muted();
+                                        }
+                                    });
+                                    turn.activity.draw(ui, &turn.tools, l);
+                                    if !turn.answer.is_empty() {
+                                        markdown_view::draw(ui, &turn.answer, l);
+                                    }
+                                    if !turn.error.is_empty() {
+                                        ui.text(&turn.error)
+                                            .text_color(t.danger)
+                                            .selectable()
+                                            .w_fill();
+                                    }
+                                    if !running {
+                                        ui.row().w_fill().gap(6).children(|ui| {
+                                            if !turn.answer.is_empty()
+                                                && icon(ui, I::Copy, l.t("copy"))
+                                            {
+                                                ui.copy_text(&turn.answer);
+                                                ui.toast(l.t("copied"));
+                                            }
+                                            if show_time
+                                                && turn.error.is_empty()
+                                                && let Some(text) = turn
+                                                    .completed_ms
+                                                    .and_then(|ms| completed_at(ms, l))
+                                            {
+                                                ui.text(text).muted().text_size(12).truncate();
+                                            }
+                                            ui.spacer();
+                                            if let Some((a, b)) = turn.usage {
+                                                ui.text(format!(
+                                                    "{} {}   ·   {} {} {}",
+                                                    l.t("token_in"),
+                                                    a,
+                                                    l.t("token_out"),
+                                                    b,
+                                                    l.t("tokens")
+                                                ))
+                                                .muted()
+                                                .text_size(12);
+                                            }
                                         });
                                     }
                                 });
-                            starts.push(bubble.rect().y);
-                            ui.row().gap(9).w_fill().children(|ui| {
-                                ui.image(&self.logo).size(24, 24);
-                                ui.text("CodeWhale").font_semibold();
-                                ui.text(&turn.model).text_size(12).muted();
-                                if !turn.imported {
-                                    ui.text("·").muted();
-                                    ui.text(turn.mode.label(l)).text_size(12).muted();
-                                }
-                                ui.spacer();
-                                if running {
-                                    ui.spinner().size(15);
-                                    ui.text(format!(
-                                        "{}  {}{}",
-                                        l.t("working"),
-                                        chat.live.run.as_ref().unwrap().started.elapsed().as_secs(),
-                                        l.t("elapsed")
-                                    ))
-                                    .text_size(12)
-                                    .muted();
-                                }
-                            });
-                            turn.activity.draw(ui, &turn.tools, l);
-                            if !turn.answer.is_empty() {
-                                markdown_view::draw(ui, &turn.answer, l);
-                            }
-                            if !turn.error.is_empty() {
-                                ui.text(&turn.error)
-                                    .text_color(t.danger)
-                                    .selectable()
-                                    .w_fill();
-                            }
-                            if !running {
-                                ui.row().w_fill().gap(6).children(|ui| {
-                                    if !turn.answer.is_empty() && icon(ui, I::Copy, l.t("copy")) {
-                                        ui.copy_text(&turn.answer);
-                                        ui.toast(l.t("copied"));
-                                    }
-                                    if icon(ui, I::Edit, l.t("retry")) {
-                                        self.draft = turn.prompt.clone();
-                                        self.focus = true;
-                                    }
-                                    ui.spacer();
-                                    if let Some((a, b)) = turn.usage {
-                                        ui.text(format!(
-                                            "{} {}   ·   {} {} {}",
-                                            l.t("token_in"),
-                                            a,
-                                            l.t("token_out"),
-                                            b,
-                                            l.t("tokens")
-                                        ))
-                                        .muted()
-                                        .text_size(12);
-                                    }
-                                });
+                            let hovered =
+                                reply.hovered() && !running && turn.completed_ms.is_some();
+                            if hovered != show_time {
+                                ui.local_mut("reply-hover", || false, |value| *value = hovered);
+                                ui.request_repaint();
                             }
                         });
                     });
@@ -263,4 +314,22 @@ impl Deck {
                 self.composer(ui, w, h < 700.);
             });
     }
+}
+
+#[test]
+fn localized_wall_clock() {
+    use chrono::TimeZone;
+    let at = Local
+        .with_ymd_and_hms(2026, 12, 19, 15, 7, 9)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        completed_at(at, Lang::Zh).unwrap(),
+        "2026年12月19日 15:07:09 完成"
+    );
+    assert_eq!(
+        completed_at(at, Lang::En).unwrap(),
+        "Completed Dec 19, 2026 at 3:07:09 PM"
+    );
 }

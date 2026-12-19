@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Paste screenshots and files into the composer, pick multiple attachments, and restore attachments with a withdrawn message.
+- Copy user messages and hover over a completed reply to see its localized date and time. Remove the edit action below completed replies.
+- Place skill origin badges next to skill names in both local and connected views.
+
 - Start a chat outside a project, in a temporary workspace, or in a folder selected by search or browsing. Clean up temporary chats on quit and after an interrupted shutdown.
 - Pin chats and folders independently. Collapse Pinned, Projects and Recent separately and browse all unpinned chats by last activity.
 

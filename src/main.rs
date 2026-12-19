@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod activity;
 mod app_update;
+mod attachments;
 mod chrome;
 mod code;
 mod conversation;
@@ -434,13 +435,6 @@ impl Deck {
                 self.install_hint(ui, w);
             });
     }
-    fn insert(&mut self, text: &str) {
-        if !self.draft.is_empty() {
-            self.draft.push('\n');
-        }
-        self.draft.push_str(text);
-        self.focus = true;
-    }
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
         self.preferences_dialog(ui);
@@ -515,13 +509,8 @@ impl App for Deck {
         if let Some(p) = ui.file_dialog_result("binary").and_then(|v| v.first()) {
             self.edit_exe = p.to_string_lossy().into_owned();
         }
-        if let Some(p) = ui.file_dialog_result("reference").and_then(|v| v.first()) {
-            match p.strip_prefix(&self.data.cwd) {
-                Ok(path) => self.insert(&format!("@\"{}\" ", path.display())),
-                Err(_) => {
-                    ui.toast(self.data.lang.t("outside"));
-                }
-            }
+        if let Some(paths) = ui.file_dialog_result("reference") {
+            self.attach_paths(paths.to_vec());
         }
         let modal = [
             "close-pilotdeck",

@@ -14,7 +14,7 @@
   "welcome": "今天想做点什么？",
   "placeholder": "描述任务，或向 CodeWhale 提问…",
   "follow_up": "继续对话…",
-  "reference": "引用工作区内的文件路径",
+  "reference": "添加文件或图片",
   "outside": "请选择工作区内的文件。",
   "send": "发送",
   "stop": "停止生成",
@@ -39,7 +39,8 @@
   "close": "关闭",
   "copy": "复制",
   "copied": "已复制到剪贴板",
-  "retry": "放回输入框",
+  "copy_prompt": "复制消息",
+  "completed_at": "%Y年%-m月%-d日 %H:%M:%S 完成",
   "delete": "删除会话",
   "confirm_delete": "仅移除 PilotDeck 中的本地记录，CodeWhale 的原始会话将保留。",
   "delete_now": "删除",
@@ -492,5 +493,12 @@
   "unpin": "取消置顶",
   "pinned": "置顶",
   "projects": "项目",
-  "recent": "最近"
+  "recent": "最近",
+  "file_unavailable": "文件不可用。请选择可读取的本地文件。",
+  "attachment_failed": "无法暂存附件，请检查磁盘空间和文件权限。",
+  "image_limit": "CodeWhale 单张图片不能超过 20 MiB。",
+  "file_tools_needed": "纯聊天模式无法读取普通文件。请选择允许读取文件的权限，或移除文件。",
+  "remove_attachment": "移除附件",
+  "image_file": "图片",
+  "screenshot": "截图"
 }

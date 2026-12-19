@@ -14,7 +14,7 @@
   "welcome": "What shall we build today?",
   "placeholder": "Describe a task or ask CodeWhale…",
   "follow_up": "Ask a follow-up…",
-  "reference": "Reference a workspace file by path",
+  "reference": "Attach files or images",
   "outside": "Choose a file inside the workspace.",
   "send": "Send",
   "stop": "Stop generating",
@@ -39,7 +39,8 @@
   "close": "Close",
   "copy": "Copy",
   "copied": "Copied to clipboard",
-  "retry": "Edit prompt",
+  "copy_prompt": "Copy message",
+  "completed_at": "Completed %b %-d, %Y at %-I:%M:%S %p",
   "delete": "Delete chat",
   "confirm_delete": "Remove this chat from PilotDeck. The original CodeWhale session will remain.",
   "delete_now": "Delete",
@@ -492,5 +493,12 @@
   "unpin": "Unpin",
   "pinned": "Pinned",
   "projects": "Projects",
-  "recent": "Recent"
+  "recent": "Recent",
+  "file_unavailable": "File unavailable. Choose a readable local file.",
+  "attachment_failed": "Could not stage the attachment. Check disk space and file permissions.",
+  "image_limit": "CodeWhale accepts images up to 20 MiB each.",
+  "file_tools_needed": "Chat mode cannot read files. Choose a mode with file access or remove the file.",
+  "remove_attachment": "Remove attachment",
+  "image_file": "Image",
+  "screenshot": "Screenshot"
 }

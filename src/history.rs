@@ -14,6 +14,60 @@ use std::{
 struct Snapshot {
     metadata: Metadata,
     messages: Vec<Message>,
+    #[serde(default)]
+    journal: Option<Journal>,
+    #[serde(default)]
+    leaf_id: Option<String>,
+}
+// Use only message entries on the active branch. Snapshots without journal
+// timestamps must not borrow the modification time of the whole session.
+#[derive(Deserialize)]
+struct Journal {
+    #[serde(default)]
+    entries: Vec<Entry>,
+}
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(default)]
+    id: String,
+    parent_id: Option<String>,
+    message: Option<MessageRole>,
+    created_at: Option<String>,
+}
+#[derive(Deserialize)]
+struct MessageRole {
+    role: String,
+}
+impl Snapshot {
+    fn message_times(&self) -> Option<Vec<Option<i64>>> {
+        let entries = &self.journal.as_ref()?.entries;
+        let mut by_id = entries
+            .iter()
+            .map(|e| (e.id.as_str(), e))
+            .collect::<HashMap<_, _>>();
+        let mut cursor = Some(self.leaf_id.as_deref()?);
+        let mut messages = self.messages.iter().rev();
+        let mut times = Vec::new();
+        while let Some(id) = cursor {
+            let e = by_id.remove(id)?;
+            cursor = e.parent_id.as_deref();
+            let Some(role) = &e.message else { continue };
+            if role.role != messages.next()?.role {
+                return None;
+            }
+            let time = e
+                .created_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.timestamp_millis());
+            times.push(time);
+        }
+        if messages.next().is_some() {
+            return None;
+        }
+        times.reverse();
+        Some(times)
+    }
 }
 #[derive(Deserialize)]
 struct Metadata {
@@ -86,6 +140,7 @@ fn parse(path: &Path) -> Option<Chat> {
     }
     let snap: Snapshot =
         serde_json::from_reader(std::io::BufReader::new(fs::File::open(path).ok()?)).ok()?;
+    let times = snap.message_times().unwrap_or_default();
     let m = snap.metadata;
     if m.archived
         || m.spawn_depth > 0
@@ -97,7 +152,7 @@ fn parse(path: &Path) -> Option<Chat> {
         return None;
     }
     let mut turns: Vec<Turn> = Vec::new();
-    for mut msg in snap.messages {
+    for (index, mut msg) in snap.messages.into_iter().enumerate() {
         msg.content.retain(|b| {
             !b.redacted
                 && !matches!(
@@ -108,12 +163,15 @@ fn parse(path: &Path) -> Option<Chat> {
         if !matches!(msg.role.as_str(), "assistant" | "user") {
             continue;
         }
+        let has_image = msg.content.iter().any(|b| b.kind == "image_url");
         let text = msg
             .content
             .iter()
             .filter(|b| b.kind == "text")
             .filter_map(|b| b.text.as_deref())
-            .filter(|t| visible(t))
+            .filter(|t| {
+                visible(t) && !(has_image && (t.starts_with("<image path=") || *t == "</image>"))
+            })
             .collect::<Vec<_>>()
             .join("\n");
         if msg.role == "user" {
@@ -178,6 +236,7 @@ fn parse(path: &Path) -> Option<Chat> {
                     turn.answer.push_str("\n\n");
                 }
                 turn.answer.push_str(&text);
+                turn.completed_ms = times.get(index).copied().flatten();
             }
         }
     }
@@ -188,7 +247,15 @@ fn parse(path: &Path) -> Option<Chat> {
     let title = m
         .title
         .filter(|s| visible(s) && s != "(unnamed)")
-        .unwrap_or_else(|| short(first.prompt.lines().next().unwrap_or_default(), 70));
+        .unwrap_or_else(|| {
+            short(
+                crate::attachments::display(&first.prompt)
+                    .lines()
+                    .next()
+                    .unwrap_or_default(),
+                70,
+            )
+        });
     let stamp = stat
         .modified()
         .ok()?
@@ -377,6 +444,7 @@ impl Deck {
                         let mut updated = chat;
                         for (a, b) in updated.turns.iter_mut().zip(&mut old.turns) {
                             if a.prompt == b.prompt && a.answer == b.answer {
+                                a.completed_ms = b.completed_ms.or(a.completed_ms);
                                 a.usage = b.usage;
                                 a.mode = b.mode;
                                 a.imported = b.imported;
@@ -392,6 +460,9 @@ impl Deck {
                         }
                         for (a, b) in old.turns.iter_mut().zip(chat.turns) {
                             if a.prompt == b.prompt {
+                                if a.answer == b.answer && a.error.is_empty() {
+                                    a.completed_ms = a.completed_ms.or(b.completed_ms);
+                                }
                                 a.activity.supplement(b.activity);
                             }
                         }
@@ -630,7 +701,9 @@ impl Deck {
                         ui.spinner().size(12);
                     } else if !selected && chat.live.unread {
                         ui.row().size(7, 7).rounded(4).bg(t.ring);
-                    } else if !selected && !chat.live.draft.is_empty() {
+                    } else if !selected
+                        && (!chat.live.draft.is_empty() || !chat.live.files.is_empty())
+                    {
                         ui.icon(I::Edit).size(12).text_color(t.muted_foreground);
                     }
                     ui.text(&chat.title)
@@ -653,7 +726,7 @@ impl Deck {
                 })
             } else if chat.live.unread {
                 Some(l.t("chat_unread"))
-            } else if !chat.live.draft.is_empty() {
+            } else if !chat.live.draft.is_empty() || !chat.live.files.is_empty() {
                 Some(l.t("chat_draft"))
             } else {
                 None
@@ -971,6 +1044,7 @@ impl Deck {
             }
             self.selected = None;
             self.draft.clear();
+            self.files.clear();
             self.switch(None);
         } else if let Some(i) = self.selected {
             self.selected = Some(i - removed.range(..i).count());
@@ -1058,4 +1132,28 @@ impl Deck {
             }
         }
     }
+}
+
+#[test]
+fn timestamps_follow_active_branch() {
+    let data = serde_json::json!({
+        "metadata":{"workspace":"demo","id":"test"},
+        "messages":[{"role":"user"},{"role":"assistant"},{"role":"user"},{"role":"assistant"}],
+        "journal":{"entries":[
+           {"id":"a","message":{"role":"user"}},
+           {"id":"b","parent_id":"a","message":{"role":"assistant"},"created_at":"2026-01-01T00:00:00Z"},
+           {"id":"other","parent_id":"a","message":{"role":"assistant"},"created_at":"2026-01-02T00:00:00Z"},
+           {"id":"meta","parent_id":"b","kind":"system"},
+           {"id":"c","parent_id":"meta","message":{"role":"user"}},
+           {"id":"d","parent_id":"c","message":{"role":"assistant"},"created_at":"2026-01-01T08:01:00+08:00"}
+        ]},"leaf_id":"d"
+    });
+    let mut snap: Snapshot = serde_json::from_value(data).unwrap();
+    let times = snap.message_times().unwrap();
+    assert_eq!(times[3].unwrap() - times[1].unwrap(), 60_000);
+    snap.leaf_id = Some("other".into());
+    assert!(snap.message_times().is_none());
+    snap.leaf_id = Some("d".into());
+    snap.journal.as_mut().unwrap().entries[0].parent_id = Some("b".into());
+    assert!(snap.message_times().is_none());
 }

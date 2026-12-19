@@ -1,3 +1,4 @@
+use crate::attachments::{self, Attachment};
 use crate::engine::{self, Event, Job, Mode, Request};
 use crate::i18n::Lang;
 use cpui::Bitmap;
@@ -15,6 +16,8 @@ use std::{
 pub struct Turn {
     #[serde(default)]
     pub imported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_ms: Option<i64>,
     pub prompt: String,
     pub answer: String,
     pub tools: Vec<String>,
@@ -28,6 +31,8 @@ pub struct Turn {
 // The receiver travels with its conversation even before CodeWhale assigns
 // a session ID. Moving a row to the top must never redirect a stream.
 pub struct RunningTurn {
+    pub files: Vec<Attachment>,
+    pub original: Option<String>,
     pub job: Job,
     pub started: Instant,
     pub recalling: bool,
@@ -38,6 +43,8 @@ impl RunningTurn {
         Self {
             job,
             started: Instant::now(),
+            files: Vec::new(),
+            original: None,
             recalling: false,
             effort,
         }
@@ -47,6 +54,7 @@ pub struct Live {
     pub id: u64,
     pub run: Option<RunningTurn>,
     pub draft: String,
+    pub files: Vec<Attachment>,
     pub unread: bool,
     pub draft_only: bool,
 }
@@ -57,6 +65,7 @@ impl Default for Live {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             run: None,
             draft: String::new(),
+            files: Vec::new(),
             unread: false,
             draft_only: false,
         }
@@ -227,6 +236,7 @@ pub struct Deck {
     pub effort: Option<crate::effort::Effort>,
     pub configured_effort: Option<crate::effort::Effort>,
     pub draft: String,
+    pub files: Vec<Attachment>,
     pub search: crate::search::Search,
     pub focus: bool,
     pub focused: bool,
@@ -237,7 +247,7 @@ pub struct Deck {
     pub updates: crate::updates::Updates,
     pub app_update: crate::app_update::Updater,
     pub probing: Option<Receiver<engine::Probe>>,
-    pub(crate) new_drafts: std::collections::HashMap<PathBuf, String>,
+    pub(crate) new_drafts: std::collections::HashMap<PathBuf, (String, Vec<Attachment>)>,
     pub notice: String,
     pub edit_exe: String,
     pub prefs: crate::preferences::Preferences,
@@ -246,6 +256,7 @@ pub struct Deck {
     pub refresh_pending: bool,
     // Clean after runtime handles are dropped and before releasing the instance lock.
     pub workspaces: crate::workspaces::Workspaces,
+    pub uploads: crate::workspaces::Uploads,
     pub desktop: crate::tray::Desktop,
     pub notifications: crate::notifications::Notifications,
     pub logo: Bitmap,
@@ -256,6 +267,7 @@ impl Deck {
     pub fn load(dir: PathBuf) -> Self {
         let mut app = Self::new();
         app.workspaces = crate::workspaces::Workspaces::load(&dir);
+        app.uploads = crate::workspaces::Uploads::load(&dir);
         match (
             read::<Store>(dir.join("config.json")),
             read::<Vec<Chat>>(dir.join("history.json")),
@@ -317,6 +329,7 @@ impl Deck {
             effort: None,
             configured_effort: None,
             draft: String::new(),
+            files: Vec::new(),
             search: Default::default(),
             focus: false,
             focused: false,
@@ -335,6 +348,7 @@ impl Deck {
             syncing: None,
             refresh_pending: false,
             workspaces: Default::default(),
+            uploads: Default::default(),
             desktop: Default::default(),
             notifications: Default::default(),
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
@@ -427,12 +441,24 @@ impl Deck {
         }
         self.mode_override = None;
     }
+    pub(crate) fn take_draft(&mut self) -> (String, Vec<Attachment>) {
+        (
+            std::mem::take(&mut self.draft),
+            std::mem::take(&mut self.files),
+        )
+    }
+    pub(crate) fn stash_draft(&mut self) {
+        if self.draft.is_empty() && self.files.is_empty() {
+            return;
+        }
+        let draft = self.take_draft();
+        self.new_drafts.insert(self.data.cwd.clone(), draft);
+    }
     pub fn switch(&mut self, idx: Option<usize>) {
         if let Some(i) = self.selected {
-            self.data.chats[i].live.draft = std::mem::take(&mut self.draft);
-        } else if idx.is_some() && !self.draft.is_empty() {
-            self.new_drafts
-                .insert(self.data.cwd.clone(), std::mem::take(&mut self.draft));
+            (self.data.chats[i].live.draft, self.data.chats[i].live.files) = self.take_draft();
+        } else if idx.is_some() {
+            self.stash_draft();
         }
         if let Some(i) = idx {
             if self.data.cwd != self.data.chats[i].cwd {
@@ -447,11 +473,14 @@ impl Deck {
         self.hub.page = "";
         self.selected = idx;
         self.data.model.clear();
-        self.draft = match idx {
+        (self.draft, self.files) = match idx {
             Some(i) => {
                 let live = &mut self.data.chats[i].live;
                 live.unread = false;
-                std::mem::take(&mut live.draft)
+                (
+                    std::mem::take(&mut live.draft),
+                    std::mem::take(&mut live.files),
+                )
             }
             None => self.new_drafts.remove(&self.data.cwd).unwrap_or_default(),
         };
@@ -464,9 +493,9 @@ impl Deck {
         // A new-chat draft can be moved to another project. A follow-up
         // draft belongs to its original conversation.
         let draft = if self.selected.is_none() {
-            std::mem::take(&mut self.draft)
+            self.take_draft()
         } else {
-            String::new()
+            Default::default()
         };
         if !self.workspaces.managed(&self.data.cwd) {
             self.workspaces.previous = self.data.cwd.clone();
@@ -480,9 +509,9 @@ impl Deck {
         }
         let old_workspace = std::mem::replace(&mut self.data.cwd, path);
         self.switch(None);
-        if !draft.is_empty() {
-            if self.draft.is_empty() {
-                self.draft = draft;
+        if !draft.0.is_empty() || !draft.1.is_empty() {
+            if self.draft.is_empty() && self.files.is_empty() {
+                (self.draft, self.files) = draft;
             } else {
                 self.new_drafts.insert(old_workspace, draft);
             }
@@ -508,7 +537,10 @@ impl Deck {
         }
     }
     pub fn send(&mut self) {
-        if self.desktop.exiting || self.current_run().is_some() || self.draft.trim().is_empty() {
+        if self.desktop.exiting
+            || self.current_run().is_some()
+            || (self.draft.trim().is_empty() && self.files.is_empty())
+        {
             return;
         }
         if !self.data.cwd.is_dir() {
@@ -531,7 +563,20 @@ impl Deck {
             return;
         }
         let mode = self.mode();
-        let prompt = self.draft.clone();
+        let (prompt, extra_dirs) = match attachments::prepare(
+            &mut self.uploads,
+            &mut self.files,
+            &self.draft,
+            &self.data.cwd,
+            mode,
+            self.data.lang,
+        ) {
+            Ok(input) => input,
+            Err(e) => {
+                self.notice = e.into();
+                return;
+            }
+        };
         let model = self.model().to_string();
         let mut chat = if let Some(i) = self.selected {
             self.data.chats.remove(i)
@@ -554,7 +599,7 @@ impl Deck {
         }
         if chat.turns.is_empty() {
             chat.title = short(
-                prompt
+                attachments::display(&prompt)
                     .lines()
                     .next()
                     .unwrap_or(self.data.lang.t("empty_draft")),
@@ -563,6 +608,7 @@ impl Deck {
         }
         let job = Job::start(
             Request {
+                extra_dirs,
                 provider: if chat.session.is_some() {
                     chat.provider.clone()
                 } else {
@@ -583,10 +629,12 @@ impl Deck {
             },
             self.desktop.waker.clone(),
         );
-        chat.live.run = Some(RunningTurn::new(
-            job,
-            self.effort.or(self.configured_effort),
-        ));
+        let mut run = RunningTurn::new(job, self.effort.or(self.configured_effort));
+        if !self.files.is_empty() {
+            run.files = std::mem::take(&mut self.files);
+            run.original = Some(std::mem::take(&mut self.draft));
+        }
+        chat.live.run = Some(run);
         chat.live.unread = false;
         chat.live.draft_only = false;
         self.search.invalidate();
@@ -715,7 +763,7 @@ impl Deck {
             let Some(stopped) = done else { continue };
             changed = true;
             let recall = run.recalling && stopped;
-            chat.live.run = None;
+            let mut finished = chat.live.run.take().unwrap();
             let selected = self.selected == Some(i);
             let foreground = selected && self.hub.page.is_empty() && !self.desktop.hidden;
             if recall {
@@ -741,7 +789,14 @@ impl Deck {
                 } else {
                     &mut chat.live.draft
                 };
-                let tail = std::mem::replace(draft, turn.prompt);
+                let files = if selected {
+                    &mut self.files
+                } else {
+                    &mut chat.live.files
+                };
+                finished.files.append(files);
+                *files = finished.files;
+                let tail = std::mem::replace(draft, finished.original.unwrap_or(turn.prompt));
                 if !tail.is_empty() {
                     draft.push_str("\n\n");
                     draft.push_str(&tail);
@@ -760,7 +815,10 @@ impl Deck {
                     self.end = true;
                 }
             } else {
-                completed |= !stopped && turn.error.is_empty();
+                if !stopped && turn.error.is_empty() {
+                    turn.completed_ms = Some(chrono::Utc::now().timestamp_millis());
+                    completed = true;
+                }
                 chat.live.unread = !foreground;
             }
         }

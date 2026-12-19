@@ -160,6 +160,7 @@ impl Deck {
             self.desktop.waker = Some(app.waker());
             self.desktop.tray = Tray::build(&self.logo, self.data.lang, app.waker());
         }
+        self.tick_app_updates(app.waker());
         if self.desktop.hidden {
             self.poll();
         }

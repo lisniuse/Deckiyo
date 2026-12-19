@@ -49,7 +49,8 @@ fn click_control(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, key:
         .nodes
         .into_iter()
         .filter(|(_, n)| {
-            matches!(n.role(), Role::Button | Role::CheckBox) && n.label() == Some(name)
+            matches!(n.role(), Role::Button | Role::CheckBox | Role::Switch)
+                && n.label() == Some(name)
         })
         .find_map(|(_, n)| n.bounds())
         .unwrap_or_else(|| panic!("missing control {name}"));
@@ -1474,6 +1475,8 @@ fn readme_previews() {
     for (lang, suffix) in [(Lang::En, "en"), (Lang::Zh, "zh")] {
         let mut app = Deck::new();
         let zh = lang == Lang::Zh;
+        let demo = tempfile::tempdir().unwrap();
+        app.file = Some(demo.path().to_owned());
         app.data.lang = lang;
         app.data.dark = true;
         app.data.night_theme = "ink".into();
@@ -1572,5 +1575,46 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidethemes{suffix}"));
+        click(&mut ctx, &mut canvas, &mut app, 257., 301.);
+        ctx.input.pointer = None;
+        for _ in 0..3 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guideupdates{suffix}"));
     }
+}
+
+#[test]
+fn update_preference_controls() {
+    use crate::app_update::{self, Status};
+    let mut app = Deck::new();
+    app.data = serde_json::from_str(r#"{"lang":"Zh","dark":true}"#).unwrap();
+    assert!(app.data.auto_check && !app.data.auto_install);
+    let dir = tempfile::tempdir().unwrap();
+    app.file = Some(dir.path().to_owned());
+    app.version = "0.10.5".into();
+    app.data.auto_install = true;
+    app.app_update.status = Status::Checked(app_update::current(), None);
+    let mut theme = theme(true);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    ctx.input.push_shortcut(Shortcut::command(','));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 257., 301.);
+    click_control(&mut ctx, &mut canvas, &mut app, "app_auto_check");
+    assert!(!app.data.auto_check && !app.data.auto_install);
+    assert!(!app.app_update.busy());
+    click_control(&mut ctx, &mut canvas, &mut app, "app_auto_install");
+    assert!(!app.data.auto_install);
+    let saved: state::Store =
+        serde_json::from_slice(&std::fs::read(dir.path().join("config.json")).unwrap()).unwrap();
+    assert!(!saved.auto_check && !saved.auto_install);
+    assert_eq!(saved.lang, Lang::Zh);
+    app.tick_app_updates(cpui::Waker::new(|| {}));
+    assert!(!app.app_update.busy());
+    preview(&canvas, "updatesoff");
 }

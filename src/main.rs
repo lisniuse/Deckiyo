@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod activity;
+mod app_update;
 mod chrome;
 mod console;
 mod conversation;
@@ -13,6 +14,7 @@ mod outline;
 mod permissions;
 mod preferences;
 mod routes;
+mod startup;
 mod state;
 mod tray;
 mod updates;

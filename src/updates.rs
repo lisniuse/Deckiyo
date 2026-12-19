@@ -97,7 +97,7 @@ impl Updates {
         });
     }
 }
-fn browse(ui: &mut Ui<'_>, url: &str, l: Lang) {
+pub(crate) fn browse(ui: &mut Ui<'_>, url: &str, l: Lang) {
     if open::that_detached(url).is_err() {
         ui.copy_text(url);
         ui.toast(l.t("open_link_error"));

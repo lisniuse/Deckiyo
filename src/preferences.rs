@@ -43,6 +43,7 @@ impl Page {
 pub struct Preferences {
     page: Page,
     pub(crate) query: String,
+    login: Option<Option<bool>>,
 }
 
 fn tint(t: Theme, light: f32, dark: f32) -> Color {
@@ -341,6 +342,7 @@ impl Deck {
                         "close_ask",
                         "close_tray",
                         "close_exit",
+                        "start_login",
                     ],
                 ) {
                     found = true;
@@ -361,6 +363,28 @@ impl Deck {
                                 .changed()
                             {
                                 self.set_close_action(next);
+                            }
+                        });
+                        line(ui);
+                        field(ui, l.t("start_login"), "", |ui| {
+                            let current = *self
+                                .prefs
+                                .login
+                                .get_or_insert_with(|| startup::enabled().ok());
+                            if let Some(mut enabled) = current {
+                                if ui
+                                    .switch(&mut enabled, "")
+                                    .aria_label(l.t("start_login"))
+                                    .disabled(self.file.is_none())
+                                    .changed()
+                                {
+                                    if startup::set(enabled).is_err() {
+                                        ui.toast(l.t("start_failed"));
+                                    }
+                                    self.prefs.login = Some(startup::enabled().ok());
+                                }
+                            } else {
+                                ui.text(l.t("start_unknown")).muted().text_size(12);
                             }
                         });
                     });
@@ -546,7 +570,19 @@ impl Deck {
                 }
             }
             Page::About => {
-                if matches(q, &["prefs_version", "licenses"]) || "pilotdeck".contains(q) {
+                if matches(
+                    q,
+                    &[
+                        "prefs_version",
+                        "licenses",
+                        "app_updates",
+                        "check_version",
+                        "app_auto_check",
+                        "app_auto_install",
+                        "app_releases",
+                    ],
+                ) || "pilotdeck".contains(q)
+                {
                     found = true;
                     ui.column()
                         .w_fill()
@@ -563,6 +599,7 @@ impl Deck {
                             ))
                             .muted();
                         });
+                    self.update_preferences(ui, l);
                     group(ui, l.t("prefs_app"), |ui| {
                         field(ui, l.t("licenses"), "", |ui| {
                             if ui
@@ -602,6 +639,120 @@ impl Deck {
                 ui.close_dialog("prefs");
                 self.open_routes(ui);
             }
+        });
+    }
+}
+
+impl Deck {
+    fn update_preferences(&mut self, ui: &mut Ui<'_>, l: Lang) {
+        use crate::app_update::{self, Status::*};
+        group(ui, l.t("app_updates"), |ui| {
+            let mut check = false;
+            let mut download = false;
+            let status = &self.app_update.status;
+            let current = app_update::current();
+            let (text, help) = match status {
+                Idle => (
+                    format!("{}  v{current}", l.t("app_now")),
+                    l.t("app_check_help"),
+                ),
+                Checking => (l.t("checking").to_owned(), ""),
+                Checked(v, asset) => {
+                    let help = match v.cmp_precedence(&current) {
+                        std::cmp::Ordering::Equal => l.t("up_to_date"),
+                        std::cmp::Ordering::Less => l.t("version_newer"),
+                        _ if asset.is_none() => l.t("app_unsupported"),
+                        _ => l.t("update_available"),
+                    };
+                    (format!("{}  v{v}", l.t("latest_stable")), help)
+                }
+                Downloading(v) => (format!("{}  v{v}", l.t("app_downloading")), ""),
+                Installing(v) => (format!("{}  v{v}", l.t("app_installing")), ""),
+                Installed(v) => (format!("PilotDeck  v{v}"), l.t("app_installed")),
+                Failed(key) => (l.t("app_updates").to_string(), l.t(key)),
+            };
+            field(ui, &text, help, |ui| {
+                if self.app_update.busy() {
+                    ui.spinner().size(16);
+                } else if matches!(status,Checked(v,Some(_)) if v.cmp_precedence(&current).is_gt())
+                {
+                    download = ui
+                        .button(l.t("app_download"))
+                        .primary()
+                        .icon(I::Download)
+                        .disabled(self.file.is_none())
+                        .clicked();
+                } else if !matches!(status, Installed(_)) {
+                    check = ui
+                        .button(l.t("check_version"))
+                        .icon(I::Refresh)
+                        .disabled(self.file.is_none())
+                        .clicked();
+                }
+            });
+            if check {
+                self.app_update.check(ui.waker());
+                ui.request_repaint();
+            }
+            if download && let Some(dir) = &self.file {
+                self.app_update.download(dir, ui.waker());
+                ui.request_repaint();
+            }
+            let mut auto = self.data.auto_check;
+            let mut install = self.data.auto_install && auto;
+            let disabled = self.file.is_none() || self.app_update.busy();
+            line(ui);
+            field(
+                ui,
+                l.t("app_auto_check"),
+                l.t("app_check_frequency"),
+                |ui| {
+                    if ui
+                        .switch(&mut auto, "")
+                        .aria_label(l.t("app_auto_check"))
+                        .disabled(disabled)
+                        .changed()
+                        && !auto
+                    {
+                        install = false;
+                    }
+                },
+            );
+            line(ui);
+            field(
+                ui,
+                l.t("app_auto_install"),
+                l.t(if auto {
+                    "app_auto_help"
+                } else {
+                    "app_auto_off"
+                }),
+                |ui| {
+                    ui.switch(&mut install, "")
+                        .aria_label(l.t("app_auto_install"))
+                        .disabled(!auto || disabled);
+                },
+            );
+            let old = (self.data.auto_check, self.data.auto_install);
+            if old != (auto, install) {
+                (self.data.auto_check, self.data.auto_install) = (auto, install);
+                if !self.save_preferences() {
+                    (self.data.auto_check, self.data.auto_install) = old;
+                } else if auto {
+                    self.app_update.check(ui.waker());
+                }
+            }
+            line(ui);
+            ui.row().w_fill().py(4).children(|ui| {
+                if ui
+                    .button(l.t("app_releases"))
+                    .ghost()
+                    .icon_end(I::ExternalLink)
+                    .clicked()
+                {
+                    crate::updates::browse(ui, app_update::RELEASES, l);
+                }
+            });
         });
     }
 }

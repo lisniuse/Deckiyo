@@ -1,6 +1,6 @@
 [package]
 name = "pilotdeck"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Native desktop client for the CodeWhale coding agent"
 license = "GPL-3.0-or-later"
@@ -20,16 +20,23 @@ open = "5.4"
 semver = "1.0"
 markdown = "1.0"
 sha2 = "0.10"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+self-replace = "1.5"
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+zip = { version = "2.6", default-features = false, features = ["deflate-flate2", "flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_Foundation"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 [profile.dev]
 debug = 0

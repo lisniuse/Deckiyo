@@ -28,6 +28,11 @@ fn management_views() {
         json!({"name":"workspace-guide","description":"快速了解项目的目录结构、开发约定和常用操作。","local_scope":"skill_builtin","id":"builtin"}),
     ];
     draw(&mut ctx, &mut canvas, &mut app, "skilllocal");
+    let mut narrow = Offscreen::new(740., 550., 1.).unwrap();
+    app.center.items.push(json!({"name":"workspace-guide-with-a-very-long-skill-name-".repeat(3),"description":"Long name","local_scope":"skill_builtin","id":"long"}));
+    draw(&mut ctx, &mut narrow, &mut app, "skillnarrow");
+    app.center.items.pop();
+    draw(&mut ctx, &mut canvas, &mut app, "skilllocal");
     assert!(app.center.runtime.is_none());
     click_control(&mut ctx, &mut canvas, &mut app, "skill_connect");
     assert_eq!(app.center.pending.as_ref().unwrap().verb, "skill_connect");

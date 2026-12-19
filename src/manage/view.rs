@@ -104,6 +104,21 @@ fn tools(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<A
     });
     picked
 }
+fn skill_heading(ui: &mut Ui<'_>, item: &V, source: &str) {
+    let t = ui.theme();
+    ui.row().w_fill().gap(8).children(|ui| {
+        let available = (ui.available_width() - 106.).max(60.);
+        ui.column().max_w(available).children(|ui| {
+            ui.text(val(item, "name"))
+                .font_semibold()
+                .text_size(15)
+                .truncate();
+        });
+        ui.row().px(8).h(22).bg(t.muted).rounded(6).children(|ui| {
+            ui.text(source).muted().text_size(12).truncate();
+        });
+    });
+}
 fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Action> {
     let t = ui.theme();
     let mut picked = None;
@@ -142,16 +157,7 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                         .text_color(t.ring);
                     });
                 ui.column().w_fill().gap(6).children(|ui| {
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text(val(item, "name"))
-                            .font_semibold()
-                            .text_size(15)
-                            .w_fill()
-                            .truncate();
-                        ui.row().px(8).h(22).bg(t.muted).rounded(6).children(|ui| {
-                            ui.text(source).muted().text_size(12);
-                        });
-                    });
+                    skill_heading(ui, item, source);
                     ui.text(val(item, "description"))
                         .muted()
                         .w_fill()
@@ -194,34 +200,36 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                     .children(|ui| {
                         ui.icon(symbol(page)).size(18).text_color(t.ring);
                     });
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(val(item, "name"))
-                        .font_semibold()
-                        .text_size(15)
-                        .w_fill()
-                        .truncate();
-                    let subtitle = match page {
-                        SKILLS => l
-                            .t(if item["is_bundled"] == true {
-                                "skill_builtin"
-                            } else if item["plugin_id"].is_string() {
-                                "skill_plugin"
-                            } else {
-                                "skill_custom"
-                            })
-                            .to_owned(),
-                        MCP => format!(
-                            "{}  ·  {}",
-                            val(item, "target"),
-                            match val(item, "auth") {
-                                "" => l.t("mcp_noauth"),
-                                s => s,
-                            }
-                        ),
-                        _ => summary(val(item, "rrule"), l),
-                    };
-                    ui.text(subtitle).w_fill().muted().text_size(12).truncate();
-                });
+                if page == SKILLS {
+                    let source = l.t(if item["is_bundled"] == true {
+                        "skill_builtin"
+                    } else if item["plugin_id"].is_string() {
+                        "skill_plugin"
+                    } else {
+                        "skill_custom"
+                    });
+                    skill_heading(ui, item, source);
+                } else {
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(val(item, "name"))
+                            .font_semibold()
+                            .text_size(15)
+                            .w_fill()
+                            .truncate();
+                        let subtitle = match page {
+                            MCP => format!(
+                                "{}  ·  {}",
+                                val(item, "target"),
+                                match val(item, "auth") {
+                                    "" => l.t("mcp_noauth"),
+                                    s => s,
+                                }
+                            ),
+                            _ => summary(val(item, "rrule"), l),
+                        };
+                        ui.text(subtitle).w_fill().muted().text_size(12).truncate();
+                    });
+                }
             });
             if page != MCP {
                 ui.text(val(

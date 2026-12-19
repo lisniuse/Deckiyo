@@ -2042,3 +2042,42 @@ fn drop_files_only_on_visible_composer() {
     ctx.frame(&mut canvas, &mut app);
     assert!(app.files.is_empty());
 }
+
+#[test]
+fn folder_drop_persists_without_chats() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Project Demo");
+    std::fs::create_dir(&folder).unwrap();
+    let mut app = Deck::new();
+    app.file = Some(tmp.path().to_path_buf());
+    app.data.lang = Lang::Zh;
+    app.version = "0.10.5".into();
+    app.draft = "Unchanged".into();
+    app.data.closed_sections.insert("projects".into());
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    ctx.input.pointer = Some((100., 320.));
+    ctx.input.dropped = vec![folder.clone(), folder.clone()];
+    ctx.frame(&mut canvas, &mut app);
+    assert!(app.files.is_empty() && app.data.chats.is_empty());
+    assert_eq!(app.draft, "Unchanged");
+    assert!(!app.data.closed_sections.contains("projects"));
+    let saved: state::Store =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved.projects, vec![folder.clone()]);
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "projectdrop");
+    click(&mut ctx, &mut canvas, &mut app, 100., 392.);
+    assert_eq!(app.data.cwd, folder);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 523.);
+    click_control(&mut ctx, &mut canvas, &mut app, "delete_now");
+    assert!(app.data.projects.is_empty() && folder.is_dir());
+}

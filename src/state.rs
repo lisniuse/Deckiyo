@@ -18,6 +18,8 @@ pub struct Turn {
     pub imported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<attachments::Sent>,
     pub prompt: String,
     pub answer: String,
     pub tools: Vec<String>,
@@ -96,6 +98,7 @@ pub struct Store {
     pub pinned_folders: std::collections::BTreeSet<String>,
     pub closed_sections: std::collections::BTreeSet<String>,
     pub directories: Vec<PathBuf>,
+    pub projects: Vec<PathBuf>,
     pub editors: Vec<crate::folder_actions::Editor>,
     pub withdrawn: std::collections::BTreeMap<String, std::collections::BTreeMap<usize, String>>,
     pub sidebar_width: Option<u16>,
@@ -144,6 +147,7 @@ impl Default for Store {
             pinned_folders: Default::default(),
             closed_sections: Default::default(),
             directories: Vec::new(),
+            projects: vec![],
             editors: Vec::new(),
             withdrawn: Default::default(),
             sidebar_width: None,
@@ -263,6 +267,7 @@ pub struct Deck {
     pub uploads: crate::workspaces::Uploads,
     pub desktop: crate::tray::Desktop,
     pub notifications: crate::notifications::Notifications,
+    pub file_preview: Option<attachments::Preview>,
     pub logo: Bitmap,
     pub whale: Bitmap,
     pub send_icon: Bitmap,
@@ -355,6 +360,7 @@ impl Deck {
             uploads: Default::default(),
             desktop: Default::default(),
             notifications: Default::default(),
+            file_preview: None,
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
             whale: Bitmap::from_png(include_bytes!("../assets/whale.png")).unwrap(),
             // CPUI button icons take bitmaps. This is the 4x rendering of send.svg.
@@ -581,6 +587,20 @@ impl Deck {
                 return;
             }
         };
+        let persist = self.file.is_some() && !self.workspaces.temporary(&self.data.cwd);
+        let mut sent = vec![];
+        for file in &self.files {
+            match file.sent(&self.uploads, persist) {
+                Ok(link) => sent.push(link),
+                Err(_) => {
+                    for link in sent {
+                        link.forget(&self.uploads);
+                    }
+                    self.notice = self.data.lang.t("attachment_failed").into();
+                    return;
+                }
+            }
+        }
         let model = self.model().to_string();
         let mut chat = if let Some(i) = self.selected {
             self.data.chats.remove(i)
@@ -647,7 +667,11 @@ impl Deck {
         if self.syncing.take().is_some() {
             self.refresh_pending = true;
         }
+        if !sent.is_empty() {
+            chat.external = false;
+        }
         chat.turns.push(Turn {
+            attachments: sent,
             prompt,
             model,
             mode,
@@ -772,6 +796,9 @@ impl Deck {
             let foreground = selected && self.hub.page.is_empty() && !self.desktop.hidden;
             if recall {
                 let turn = chat.turns.pop().unwrap();
+                for link in &turn.attachments {
+                    link.forget(&self.uploads);
+                }
                 if chat.turns.is_empty() {
                     if let Some(id) = chat.session.take()
                         && !self.workspaces.temporary(&chat.cwd)

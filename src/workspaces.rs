@@ -236,6 +236,34 @@ impl Uploads {
             base: None,
         }
     }
+    pub fn archive(&self, path: &Path) -> io::Result<String> {
+        let root = &self.registry.root;
+        if !root.is_absolute() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        ensure(root)?;
+        let dir = root.join("sent");
+        ensure(&dir)?;
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| io::Error::other("RNG"))?;
+        let id = format!("{:032x}", u128::from_be_bytes(bytes));
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        io::copy(&mut fs::File::open(path)?, &mut file)?;
+        file.persist_noclobber(dir.join(format!("{id}.png")))?;
+        Ok(id)
+    }
+    pub fn archived(&self, id: &str) -> Option<PathBuf> {
+        let dir = self.registry.root.join("sent");
+        if !hash(id)
+            || !self.registry.root.is_absolute()
+            || !plain(&self.registry.root, true).ok()?
+            || !plain(&dir, true).ok()?
+        {
+            return None;
+        }
+        let file = dir.join(format!("{id}.png"));
+        plain(&file, false).ok()?.then_some(file)
+    }
     pub fn scratch(&mut self) -> io::Result<tempfile::TempDir> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("pilotdeck-upload-");
@@ -320,6 +348,7 @@ impl Deck {
         let q = self.workspaces.query.trim().to_lowercase();
         [&self.data.cwd, &self.workspaces.previous]
             .into_iter()
+            .chain(&self.data.projects)
             .chain(&self.data.directories)
             .chain(self.data.chats.iter().map(|c| &c.cwd))
             .filter(|p| {

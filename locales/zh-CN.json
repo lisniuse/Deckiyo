@@ -539,5 +539,9 @@
   "protocol_model": "根据模型自动选择",
   "protocol_locked": "由 CodeWhale 的内置路由决定，无法单独更改。",
   "protocol_scope": "此设置应用于该供应商下的所有模型。请确认服务地址支持所选协议。",
-  "protocol_profile_conflict": "该供应商设置了 Responses 专用配置，请先移除 responses_profile 再切换协议。"
+  "protocol_profile_conflict": "该供应商设置了 Responses 专用配置，请先移除 responses_profile 再切换协议。",
+  "attachment_gone": "附件已移动或删除，无法打开。",
+  "attachment_open_error": "无法打开附件，请检查文件和默认应用。",
+  "attachment_reveal": "已打开文件所在文件夹。",
+  "folder_dropped": "已将文件夹添加到侧栏。"
 }

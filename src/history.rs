@@ -443,6 +443,9 @@ impl Deck {
                     if newer && chat.turns.len() >= old.turns.len() {
                         let mut updated = chat;
                         for (a, b) in updated.turns.iter_mut().zip(&mut old.turns) {
+                            if a.prompt == b.prompt {
+                                a.attachments = std::mem::take(&mut b.attachments);
+                            }
                             if a.prompt == b.prompt && a.answer == b.answer {
                                 a.completed_ms = b.completed_ms.or(a.completed_ms);
                                 a.usage = b.usage;
@@ -549,23 +552,32 @@ pub(crate) struct Group {
     pub indices: Vec<usize>,
 }
 pub(crate) fn groups(chats: &[Chat]) -> Vec<Group> {
+    project_groups(chats, &[])
+}
+fn project_groups(chats: &[Chat], projects: &[PathBuf]) -> Vec<Group> {
     let mut by_path: HashMap<String, usize> = HashMap::new();
     let mut counts = HashMap::<String, usize>::new();
     let mut list = vec![];
-    for (idx, ch) in chats.iter().enumerate() {
-        let key = identity(&ch.cwd);
+    for (idx, path) in projects
+        .iter()
+        .map(|p| (None, p))
+        .chain(chats.iter().enumerate().map(|(i, c)| (Some(i), &c.cwd)))
+    {
+        let key = identity(path);
         let i = *by_path.entry(key.clone()).or_insert_with(|| {
-            let label = name(&ch.cwd);
+            let label = name(path);
             *counts.entry(label.to_lowercase()).or_default() += 1;
             list.push(Group {
-                path: ch.cwd.clone(),
+                path: path.clone(),
                 key,
                 label,
                 indices: vec![],
             });
             list.len() - 1
         });
-        list[i].indices.push(idx);
+        if let Some(i_chat) = idx {
+            list[i].indices.push(i_chat);
+        }
     }
     for g in &mut list {
         if counts[&g.label.to_lowercase()] > 1
@@ -583,6 +595,7 @@ struct TreeEvent {
     action: Option<HistoryAction>,
     pin_chat: Option<usize>,
     pin_folder: Option<String>,
+    start_in: Option<PathBuf>,
     refresh: bool,
     dirty: bool,
 }
@@ -791,7 +804,9 @@ impl Deck {
             .w_fill()
             .hover(|s| s.bg(t.muted))
             .children_with_response(|ui| {
-                ui.icon(if open {
+                ui.icon(if group.indices.is_empty() {
+                    I::Plus
+                } else if open {
                     I::ChevronDown
                 } else {
                     I::ChevronRight
@@ -841,8 +856,15 @@ impl Deck {
             }
         });
         if hit(ui, folder) {
-            toggle(&mut self.data.closed_folders, &group.key);
-            event.dirty = true;
+            if group.indices.is_empty() {
+                event.start_in = Some(group.path.clone());
+            } else {
+                toggle(&mut self.data.closed_folders, &group.key);
+                event.dirty = true;
+            }
+        }
+        if group.indices.is_empty() {
+            return;
         }
         let shown = ui.animate("folder-open", if open { 1. } else { 0. });
         if shown > 0.001 {
@@ -868,9 +890,34 @@ impl Deck {
         rows.sort_by_key(|&i| std::cmp::Reverse(self.data.chats[i].stamp));
         rows
     }
+    pub fn dropped_projects(&mut self, ui: &mut Ui<'_>) {
+        let mut count = 0;
+        for path in ui.dropped_files() {
+            if !path.is_absolute() || !path.is_dir() || self.workspaces.managed(path) {
+                continue;
+            }
+            let key = identity(path);
+            let section = if self.data.pinned_folders.contains(&key) {
+                "pinned"
+            } else {
+                "projects"
+            };
+            self.data.closed_sections.remove(section);
+            self.data.closed_folders.remove(&key);
+            self.data.projects.retain(|p| identity(p) != key);
+            self.data.projects.insert(0, path.clone());
+            count += 1;
+        }
+        if count > 0 {
+            self.collapsed = false;
+            self.save();
+            ui.toast(self.data.lang.t("folder_dropped"));
+            ui.request_repaint();
+        }
+    }
     pub fn history_tree(&mut self, ui: &mut Ui<'_>) {
         let mut event = TreeEvent::default();
-        let mut folders = groups(&self.data.chats);
+        let mut folders = project_groups(&self.data.chats, &self.data.projects);
         folders.retain(|g| !self.workspaces.managed(&g.path));
         let rows = self.timeline();
         ui.scroll().fill().gap(1).children(|ui| {
@@ -902,6 +949,9 @@ impl Deck {
                 });
             }
         });
+        if let Some(dir) = event.start_in {
+            self.start_at(dir);
+        }
         if let Some(i) = event.pin_chat {
             self.toggle_pin(i);
             event.dirty = true;
@@ -1022,6 +1072,11 @@ impl Deck {
         let mut row = 0;
         self.data.chats.retain(|chat| {
             let keep = !removed.contains(&row);
+            if !keep {
+                for link in chat.turns.iter().flat_map(|t| &t.attachments) {
+                    link.forget(&self.uploads);
+                }
+            }
             row += 1;
             if !keep
                 && let Some(sid) = &chat.session
@@ -1037,9 +1092,10 @@ impl Deck {
             keep
         });
         self.search.invalidate();
-        self.data
-            .pinned_folders
-            .retain(|key| self.data.chats.iter().any(|ch| identity(&ch.cwd) == *key));
+        self.data.pinned_folders.retain(|key| {
+            self.data.chats.iter().any(|ch| identity(&ch.cwd) == *key)
+                || self.data.projects.iter().any(|p| identity(p) == *key)
+        });
         if active {
             if self.workspaces.managed(&self.data.cwd) {
                 self.data.cwd = self.workspaces.previous.clone();
@@ -1127,7 +1183,17 @@ impl Deck {
                     .danger()
                     .confirmed()
                 {
-                    self.remove_recent(&indices);
+                    if let HistoryAction::Folder { path, .. } = target {
+                        let key = identity(path);
+                        self.data.projects.retain(|p| identity(p) != key);
+                        self.data.pinned_folders.remove(&key);
+                        self.data.closed_folders.remove(&key);
+                    }
+                    if indices.is_empty() {
+                        self.save();
+                    } else {
+                        self.remove_recent(&indices);
+                    }
                 } else if ui.is_dialog_open("delete") {
                     self.history_action = Some(action);
                 }

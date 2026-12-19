@@ -2,6 +2,7 @@
 //! infer filesystem permissions from prompt text (including a pasted path).
 use crate::{Deck, I, Lang, Mode, state::name, workspaces::Uploads};
 use cpui::{Bitmap, ClipboardImage, Ui};
+use std::sync::Arc;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -15,10 +16,54 @@ pub struct Attachment {
     preview: Option<Bitmap>,
     // Each external file gets its own directory. The handle stays with the
     // running turn or recalled draft and removes the copy on drop.
-    staging: Option<TempDir>,
+    staging: Option<Arc<TempDir>>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Sent {
+    label: String,
+    original: Option<PathBuf>,
+    screenshot: Option<String>,
+    #[serde(skip)]
+    _keep: Option<Arc<TempDir>>,
+}
+impl Sent {
+    pub fn forget(&self, uploads: &Uploads) {
+        if let Some(path) = self
+            .screenshot
+            .as_deref()
+            .and_then(|id| uploads.archived(id))
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+    fn path(&self, uploads: &Uploads) -> Option<PathBuf> {
+        let p = self
+            .original
+            .clone()
+            .or_else(|| uploads.archived(self.screenshot.as_deref()?))?;
+        (p.is_absolute() && p.is_file()).then_some(p)
+    }
+}
 impl Attachment {
+    pub fn sent(&self, uploads: &Uploads, persist: bool) -> std::io::Result<Sent> {
+        let clipboard = self.image && self.staging.is_some();
+        let archive = clipboard && persist;
+        Ok(Sent {
+            label: name(&self.path),
+            original: (!archive).then(|| self.path.clone()),
+            screenshot: if archive {
+                Some(uploads.archive(&self.path)?)
+            } else {
+                None
+            },
+            _keep: if clipboard && !persist {
+                self.staging.clone()
+            } else {
+                None
+            },
+        })
+    }
     pub fn file(path: PathBuf, l: Lang) -> Result<Self, &'static str> {
         let bad = l.t("file_unavailable");
         let meta = fs::metadata(&path).map_err(|_| bad)?;
@@ -73,7 +118,7 @@ impl Attachment {
             path,
             image: true,
             preview: Bitmap::from_png(image.png()).ok(),
-            staging: Some(dir),
+            staging: Some(Arc::new(dir)),
         })
     }
 }
@@ -119,7 +164,7 @@ pub fn prepare(
                 fs::copy(&file.path, &copy).map_err(|_| err)?;
                 prompt.push_str(&format!("@\"{}\"", copy.display()));
                 dirs.push(dir.path().to_owned());
-                file.staging = Some(dir);
+                file.staging = Some(Arc::new(dir));
             }
         }
     }
@@ -247,6 +292,159 @@ impl Deck {
     }
 }
 
+pub fn user_text(turn: &crate::state::Turn) -> &str {
+    let mut text = turn.prompt.as_str();
+    for _ in &turn.attachments {
+        text = text.rsplit_once('\n').map_or("", |(prefix, _)| prefix);
+    }
+    text
+}
+
+pub fn notification_text(turn: &crate::state::Turn) -> String {
+    let body = user_text(turn);
+    if body.trim().is_empty() {
+        turn.attachments
+            .iter()
+            .map(|a| a.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        body.to_owned()
+    }
+}
+
+pub struct Preview {
+    path: PathBuf,
+    text: String,
+}
+impl Preview {
+    fn read(path: &Path) -> Option<Self> {
+        use std::io::Read;
+        let mut text = String::new();
+        const MAX: u64 = 512 * 1024;
+        let file = fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() > MAX {
+            return None;
+        }
+        file.take(MAX).read_to_string(&mut text).ok()?;
+        (!text.contains('\0')).then(|| Self {
+            path: path.to_owned(),
+            text,
+        })
+    }
+}
+impl Deck {
+    pub fn attachment_preview(&mut self, ui: &mut Ui<'_>) {
+        let Some(view) = self.file_preview.as_ref() else {
+            return;
+        };
+        let l = self.data.lang;
+        let h = (ui.window_size().1 - 142.).min(530.);
+        let w = (ui.window_size().0 - 92.).min(760.);
+        crate::preferences::panel(ui, "attachment-preview", w, h, |ui| {
+            ui.row().w_fill().h(50).px(16).gap(10).children(|ui| {
+                ui.icon(I::FileText).size(16);
+                ui.text(name(&view.path))
+                    .font_semibold()
+                    .w_fill()
+                    .truncate();
+                if crate::icon(ui, I::FolderOpen, l.t("open_explorer"))
+                    && view
+                        .path
+                        .parent()
+                        .is_none_or(|p| crate::open_folder(p).is_err())
+                {
+                    ui.toast(l.t("file_open_error"));
+                }
+                if crate::icon(ui, I::Close, l.t("close")) {
+                    ui.close_dialog("attachment-preview");
+                }
+            });
+            crate::line(ui);
+            ui.scroll().fill().p(16).children(|ui| {
+                ui.text(&view.text)
+                    .mono()
+                    .selectable()
+                    .text_size(13)
+                    .line_height(20)
+                    .w_fill();
+            });
+        });
+        if !ui.is_dialog_open("attachment-preview") {
+            self.file_preview = None;
+        }
+    }
+}
+pub fn bubble(
+    ui: &mut Ui<'_>,
+    turn: &crate::state::Turn,
+    uploads: &Uploads,
+    l: Lang,
+    preview: &mut Option<Preview>,
+) {
+    if turn.attachments.is_empty() {
+        ui.text(display(&turn.prompt)).line_height(22).selectable();
+        return;
+    }
+    let text = user_text(turn);
+    if !text.is_empty() {
+        ui.text(text).line_height(22).selectable();
+    }
+    let color = ui.theme().ring;
+    for (i, link) in turn.attachments.iter().enumerate() {
+        ui.row().gap(6).pt(4).children(|ui| {
+            ui.icon(I::Paperclip).size(15).text_color(color);
+            if ui
+                .rich_text::<usize>(|spans| {
+                    spans.link(&link.label, i).underline().text_color(color);
+                })
+                .line_height(21)
+                .clicked_key()
+                .is_some()
+            {
+                let Some(path) = link.path(uploads) else {
+                    ui.toast(l.t("attachment_gone"));
+                    return;
+                };
+                // Never execute a script or program just to inspect an attachment.
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "webp"
+                        | "gif"
+                        | "bmp"
+                        | "pdf"
+                        | "docx"
+                        | "xlsx"
+                        | "pptx"
+                        | "mp3"
+                        | "mp4"
+                        | "wav"
+                        | "mov"
+                ) {
+                    if open::that_detached(&path).is_err() {
+                        ui.toast(l.t("attachment_open_error"));
+                    }
+                } else if let Some(view) = Preview::read(&path) {
+                    *preview = Some(view);
+                    ui.open_dialog("attachment-preview");
+                } else if path.parent().is_none_or(|p| crate::open_folder(p).is_err()) {
+                    ui.toast(l.t("attachment_open_error"));
+                } else {
+                    ui.toast(l.t("attachment_reveal"));
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +566,81 @@ mod tests {
         assert!(prompt.contains("example.txt") && !display(&prompt).contains("pilotdeck-upload-"));
         drop(files);
         assert!(!dirs[0].exists() && file.is_file());
+    }
+
+    #[test]
+    fn sent_files_reopen_after_reload() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let source = root.path().join("文档 demo.md");
+        fs::write(&source, "Hello").unwrap();
+        let mut uploads = Uploads::load(root.path());
+        let mut files = vec![
+            Attachment::screenshot(&mut uploads, screenshot(), Lang::Zh).unwrap(),
+            Attachment::file(source.clone(), Lang::Zh).unwrap(),
+        ];
+        let (prompt, _) = prepare(
+            &mut uploads,
+            &mut files,
+            "检查附件",
+            &project,
+            Mode::Read,
+            Lang::Zh,
+        )
+        .unwrap();
+        let turn = Turn {
+            prompt,
+            attachments: files
+                .iter()
+                .map(|file| file.sent(&uploads, true).unwrap())
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(user_text(&turn), "检查附件");
+        let bytes = serde_json::to_vec(&turn).unwrap();
+        drop(files);
+        drop(uploads);
+        let uploads = Uploads::load(root.path());
+        let turn: Turn = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(turn.attachments[1].path(&uploads).unwrap(), source);
+        let path = turn.attachments[0].path(&uploads).unwrap();
+        assert!(path.is_file());
+        let mut app = Deck::new();
+        app.version = "0.10.5".into();
+        app.data.lang = Lang::Zh;
+        app.data.cwd = "PilotDeck".into();
+        app.data.chats.push(Chat {
+            local_pin: false,
+            live: Default::default(),
+            stamp: 1,
+            provider: String::new(),
+            external: false,
+            title: "附件".into(),
+            session: None,
+            cwd: app.data.cwd.clone(),
+            turns: vec![turn],
+        });
+        app.selected = Some(0);
+        let mut ctx = Context::new(crate::theme(false));
+        let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+        for _ in 0..5 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        crate::tests::preview(&canvas, "sentfiles");
+        assert_eq!(Preview::read(&source).unwrap().text, "Hello");
+        for phase in 0..6 {
+            ctx.input.pointer = Some((971., 142.));
+            ctx.input.down = phase == 1;
+            ctx.input.pressed = phase == 1;
+            ctx.input.released = phase == 2;
+            ctx.frame(&mut canvas, &mut app);
+        }
+        assert_eq!(app.file_preview.as_ref().unwrap().text, "Hello");
+        assert!(Preview::read(&path).is_none());
+        for link in &app.data.chats[0].turns[0].attachments {
+            link.forget(&uploads);
+        }
+        assert!(source.exists() && !path.exists());
     }
 }

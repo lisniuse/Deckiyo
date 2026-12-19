@@ -539,5 +539,9 @@
   "protocol_model": "Automatic by model",
   "protocol_locked": "CodeWhale chooses the protocol for this built-in route.",
   "protocol_scope": "Applies to all models on this provider. Check that the endpoint supports the selected protocol.",
-  "protocol_profile_conflict": "Remove this provider's responses_profile before switching protocols."
+  "protocol_profile_conflict": "Remove this provider's responses_profile before switching protocols.",
+  "attachment_gone": "The attachment was moved or deleted.",
+  "attachment_open_error": "Check the file and its default app.",
+  "attachment_reveal": "Opened the containing folder.",
+  "folder_dropped": "Added the folder to the sidebar."
 }

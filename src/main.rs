@@ -461,6 +461,7 @@ impl Deck {
                 ui.close_dialog("licenses");
             }
         });
+        self.attachment_preview(ui);
         self.directory_dialog(ui);
         self.search_dialog(ui);
         self.permission_dialogs(ui);
@@ -471,6 +472,9 @@ impl App for Deck {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if self.banner(ui) {
             return;
+        }
+        if !ui.dropped_files().is_empty() {
+            self.dropped_projects(ui);
         }
         self.poll();
         self.updates.poll(ui);
@@ -516,6 +520,7 @@ impl App for Deck {
         let modal = [
             "close-pilotdeck",
             "rename-chat",
+            "attachment-preview",
             "directory",
             "find",
             "prefs",

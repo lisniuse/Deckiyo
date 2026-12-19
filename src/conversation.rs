@@ -20,6 +20,7 @@ impl Deck {
             "prefs",
             "close-pilotdeck",
             "rename-chat",
+            "attachment-preview",
             "directory",
             "find",
             "delete",
@@ -161,7 +162,15 @@ impl Deck {
             ui.request_repaint();
         }
         if target && !ui.dropped_files().is_empty() {
-            self.attach_paths(ui.dropped_files().to_vec());
+            let paths = ui
+                .dropped_files()
+                .iter()
+                .filter(|p| !p.is_dir())
+                .cloned()
+                .collect::<Vec<_>>();
+            if !paths.is_empty() {
+                self.attach_paths(paths);
+            }
             send = false;
             ui.request_repaint();
         }
@@ -209,9 +218,13 @@ impl Deck {
                                                 if self.data.dark { 0.22 } else { 0.09 },
                                             ))
                                             .children(|ui| {
-                                                ui.text(attachments::display(&turn.prompt))
-                                                    .line_height(22)
-                                                    .selectable();
+                                                attachments::bubble(
+                                                    ui,
+                                                    turn,
+                                                    &self.uploads,
+                                                    l,
+                                                    &mut self.file_preview,
+                                                );
                                             });
                                     });
                                     ui.row().w_fill().gap(3).justify_end().children(|ui| {

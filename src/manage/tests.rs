@@ -144,10 +144,35 @@ fn native_management() {
         true
     );
     assert!(rows(&mcp(&exe, &root, &action("delete_now", &mock), l).unwrap()).is_empty());
-    let server = Server::start(&exe, &root, cpui::Waker::new(|| {})).unwrap();
-    let Event::Ready(api) = server.events.recv_timeout(Duration::from_secs(18)).unwrap() else {
-        panic!("runtime not ready");
-    };
+    let mut desktop = Deck::new();
+    desktop.file = Some(root.join("pilotdeck"));
+    desktop.data.exe = exe.clone();
+    desktop.data.cwd = root.clone();
+    let wake = cpui::Waker::new(|| {});
+    desktop.manage_tick(wake.clone());
+    for _ in 0..360 {
+        desktop.manage_tick(wake.clone());
+        if desktop.runtime_status().0 == "runtime_connected" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        desktop.runtime_status(),
+        ("runtime_connected", Some(root.as_path()))
+    );
+    assert!(desktop.notice.is_empty());
+    let api = desktop
+        .center
+        .runtime
+        .as_ref()
+        .unwrap()
+        .api
+        .clone()
+        .unwrap();
+    desktop.data.cwd = root.join("another");
+    desktop.manage_tick(wake);
+    assert_eq!(desktop.runtime_status().1, Some(root.as_path()));
     let skills = manage(&api, SKILLS, &action("load", &V::Null), l).unwrap();
     let first = rows(&skills).iter().find(|r| r["enabled"] == true).unwrap();
     let detail = manage(&api, SKILLS, &action("skill_read", first), l).unwrap();
@@ -188,6 +213,35 @@ fn native_management() {
         json!([])
     );
 
-    drop(server);
+    drop(desktop);
     assert!(api.request("GET", "automations", &V::Null, l).is_err());
+}
+
+#[test]
+fn runtime_start_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wake = cpui::Waker::new(|| {});
+    let mut app = Deck::new();
+    app.data = serde_json::from_str("{}").unwrap();
+    assert!(app.data.runtime_autostart);
+    app.file = Some(tmp.path().into());
+    app.data.cwd = tmp.path().into();
+    app.data.exe = tmp.path().join("missing-app");
+    app.manage_tick(wake.clone());
+    assert_eq!(app.runtime_status().0, "runtime_failed");
+    assert!(!app.notice.is_empty());
+    app.notice.clear();
+    app.manage_tick(wake.clone());
+    assert!(app.notice.is_empty());
+    app.start_runtime(wake.clone());
+    assert!(!app.notice.is_empty());
+    app.set_runtime_auto(false, None);
+    app.data =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("config.json")).unwrap()).unwrap();
+    assert!(!app.data.runtime_autostart);
+    app.center = Default::default();
+    app.notice.clear();
+    app.manage_tick(wake);
+    assert_eq!(app.runtime_status().0, "runtime_idle");
+    assert!(app.notice.is_empty());
 }

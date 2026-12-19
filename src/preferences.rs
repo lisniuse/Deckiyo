@@ -557,6 +557,9 @@ impl Deck {
                                             self.effort = None;
                                             self.data.model.clear();
                                             self.probe();
+                                            if self.data.runtime_autostart {
+                                                self.start_runtime(ui.waker());
+                                            }
                                             ui.toast(l.t("prefs_applied"));
                                         } else {
                                             self.data.exe = old;
@@ -564,6 +567,78 @@ impl Deck {
                                     }
                                 }
                             });
+                        });
+                    });
+                }
+                if matches(
+                    q,
+                    &[
+                        "runtime_section",
+                        "runtime_auto",
+                        "runtime_start",
+                        "runtime_retry",
+                        "runtime_start_help",
+                    ],
+                ) {
+                    found = true;
+                    group(ui, l.t("runtime_section"), |ui| {
+                        field(ui, l.t("runtime_auto"), l.t("runtime_start_help"), |ui| {
+                            let mut on = self.data.runtime_autostart;
+                            if ui
+                                .switch(&mut on, "")
+                                .aria_label(l.t("runtime_auto"))
+                                .changed()
+                            {
+                                let root = self.data.runtime_workspace.clone();
+                                self.set_runtime_auto(on, root);
+                                if self.data.runtime_autostart {
+                                    self.start_runtime(ui.waker());
+                                }
+                            }
+                        });
+                        line(ui);
+                        let (status, path) = self.runtime_status();
+                        let root = path
+                            .or(self.data.runtime_workspace.as_deref())
+                            .unwrap_or(&self.data.cwd)
+                            .display()
+                            .to_string();
+                        ui.row().min_h(54).w_fill().gap(8).children(|ui| {
+                            let t = ui.theme();
+                            match status {
+                                "runtime_connecting" => {
+                                    ui.spinner().size(13);
+                                }
+                                _ => {
+                                    ui.row().size(8, 8).rounded(4).bg(match status {
+                                        "runtime_failed" => t.danger,
+                                        "runtime_connected" => t.success,
+                                        _ => t.muted_foreground,
+                                    });
+                                }
+                            }
+                            let info = ui
+                                .column()
+                                .w_fill()
+                                .gap(2)
+                                .children_with_response(|ui| {
+                                    ui.text(l.t(status)).font_medium();
+                                    ui.text(&root).muted().w_fill().text_size(12).truncate();
+                                })
+                                .1;
+                            ui.tooltip(&info, &root);
+                            if matches!(status, "runtime_failed" | "runtime_idle")
+                                && ui
+                                    .button(l.t(if status == "runtime_failed" {
+                                        "runtime_retry"
+                                    } else {
+                                        "runtime_start"
+                                    }))
+                                    .icon(I::Play)
+                                    .clicked()
+                            {
+                                self.start_runtime(ui.waker());
+                            }
                         });
                     });
                 }

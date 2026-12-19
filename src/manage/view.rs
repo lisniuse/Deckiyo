@@ -371,7 +371,7 @@ impl Deck {
         let connecting = offline && c.runtime.as_ref().is_some_and(|r| r.api.is_none());
         let busy = c.busy.is_some() || connecting;
         let ready = page != TASKS || c.ready();
-        let mut remember = self.data.runtime_workspace.as_ref() == Some(&self.data.cwd);
+        let mut remember = self.data.runtime_autostart;
         let initial = remember;
         let mut pick = None;
         let mut back = false;
@@ -609,11 +609,7 @@ impl Deck {
             }
         }
         if remember != initial {
-            let prev = self.data.runtime_workspace.take();
-            self.data.runtime_workspace = remember.then(|| self.data.cwd.clone());
-            if !self.save_preferences() {
-                self.data.runtime_workspace = prev;
-            }
+            self.set_runtime_auto(remember, remember.then(|| self.data.cwd.clone()));
         }
     }
 
@@ -623,7 +619,8 @@ impl Deck {
         if let Some(a) = &c.pending {
             let title = l.t(a.verb);
             let info = l.t(match a.verb {
-                "runtime_stop" | "runtime_switch" => "runtime_switch_hint",
+                "runtime_stop" => "runtime_stop_hint",
+                "runtime_switch" => "runtime_switch_hint",
                 "delete_now" => match c.current {
                     SKILLS => "skill_remove_hint",
                     MCP => "mcp_remove_hint",
@@ -662,8 +659,11 @@ impl Deck {
                         c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
                         c.install_after_connect =
                             c.runtime.is_some() && op.verb == "skill_connect_install";
-                        if switching && self.data.runtime_workspace.take().is_some() {
-                            self.save_preferences();
+                        if switching
+                            && self.data.runtime_autostart
+                            && !self.workspaces.temporary(&self.data.cwd)
+                        {
+                            self.set_runtime_auto(true, Some(self.data.cwd.clone()));
                         }
                     }
                     "runtime_switch" | "runtime_stop" => {
@@ -676,8 +676,14 @@ impl Deck {
                         if c.current == SKILLS && op.verb == "runtime_stop" {
                             c.dispatch(action("load", &V::Null), ui.waker(), l);
                         }
-                        if self.data.runtime_workspace.take().is_some() {
-                            self.save_preferences();
+                        if op.verb == "runtime_stop" {
+                            c.started = true;
+                            c.failed = false;
+                            self.set_runtime_auto(false, None);
+                        } else if self.data.runtime_autostart
+                            && !self.workspaces.temporary(&self.data.cwd)
+                        {
+                            self.set_runtime_auto(true, Some(self.data.cwd.clone()));
                         }
                     }
                     _ => c.dispatch(op, ui.waker(), l),

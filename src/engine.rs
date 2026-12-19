@@ -335,6 +335,29 @@ impl TurnProcess {
             job,
         })
     }
+    // The long-lived scheduler must not survive a forced GUI replacement.
+    #[cfg(windows)]
+    pub(crate) fn kill_with_owner(&self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        if let Some(job) = &self.job {
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: this owned job and its limits buffer outlive the call.
+            // If unsupported the normal Server drop path still stops the child.
+            unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    std::mem::size_of_val(&limits) as u32,
+                );
+            }
+        }
+    }
     pub(crate) fn interrupt(&mut self) -> std::io::Result<()> {
         #[cfg(windows)]
         if let Some(job) = &self.job {

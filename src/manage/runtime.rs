@@ -46,6 +46,8 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut process = TurnProcess::spawn(cmd)?;
+        #[cfg(windows)]
+        process.kill_with_owner();
         let out = process.child.stdout.take().unwrap();
         let (port_tx, port_rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();

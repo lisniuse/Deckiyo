@@ -51,6 +51,7 @@ pub struct Center {
     runtime: Option<Server>,
     watcher: Option<Watch>,
     started: bool,
+    failed: bool,
     install_after_connect: bool,
     #[cfg(test)]
     fixture: bool,
@@ -239,12 +240,16 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
 impl Center {
     fn start(&mut self, exe: &Path, root: &Path, wake: cpui::Waker, l: Lang) {
         self.started = true;
+        self.failed = false;
         self.watcher = None;
         self.runtime = None;
         self.error.clear();
         match Server::start(exe, root, wake) {
             Ok(s) => self.runtime = Some(s),
-            Err(_) => self.error = l.t("runtime_error").into(),
+            Err(_) => {
+                self.failed = true;
+                self.error = l.t("runtime_error").into();
+            }
         }
     }
     fn load(&mut self, page: &'static str, s: &state::Store, wake: cpui::Waker) {
@@ -343,14 +348,54 @@ impl Center {
 }
 
 impl Deck {
+    pub fn runtime_status(&self) -> (&'static str, Option<&Path>) {
+        match &self.center.runtime {
+            Some(r) if r.api.is_some() => ("runtime_connected", Some(&r.root)),
+            Some(r) => ("runtime_connecting", Some(&r.root)),
+            None if self.center.failed => ("runtime_failed", None),
+            None => ("runtime_idle", None),
+        }
+    }
+    pub fn start_runtime(&mut self, wake: cpui::Waker) {
+        if self.desktop.exiting || self.center.runtime.is_some() {
+            return;
+        }
+        let root = self
+            .data
+            .runtime_workspace
+            .as_deref()
+            .unwrap_or(&self.data.cwd);
+        self.center
+            .start(&self.data.exe, root, wake, self.data.lang);
+        if self.center.failed {
+            self.notice = self.data.lang.t("runtime_start_error").into();
+        }
+    }
+    pub fn set_runtime_auto(&mut self, on: bool, root: Option<PathBuf>) {
+        let old = (
+            self.data.runtime_autostart,
+            self.data.runtime_workspace.take(),
+        );
+        self.data.runtime_autostart = on;
+        self.data.runtime_workspace = root;
+        if !self.save_preferences() {
+            (self.data.runtime_autostart, self.data.runtime_workspace) = old;
+        }
+    }
     pub fn manage_tick(&mut self, wake: cpui::Waker) {
+        if self.desktop.exiting {
+            return;
+        }
+        // Only try once per launch. Switching chats, an explicit stop or a
+        // failed startup must never repeatedly restart the scheduler.
+        if !self.center.started && self.file.is_some() {
+            self.center.started = true;
+            if self.data.runtime_autostart {
+                self.start_runtime(wake.clone());
+            }
+        }
         let l = self.data.lang;
         let c = &mut self.center;
-        if !c.started
-            && let Some(root) = &self.data.runtime_workspace
-        {
-            c.start(&self.data.exe, root, wake.clone(), l);
-        }
         let event = c
             .runtime
             .as_ref()
@@ -360,6 +405,7 @@ impl Deck {
             Some(Event::Failed) => {
                 c.watcher = None;
                 c.runtime = None;
+                c.failed = true;
                 c.install_after_connect = false;
                 if c.current == SKILLS {
                     c.items.clear();
@@ -368,7 +414,7 @@ impl Deck {
                     c.dispatch(action("load", &V::Null), wake, l);
                 }
                 c.error = l.t("runtime_error").into();
-                self.notice = c.error.clone();
+                self.notice = l.t("runtime_start_error").into();
             }
             Some(Event::Ready(api)) => {
                 c.watcher = Some(Watch::new(api.clone(), wake.clone()));

@@ -529,5 +529,15 @@
   "runtime_retry": "重试",
   "runtime_start_error": "CodeWhale 本地服务未能连接，请在「设置 → CodeWhale」检查路径并重试。",
   "runtime_stop_hint": "停止本地服务可能中断正在运行的定时任务，并会关闭随应用自动启动。",
-  "drop_files": "松开以添加附件"
+  "drop_files": "松开以添加附件",
+  "protocol": "API 协议",
+  "protocol_chat": "OpenAI Chat Completions",
+  "protocol_responses": "OpenAI Responses",
+  "protocol_messages": "Anthropic Messages",
+  "protocol_gemini": "Gemini GenerateContent",
+  "protocol_default": "默认",
+  "protocol_model": "根据模型自动选择",
+  "protocol_locked": "由 CodeWhale 的内置路由决定，无法单独更改。",
+  "protocol_scope": "此设置应用于该供应商下的所有模型。请确认服务地址支持所选协议。",
+  "protocol_profile_conflict": "该供应商设置了 Responses 专用配置，请先移除 responses_profile 再切换协议。"
 }

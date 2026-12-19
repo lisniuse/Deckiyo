@@ -15,6 +15,9 @@ struct Provider {
     id: String,
     name: String,
     wire: String,
+    selected_wire: String,
+    alternate_url: String,
+    wire_changed: bool,
     default_url: String,
     url: String,
     model: String,
@@ -24,6 +27,132 @@ struct Provider {
     api_key: bool,
     custom: bool,
     configured: bool,
+}
+const WIRE_KEYS: [&str; 5] = ["wire", "api_style", "protocol", "wire_format", "dialect"];
+fn canonical_wire(wire: &str) -> &str {
+    match wire
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-")
+        .as_str()
+    {
+        "chat" | "chat-completions" | "openai" | "openai-chat" | "openai-chat-completions" => {
+            "openai"
+        }
+        "anthropic"
+        | "anthropic-messages"
+        | "messages"
+        | "claude"
+        | "anthropic-compatible"
+        | "anthropic-compat" => "anthropic",
+        "responses"
+        | "responses-api"
+        | "openai-responses"
+        | "openai-responses-api"
+        | "response"
+        | "response-api"
+        | "openai-responses-compat"
+        | "responses-compat" => "responses",
+        "generate-content" | "generatecontent" | "gemini" | "google-generate-content" => {
+            "generate-content"
+        }
+        _ => wire,
+    }
+}
+fn wire_label(key: &str, l: Lang) -> &'static str {
+    l.t(match canonical_wire(key) {
+        "openai" | "openai-compatible" => "protocol_chat",
+        "responses" => "protocol_responses",
+        "anthropic" => "protocol_messages",
+        "generate-content" => "protocol_gemini",
+        "model-aware" => "protocol_model",
+        _ => "protocol_default",
+    })
+}
+impl Provider {
+    fn choices(&self) -> &'static [&'static str] {
+        if self.custom || self.id == "custom" {
+            &["", "openai", "responses", "anthropic", "generate-content"]
+        } else if !self.alternate_url.is_empty() {
+            &["", "openai", "anthropic"]
+        } else {
+            &[]
+        }
+    }
+    fn endpoint(&self) -> &str {
+        if self.selected_wire == "anthropic" && !self.alternate_url.is_empty() {
+            &self.alternate_url
+        } else {
+            &self.default_url
+        }
+    }
+    fn protocol_label(&self, l: Lang) -> &'static str {
+        wire_label(
+            if !self.selected_wire.is_empty()
+                && self.choices().contains(&self.selected_wire.as_str())
+            {
+                &self.selected_wire
+            } else {
+                &self.wire
+            },
+            l,
+        )
+    }
+    fn protocol_picker(&mut self, ui: &mut Ui<'_>, l: Lang) -> bool {
+        let choices = self.choices();
+        let mut changed = false;
+        ui.column().w_fill().gap(5).children(|ui| {
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text(l.t("protocol")).font_medium();
+                ui.spacer();
+                if choices.is_empty() {
+                    ui.text(self.protocol_label(l)).muted().text_size(13);
+                } else {
+                    let default = format!(
+                        "{} · {}",
+                        l.t("protocol_default"),
+                        wire_label(&self.wire, l)
+                    );
+                    let items = choices
+                        .iter()
+                        .map(|&s| {
+                            (
+                                s,
+                                if s.is_empty() {
+                                    default.as_str()
+                                } else {
+                                    wire_label(s, l)
+                                },
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let mut choice = choices
+                        .iter()
+                        .copied()
+                        .find(|&s| s == self.selected_wire)
+                        .unwrap_or("");
+                    if ui.select(&mut choice, &items).w(269).changed() {
+                        let reset = self.url == self.endpoint();
+                        self.selected_wire = choice.into();
+                        self.wire_changed = true;
+                        if reset {
+                            self.url = self.endpoint().to_owned();
+                        }
+                        changed = true;
+                    }
+                }
+            });
+            ui.text(l.t(if choices.is_empty() {
+                "protocol_locked"
+            } else {
+                "protocol_scope"
+            }))
+            .w_fill()
+            .text_size(12)
+            .muted();
+        });
+        changed
+    }
 }
 #[derive(Default)]
 struct Catalog {
@@ -139,6 +268,17 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
             ..Default::default()
         });
     }
+    for i in 0..items.len() {
+        if matches!(
+            items[i].id.as_str(),
+            "deepseek" | "minimax" | "modelstudio-coding-plan" | "modelstudio-token-plan"
+        ) {
+            let alt = format!("{}-anthropic", items[i].id);
+            if let Some(v) = items.iter().find(|p| p.id == alt) {
+                items[i].alternate_url = v.default_url.clone();
+            }
+        }
+    }
     if let Some(providers) = doc.get("providers").and_then(|i| i.as_table_like()) {
         for (id, entry) in providers.iter() {
             if !valid_id(id) {
@@ -159,6 +299,15 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
                 if !param("model").is_empty() {
                     p.model = param("model").into();
                 }
+                p.selected_wire = canonical_wire(
+                    WIRE_KEYS
+                        .into_iter()
+                        .map(param)
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(""),
+                )
+                .into();
+                p.url = p.endpoint().to_owned();
                 if !param("base_url").is_empty() {
                     p.url = param("base_url").into();
                 }
@@ -297,7 +446,37 @@ fn save(exe: &Path, p: &Provider, secret: &str, what: Change, l: Lang) -> Result
             apply(&["config", "set", &key("kind"), "openai-compatible"])?;
         }
         let url_key = key("base_url");
-        if p.url != p.default_url && !p.url.is_empty() {
+        if p.wire_changed {
+            if !p.choices().contains(&p.selected_wire.as_str()) {
+                return Err(fail());
+            }
+            // Normalize historical aliases on the staged copy only. An
+            // explicit Responses profile must not leak into another dialect.
+            let mut doc = fs::read_to_string(&staged)
+                .map_err(|_| fail())?
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|_| fail())?;
+            if let Some(table) = doc
+                .get_mut("providers")
+                .and_then(|r| r.get_mut(&p.id))
+                .and_then(toml_edit::Item::as_table_like_mut)
+            {
+                for k in WIRE_KEYS {
+                    table.remove(k);
+                }
+                if p.selected_wire != "responses" && table.get("responses_profile").is_some() {
+                    return Err(l.t("protocol_profile_conflict").into());
+                }
+                fs::write(&staged, doc.to_string()).map_err(|_| fail())?;
+            }
+            if !p.selected_wire.is_empty() {
+                apply(&["config", "set", &key("wire"), &p.selected_wire])?;
+                if apply(&["config", "get", &key("wire")])? != p.selected_wire {
+                    return Err(fail());
+                }
+            }
+        }
+        if p.url != p.endpoint() && !p.url.is_empty() {
             apply(&["config", "set", &url_key, &p.url])?;
         } else if !p.custom && apply(&["config", "get", &url_key]).is_ok() {
             apply(&["config", "unset", &url_key])?;
@@ -686,7 +865,7 @@ impl Deck {
                                 .placeholder("my-provider")
                                 .changed();
                         }
-                        ui.text(&f.wire).text_size(12).mono().muted();
+                        r.dirty |= f.protocol_picker(ui, l);
                         ui.column()
                             .w_fill()
                             .gap(9)
@@ -705,7 +884,7 @@ impl Deck {
                                             .small()
                                             .clicked()
                                     {
-                                        f.url = f.default_url.clone();
+                                        f.url = f.endpoint().to_owned();
                                         r.dirty = true;
                                     }
                                 });
@@ -923,7 +1102,7 @@ impl Deck {
                 "{}    /    {}\n{}\n{}\n\n{note}",
                 p.id,
                 p.model,
-                p.url,
+                format_args!("{}    ·    {}", p.url, p.protocol_label(l)),
                 if r.secret.is_empty() {
                     ""
                 } else {
@@ -954,7 +1133,9 @@ fn route_roundtrip() {
     app.data.exe = exe.clone();
     app.hub.page = "routes";
     app.probe();
-    let mut ctx = cpui::Context::new(theme(false));
+    let mut skin = theme(false);
+    skin.motion = 0.;
+    let mut ctx = cpui::Context::new(skin);
     let mut target = cpui::Offscreen::new(1180., 790., 1.).unwrap();
     for _ in 0..150 {
         ctx.frame(&mut target, &mut app);
@@ -967,6 +1148,30 @@ fn route_roundtrip() {
     app.routes.path = PathBuf::from("~/.codewhale/config.toml");
     ctx.frame(&mut target, &mut app);
     crate::tests::preview(&target, "providers");
+    app.data.lang = Lang::Zh;
+    app.routes.select(None, &exe);
+    app.routes.form.id = "my-provider".into();
+    for _ in 0..4 {
+        ctx.frame(&mut target, &mut app);
+    }
+    crate::tests::preview(&target, "newprotocol");
+    for phase in 0..5 {
+        ctx.input.pointer = Some((1020., 253.));
+        ctx.input.pressed = phase == 1;
+        ctx.input.down = phase == 1;
+        ctx.input.released = phase == 2;
+        ctx.frame(&mut target, &mut app);
+    }
+    crate::tests::preview(&target, "wiremenu");
+    for phase in 0..5 {
+        ctx.input.pointer = Some((1020., 346.));
+        ctx.input.pressed = phase == 1;
+        ctx.input.down = phase == 1;
+        ctx.input.released = phase == 2;
+        ctx.frame(&mut target, &mut app);
+    }
+    assert_eq!(app.routes.form.selected_wire, "responses");
+    assert!(app.routes.dirty && app.routes.form.wire_changed);
     let before = catalog(&exe).unwrap();
     assert_eq!(before.path, home.join("config.toml"));
     let mut new = before
@@ -1002,7 +1207,7 @@ fn route_roundtrip() {
             .unwrap()
             .stored
     );
-    let demo = Provider {
+    let mut demo = Provider {
         id: "pilotdeck-local".into(),
         custom: true,
         url: "http://127.0.0.1:18765/v1".into(),
@@ -1010,7 +1215,21 @@ fn route_roundtrip() {
         ..Default::default()
     };
     save(&exe, &demo, "", Change::Save, Lang::En).unwrap();
-    assert!(catalog(&exe).unwrap().items.iter().any(|r| r.id == demo.id));
+    for protocol in ["responses", "anthropic", "generate-content", "openai", ""] {
+        demo.selected_wire = protocol.into();
+        demo.wire_changed = true;
+        save(&exe, &demo, "", Change::Save, Lang::En).unwrap();
+        let refreshed = catalog(&exe).unwrap();
+        assert_eq!(
+            refreshed
+                .items
+                .iter()
+                .find(|p| p.id == demo.id)
+                .unwrap()
+                .selected_wire,
+            protocol
+        );
+    }
     save(&exe, &demo, "", Change::Remove, Lang::En).unwrap();
     assert!(!catalog(&exe).unwrap().items.iter().any(|r| r.id == demo.id));
     save(&exe, &before.items[0], "", Change::Activate, Lang::En).unwrap();
@@ -1032,4 +1251,24 @@ impl Routes {
             .map(|p| p.models.as_slice())
             .unwrap_or(&[])
     }
+}
+
+#[test]
+fn protocol_choices_follow_the_route() {
+    let mut provider = Provider {
+        wire: "chat-completions".into(),
+        id: "openai".into(),
+        ..Default::default()
+    };
+    assert!(provider.choices().is_empty());
+    provider.custom = true;
+    assert!(provider.choices().contains(&"generate-content"));
+    assert_eq!(canonical_wire("anthropic_messages"), "anthropic");
+    assert_eq!(canonical_wire("OpenAI Responses"), "responses");
+    provider.custom = false;
+    provider.id = "deepseek".into();
+    provider.alternate_url = "https://example.invalid/anthropic".into();
+    assert!(!provider.choices().contains(&"responses"));
+    provider.selected_wire = "anthropic".into();
+    assert_eq!(provider.endpoint(), provider.alternate_url);
 }

@@ -529,5 +529,15 @@
   "runtime_retry": "Retry",
   "runtime_start_error": "Could not connect to the local service. Check the path and retry in Settings → CodeWhale.",
   "runtime_stop_hint": "Stopping the service may interrupt scheduled tasks and turns off automatic startup.",
-  "drop_files": "Release to attach files"
+  "drop_files": "Release to attach files",
+  "protocol": "API protocol",
+  "protocol_chat": "OpenAI Chat Completions",
+  "protocol_responses": "OpenAI Responses",
+  "protocol_messages": "Anthropic Messages",
+  "protocol_gemini": "Gemini GenerateContent",
+  "protocol_default": "Default",
+  "protocol_model": "Automatic by model",
+  "protocol_locked": "CodeWhale chooses the protocol for this built-in route.",
+  "protocol_scope": "Applies to all models on this provider. Check that the endpoint supports the selected protocol.",
+  "protocol_profile_conflict": "Remove this provider's responses_profile before switching protocols."
 }

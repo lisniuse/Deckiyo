@@ -48,12 +48,19 @@ jobs:
       - name: Build universal Mach-O
         if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+          case "$(uname -m)" in
+            arm64) other=x86_64-apple-darwin ;;
+            x86_64) other=aarch64-apple-darwin ;;
+            *) exit 1 ;;
+          esac
+          rustup target add "$other"
+          cargo build --locked --release
+          cargo build --locked --release --target "$other"
           mkdir -p target/universal
-          lipo -create target/aarch64-apple-darwin/release/pilotdeck target/x86_64-apple-darwin/release/pilotdeck -output target/universal/pilotdeck
+          lipo -create target/release/pilotdeck "target/$other/release/pilotdeck" -output target/universal/pilotdeck
           codesign --force --sign - target/universal/pilotdeck
-          lipo -verify_arch arm64 x86_64 target/universal/pilotdeck
+          codesign --verify --strict target/universal/pilotdeck
+          lipo target/universal/pilotdeck -verify_arch arm64 x86_64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}

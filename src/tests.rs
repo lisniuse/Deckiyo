@@ -40,6 +40,28 @@ fn click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x: f32, y: f
         ctx.frame(canvas, app);
     }
 }
+// The dialog height depends on platform fonts, translated text and workspace path.
+fn click_control(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, key: &'static str) {
+    use cpui::accesskit::Role;
+    let name = app.data.lang.t(key);
+    let rect = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .filter(|(_, n)| {
+            matches!(n.role(), Role::Button | Role::CheckBox) && n.label() == Some(name)
+        })
+        .find_map(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("missing control {name}"));
+    click(
+        ctx,
+        canvas,
+        app,
+        ((rect.x0 + rect.x1) / 2.) as f32,
+        ((rect.y0 + rect.y1) / 2.) as f32,
+    );
+}
+
 #[test]
 fn freeform_input_and_settings() {
     let mut app = Deck::new();
@@ -1118,7 +1140,7 @@ fn recent_menus() {
         app.history_action,
         Some(history::HistoryAction::Folder { .. })
     ));
-    click(&mut ctx, &mut canvas, &mut app, 748., 447.);
+    click_control(&mut ctx, &mut canvas, &mut app, "delete_now");
     assert_eq!(app.data.chats.len(), 1);
     assert_eq!(app.selected, Some(0));
     assert_eq!(app.draft, "保留我的草稿");
@@ -1268,10 +1290,11 @@ fn window_choice() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    click(&mut ctx, &mut canvas, &mut app, 361., 406.);
+    click_control(&mut ctx, &mut canvas, &mut app, "close_remember");
     preview(&canvas, "closeremember");
-    click(&mut ctx, &mut canvas, &mut app, 771., 455.);
+    click_control(&mut ctx, &mut canvas, &mut app, "close_tray");
     assert!(app.desktop.hidden);
+    assert_eq!(app.data.close_action, Tray);
     app.desktop.hidden = false;
     assert!(!app.close_requested(cpui::Window::MAIN));
     ctx.frame(&mut canvas, &mut app);

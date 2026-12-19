@@ -16,7 +16,7 @@ pub struct Server {
 }
 pub enum Event {
     Ready(Api),
-    Snapshot(V, bool),
+    Snapshot(V, Vec<crate::notifications::Completion>),
     Failed,
 }
 #[derive(Clone)]
@@ -148,7 +148,7 @@ impl Api {
     }
 }
 
-// Observe run IDs, never the contents of the prompt or the reply. Prime the
+// Prime the
 // baseline before accepting new work so a restart cannot replay old alerts.
 pub struct Watch {
     stop: mpsc::Sender<()>,
@@ -168,7 +168,7 @@ impl Watch {
             let mut last = V::Null;
             loop {
                 if let Ok(list) = api.request("GET", "automations", &V::Null, Lang::En) {
-                    let mut completed = false;
+                    let mut completed = vec![];
                     for row in rows(&list) {
                         if rx.try_recv().is_ok() {
                             return;
@@ -187,17 +187,30 @@ impl Watch {
                                 .map(|r| val(r, "id").to_owned())
                                 .collect::<Vec<_>>();
                             // A newly created schedule can finish before its first poll.
-                            if let Some(prior) = seen.get(id) {
-                                completed |= ids.iter().any(|r| !prior.contains(r));
-                            } else if last.is_array()
-                                && !rows(&last).iter().any(|r| val(r, "id") == id)
+                            let new_schedule =
+                                last.is_array() && !rows(&last).iter().any(|r| val(r, "id") == id);
+                            for run in rows(&runs)
+                                .iter()
+                                .filter(|r| val(r, "status") == "completed")
                             {
-                                completed |= !ids.is_empty();
+                                if seen.get(id).map_or(new_schedule, |prior| {
+                                    !prior.iter().any(|k| k == val(run, "id"))
+                                }) {
+                                    let prompt = val(row, "prompt");
+                                    completed.push(crate::notifications::Completion::scheduled(
+                                        run["thread_id"].as_str().map(str::to_owned),
+                                        if prompt.is_empty() {
+                                            val(row, "name")
+                                        } else {
+                                            prompt
+                                        },
+                                    ));
+                                }
                             }
                             seen.insert(id.to_owned(), ids);
                         }
                     }
-                    if completed || list != last {
+                    if !completed.is_empty() || list != last {
                         last = list.clone();
                         if tx.send(Event::Snapshot(list, completed)).is_err() {
                             return;

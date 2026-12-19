@@ -708,7 +708,7 @@ impl Deck {
             self.probing = None;
         }
         let mut changed = false;
-        let mut completed = false;
+        let mut completed = Vec::new();
         let mut discard = None;
         // A bounded batch per conversation prevents one fast stream from
         // starving the rest. A hidden app wakes at the end of each process.
@@ -848,7 +848,11 @@ impl Deck {
             } else {
                 if !stopped && turn.error.is_empty() {
                     turn.completed_ms = Some(chrono::Utc::now().timestamp_millis());
-                    completed = true;
+                    completed.push(crate::notifications::Completion::chat(
+                        chat.live.id,
+                        chat.session.clone(),
+                        &attachments::notification_text(turn),
+                    ));
                 }
                 chat.live.unread = !foreground;
             }
@@ -861,8 +865,8 @@ impl Deck {
             self.search.invalidate();
             self.save();
         }
-        if completed {
-            self.notify_complete(false);
+        for notice in completed {
+            self.notify_complete(notice);
         }
     }
 }

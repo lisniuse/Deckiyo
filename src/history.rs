@@ -364,6 +364,16 @@ pub fn now() -> u64 {
     UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
 }
 impl Deck {
+    pub fn scheduled_chat(&self, id: &str) -> Option<Chat> {
+        if id.len() < 8
+            || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            || self.data.hidden.iter().any(|k| k == id)
+        {
+            return None;
+        }
+        let chat = parse(&home()?.join("sessions").join(format!("{id}.json")))?;
+        (!self.workspaces.temporary(&chat.cwd)).then_some(chat)
+    }
     pub fn sync_history(&mut self) {
         if self.any_running() {
             self.refresh_pending = true;

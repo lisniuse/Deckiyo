@@ -427,8 +427,8 @@ impl Deck {
                 if c.current == TASKS && c.ready() && c.busy.is_none() {
                     c.items = rows(&list).to_vec();
                 }
-                if done {
-                    self.notify_complete(true);
+                for notice in done {
+                    self.notify_complete(notice);
                 }
             }
             _ => {}

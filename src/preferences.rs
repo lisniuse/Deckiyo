@@ -405,7 +405,7 @@ impl Deck {
                                 )
                                 .clicked()
                             {
-                                self.notify_complete(false);
+                                self.notify_complete(notifications::Completion::test());
                             }
                         });
                     });

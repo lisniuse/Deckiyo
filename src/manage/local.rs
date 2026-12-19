@@ -126,6 +126,72 @@ pub fn catalog(cwd: &Path, home: Option<&Path>) -> V {
     }
     V::Array(items)
 }
+fn within(path: &Path, dir: &Path) -> bool {
+    let root = history::identity(dir);
+    path.ancestors()
+        .any(|parent| history::identity(parent) == root)
+}
+
+// A service's /skills result can contain another project's files. Keep
+// global entries live, and add read-only previews from the selected folder.
+pub(super) fn inventory(data: V, cwd: &Path, service: &Path, home: Option<&Path>) -> V {
+    let same = history::identity(cwd) == history::identity(service);
+    let mut skills = Vec::new();
+    let known_root = home.map(|p| p.join("skills"));
+    let project_root = service.join(".codewhale/skills");
+    for mut row in data.as_array().into_iter().flatten().cloned() {
+        let path = Path::new(val(&row, "path"));
+        let owned = known_root.as_ref().is_some_and(|p| within(path, p));
+        let project = !owned && within(path, &project_root);
+        let local = !owned
+            && (project
+                || [
+                    ".agents/skills",
+                    ".claude/skills",
+                    ".cursor/skills",
+                    ".opencode/skills",
+                    "skills",
+                ]
+                .iter()
+                .any(|s| within(path, &service.join(s))));
+        if local && !same {
+            continue;
+        }
+        row["managed_scope"] = if project {
+            json!("project")
+        } else if owned {
+            json!("global")
+        } else {
+            V::Null
+        };
+        skills.push(row);
+    }
+    // Do not re-read the global catalog on each refresh.
+    let local = if home
+        .is_some_and(|p| history::identity(&cwd.join(".codewhale")) == history::identity(p))
+    {
+        V::Null
+    } else {
+        catalog(cwd, None)
+    };
+    for mut row in rows(&local)
+        .iter()
+        .filter(|v| v["local_scope"] == "skill_project")
+        .cloned()
+    {
+        let path = history::identity(Path::new(val(&row, "path")));
+        if skills
+            .iter()
+            .any(|s| history::identity(Path::new(val(s, "path"))) == path)
+        {
+            continue;
+        }
+        row["managed_scope"] = json!("project");
+        skills.push(row);
+    }
+    skills.sort_by_key(|s| s["managed_scope"] != "project");
+    V::Array(skills)
+}
 pub fn detail(cwd: &Path, home: Option<&Path>, item: &V, l: Lang) -> Result<V, String> {
     let path = Path::new(val(item, "path"));
     let fail = || l.t("skill_unreadable").to_owned();
@@ -170,4 +236,28 @@ fn preview_uses_file_identity_without_execution() {
     assert!(detail(root, None, &list[1], Lang::En).is_err());
     fs::remove_file(root.join(".codewhale/skills/demo/SKILL.md")).unwrap();
     assert!(detail(root, Some(&home), &list[0], Lang::En).is_err());
+}
+
+#[test]
+fn inventories_keep_only_the_current_project_and_service_globals() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("new");
+    let service = dir.path().join("old");
+    let home = dir.path().join("profile");
+    let skill = cwd.join(".codewhale/skills/project");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "# Sample").unwrap();
+    let data = json!([
+        {"name":"wrong","path":service.join(".codewhale/skills/wrong/SKILL.md")},
+        {"name":"global","path":home.join("skills/global/SKILL.md"),"enabled":true},
+        {"name":"builtin","is_bundled":true},
+        {"name":"plugin","plugin_id":"sample"}
+    ]);
+    let merged = inventory(data.clone(), &cwd, &service, Some(&home));
+    assert_eq!(rows(&merged).len(), 4);
+    assert_eq!(merged[0]["local_scope"], "skill_project");
+    assert_eq!(merged[1]["managed_scope"], "global");
+    assert!(rows(&merged).iter().all(|v| v["name"] != "wrong"));
+    let same = inventory(data, &service, &service, Some(&home));
+    assert_eq!(same[0]["managed_scope"], "project");
 }

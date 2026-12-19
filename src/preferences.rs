@@ -556,6 +556,7 @@ impl Deck {
                                             self.mode_override = None;
                                             self.effort = None;
                                             self.data.model.clear();
+                                            self.center = Default::default();
                                             self.probe();
                                             if self.data.runtime_autostart {
                                                 self.start_runtime(ui.waker());
@@ -599,8 +600,7 @@ impl Deck {
                         line(ui);
                         let (status, path) = self.runtime_status();
                         let root = path
-                            .or(self.data.runtime_workspace.as_deref())
-                            .unwrap_or(&self.data.cwd)
+                            .unwrap_or_else(|| self.runtime_root())
                             .display()
                             .to_string();
                         ui.row().min_h(54).w_fill().gap(8).children(|ui| {
@@ -640,6 +640,25 @@ impl Deck {
                                 self.start_runtime(ui.waker());
                             }
                         });
+                        if !self.workspaces.temporary(&self.data.cwd) && self.data.cwd.is_dir() {
+                            let target = &self.data.cwd;
+                            let planned = self.data.runtime_workspace.as_ref() == Some(target);
+                            let mut on = planned;
+                            let label = l.t("skill_root_next");
+                            if ui.checkbox(&mut on, label).changed() {
+                                self.set_runtime_auto(
+                                    self.data.runtime_autostart,
+                                    on.then(|| self.data.cwd.clone()),
+                                );
+                            }
+                            if let Some(path) = &self.data.runtime_workspace {
+                                ui.text(path.display())
+                                    .text_size(12)
+                                    .muted()
+                                    .w_fill()
+                                    .selectable();
+                            }
+                        }
                     });
                 }
                 if matches(

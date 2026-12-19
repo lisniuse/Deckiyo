@@ -52,6 +52,27 @@ fn ensure(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+// A schedule outlives its originating chat. Reserve a separate directory
+// per temporary workspace without copying any of its files or history.
+pub(crate) fn task_root(cwd: &Path, temporary: bool) -> PathBuf {
+    if temporary && let Some(base) = cwd.parent().and_then(Path::parent) {
+        return base.join("schedules").join(name(cwd));
+    }
+    cwd.to_owned()
+}
+pub(crate) fn prepare_task_root(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && parent.file_name() == Some("schedules".as_ref())
+        && hash(&name(path))
+    {
+        ensure(parent)?;
+        ensure(path)?;
+    }
+    if !path.is_dir() {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(())
+}
 impl Workspaces {
     pub fn load(dir: &Path) -> Self {
         Self::recover(dir, home().map(|p| p.join("sessions")))
@@ -643,4 +664,22 @@ impl Workspaces {
         let root = self.root.clone();
         std::thread::spawn(move || clean_threads(&root, &api, false));
     }
+}
+
+#[test]
+fn task_folder_survives_temporary_chat_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spaces = Workspaces::recover(dir.path(), None);
+    let temp = spaces.create(true).unwrap();
+    let normal = spaces.create(false).unwrap();
+    let scheduled = task_root(&temp, true);
+    assert_eq!(task_root(&normal, false), normal);
+    assert_eq!(task_root(dir.path(), false), dir.path());
+    assert!(!scheduled.exists());
+    prepare_task_root(&scheduled).unwrap();
+    fs::write(scheduled.join("sample"), "keep").unwrap();
+    drop(spaces);
+    drop(Workspaces::recover(dir.path(), None));
+    assert!(scheduled.join("sample").is_file());
+    assert!(!temp.exists());
 }

@@ -86,7 +86,7 @@ fn mcp(exe: &Path, cwd: &Path, action: &Action, l: Lang) -> Result<V, String> {
     let execute = |args: &[&str]| -> Result<String, String> {
         let out = engine::command(exe)
             .current_dir(cwd)
-            .arg("mcp")
+            .args(["--no-project-config", "mcp"])
             .args(args)
             .stdin(std::process::Stdio::null())
             .output()
@@ -191,6 +191,11 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
             request("POST", "skills/install", a.data.clone())?;
         }
         "task_add" => {
+            let dir = a.data["cwds"][0]
+                .as_str()
+                .ok_or_else(|| l.t("missing_dir"))?;
+            crate::workspaces::prepare_task_root(Path::new(dir))
+                .map_err(|_| l.t("task_dir_error"))?;
             request("POST", service, a.data.clone())?;
         }
         op => {
@@ -208,14 +213,24 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
                 "skill_read" => return request("GET", &base, V::Null),
                 "skill_audit" => return request("GET", &format!("{base}/audit"), V::Null),
                 "skill_update" => {
-                    request("POST", &format!("{base}/update"), json!({}))?;
+                    let body = if let Some(scope) = a.item["managed_scope"].as_str() {
+                        json!({"scope":scope})
+                    } else {
+                        json!({})
+                    };
+                    request("POST", &format!("{base}/update"), body)?;
                 }
                 "task_runs" => return request("GET", &format!("{base}/runs?limit=30"), V::Null),
                 "task_edit" => {
                     request("PATCH", &base, a.data.clone())?;
                 }
                 "delete_now" => {
-                    request("DELETE", &base, V::Null)?;
+                    let path = match a.item["managed_scope"].as_str() {
+                        Some("global") if skill => format!("{base}?scope=global"),
+                        Some("project") if skill => format!("{base}?scope=project"),
+                        _ => base,
+                    };
+                    request("DELETE", &path, V::Null)?;
                 }
                 "manage_on" | "manage_off" | "task_run" | "task_adopt" => {
                     let verb = match op {
@@ -238,6 +253,29 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
     }
 }
 
+// The scheduler belongs to the service. Only project skills are tied
+// to its startup workspace, never the availability of the connection.
+fn managed(api: &Api, page: &str, a: &Action, cwd: &Path, l: Lang) -> Result<V, String> {
+    if page != SKILLS {
+        return manage(api, page, a, l);
+    }
+    let same = history::identity(cwd) == history::identity(&api.root);
+    if a.item["local_scope"].is_string()
+        || (!same && (a.data["scope"] == "project" || a.item["managed_scope"] == "project"))
+    {
+        return Err(l.t("review_workspace").into());
+    }
+    let data = manage(api, page, a, l)?;
+    if !data.is_array() {
+        return Ok(data);
+    }
+    Ok(local::inventory(
+        data,
+        cwd,
+        &api.root,
+        history::home().as_deref(),
+    ))
+}
 impl Center {
     fn start(&mut self, exe: &Path, root: &Path, wake: cpui::Waker, l: Lang) {
         self.started = true;
@@ -274,9 +312,14 @@ impl Center {
         if self.fixture {
             return true;
         }
+        self.api().is_some()
+    }
+    fn api(&self) -> Option<&Api> {
         self.runtime
             .as_ref()
-            .is_some_and(|r| r.root == self.root && r.exe == self.exe && r.api.is_some())
+            .filter(|r| r.exe == self.exe)?
+            .api
+            .as_ref()
     }
     fn dispatch(&mut self, a: Action, wake: cpui::Waker, l: Lang) {
         let (tx, rx) = mpsc::channel();
@@ -284,11 +327,7 @@ impl Center {
         self.error.clear();
         self.op = a.verb;
         let (page, exe, root) = (self.current, self.exe.clone(), self.root.clone());
-        let api = self
-            .runtime
-            .as_ref()
-            .filter(|r| r.root == root && r.exe == exe)
-            .and_then(|r| r.api.clone());
+        let api = self.api().cloned();
         thread::spawn(move || {
             let result = if page == MCP {
                 mcp(&exe, &root, &a, l)
@@ -296,7 +335,7 @@ impl Center {
             {
                 local::detail(&root, history::home().as_deref(), &a.item, l)
             } else if let Some(api) = api {
-                manage(&api, page, &a, l)
+                managed(&api, page, &a, &root, l)
             } else if page == SKILLS && a.verb == "load" {
                 Ok(local::catalog(&root, history::home().as_deref()))
             } else {
@@ -368,17 +407,30 @@ impl Deck {
             None => ("runtime_idle", None),
         }
     }
+    pub fn runtime_root(&self) -> &Path {
+        self.data
+            .runtime_workspace
+            .as_deref()
+            .filter(|p| p.is_dir() && !self.workspaces.temporary(p))
+            .or_else(|| {
+                (!self.workspaces.temporary(&self.data.cwd) && self.data.cwd.is_dir())
+                    .then_some(self.data.cwd.as_path())
+            })
+            .or_else(|| {
+                self.workspaces
+                    .previous
+                    .is_dir()
+                    .then_some(self.workspaces.previous.as_path())
+            })
+            .unwrap_or_else(|| self.file.as_deref().unwrap_or(&self.data.cwd))
+    }
     pub fn start_runtime(&mut self, wake: cpui::Waker) {
         if self.desktop.exiting || self.center.runtime.is_some() {
             return;
         }
-        let root = self
-            .data
-            .runtime_workspace
-            .as_deref()
-            .unwrap_or(&self.data.cwd);
+        let root = self.runtime_root().to_owned();
         self.center
-            .start(&self.data.exe, root, wake, self.data.lang);
+            .start(&self.data.exe, &root, wake, self.data.lang);
         if self.center.failed {
             self.notice = self.data.lang.t("runtime_start_error").into();
         }

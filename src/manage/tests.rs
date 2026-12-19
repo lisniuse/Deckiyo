@@ -171,7 +171,7 @@ fn native_management() {
         .clone()
         .unwrap();
     desktop.data.cwd = root.join("another");
-    desktop.manage_tick(wake);
+    desktop.manage_tick(wake.clone());
     assert_eq!(desktop.runtime_status().1, Some(root.as_path()));
     let skills = manage(&api, SKILLS, &action("load", &V::Null), l).unwrap();
     let first = rows(&skills).iter().find(|r| r["enabled"] == true).unwrap();
@@ -192,6 +192,102 @@ fn native_management() {
     };
     let mut list = manage(&api, TASKS, &op, l).unwrap();
     assert_eq!(list[0]["status"], "paused");
+    // Navigate through ordinary, non-project and temporary workspaces while
+    // holding the original authenticated connection and scheduler open.
+    let connection = desktop.chat_connection().unwrap();
+    let dir = root.join("pilotdeck");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(root.join("another")).unwrap();
+    desktop.workspaces = crate::workspaces::Workspaces::load(&dir);
+    for temporary in [None, Some(false), Some(true)] {
+        if let Some(t) = temporary {
+            desktop.fresh_workspace(t);
+        }
+        let cwd = desktop.data.cwd.clone();
+        let test_skill = cwd.join(".codewhale/skills/local-test");
+        std::fs::create_dir_all(&test_skill).unwrap();
+        std::fs::write(
+            test_skill.join("SKILL.md"),
+            "---\nname: local-test\ndescription: Demo\n---\n# local",
+        )
+        .unwrap();
+        for page in [SKILLS, TASKS] {
+            desktop.center.load(page, &desktop.data, wake.clone());
+            assert!(desktop.center.ready());
+            for _ in 0..400 {
+                desktop.center.finish(l);
+                if desktop.center.busy.is_none() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            assert!(desktop.center.error.is_empty(), "{}", desktop.center.error);
+            let items = &desktop.center.items;
+            if page == TASKS {
+                assert_eq!(items[0]["id"], list[0]["id"]);
+                assert_eq!(items[0]["cwds"], json!([root]));
+            } else {
+                assert!(
+                    items
+                        .iter()
+                        .any(|v| v["local_scope"] == "skill_project" && v["name"] == "local-test")
+                );
+                assert!(
+                    items
+                        .iter()
+                        .any(|v| v["name"] == first["name"] && v["enabled"] == true)
+                );
+            }
+            assert!(std::sync::Arc::ptr_eq(
+                &connection,
+                &desktop.chat_connection().unwrap()
+            ));
+        }
+    }
+    // Both creation paths must propose the same persistent directory.
+    let temp = desktop.data.cwd.clone();
+    assert!(desktop.workspaces.temporary(&temp));
+    let permanent = dir.join("schedules").join(name(&temp));
+    let req = engine::Request {
+        temporary: true,
+        extra_dirs: vec![],
+        lang: l,
+        exe: exe.clone(),
+        cwd: temp.clone(),
+        model: String::new(),
+        mode: Mode::Read,
+        effort: None,
+        session: None,
+        provider: String::new(),
+        prompt: "fixture".into(),
+    };
+    let args = json!({"operation":"create","name":"later","prompt":"test","frequency":"daily","time":"10:00"});
+    let call = json!({"tool":"pilotdeck_schedule","arguments":args});
+    let proposal = assistant::plan(&api, &req, &call).unwrap();
+    let form = editor::Editor::proposal(
+        TASKS,
+        &args,
+        V::Null,
+        &crate::workspaces::task_root(&temp, true),
+    )
+    .unwrap();
+    assert_eq!(form.data["cwds"], json!([permanent]));
+    assert!(
+        proposal
+            .review()
+            .unwrap()
+            .fields
+            .iter()
+            .any(|(k, v)| *k == "task_directory" && v == &permanent.display().to_string())
+    );
+    assert!(!permanent.exists());
+    proposal.execute(&api, &req, "").unwrap();
+    drop(std::mem::take(&mut desktop.workspaces));
+    assert!(!temp.exists() && permanent.is_dir());
+    let tasks = manage(&api, TASKS, &action("load", &V::Null), l).unwrap();
+    let later = rows(&tasks).iter().find(|t| t["name"] == "later").unwrap();
+    assert_eq!(later["cwds"], json!([permanent]));
+    manage(&api, TASKS, &action("delete_now", later), l).unwrap();
     let edit = Action {
         verb: "task_edit",
         item: list[0].clone(),
@@ -199,6 +295,7 @@ fn native_management() {
     };
     list = manage(&api, TASKS, &edit, l).unwrap();
     assert_eq!(list[0]["name"], "renamed");
+    assert_eq!(list[0]["cwds"], json!([root]));
     assert!(manage(&api, TASKS, &edit, l).is_err());
     for (key, status) in [("manage_on", "active"), ("manage_off", "paused")] {
         list = manage(&api, TASKS, &action(key, &list[0]), l).unwrap();

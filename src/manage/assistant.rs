@@ -20,7 +20,7 @@ pub fn specs() -> V {
     json!([
         schema(
             0,
-            "Manage CodeWhale scheduled tasks in PilotDeck. Create with name, prompt, frequency and local HH:MM time in this chat workspace. Weekly needs days (MO..SU), once needs YYYY-MM-DD date, hourly needs interval hours, cron needs cron expression. Defaults to paused unless active=true. List for id before editing.",
+            "Manage CodeWhale scheduled tasks in PilotDeck. Create with name, prompt, frequency and local HH:MM time in this chat workspace (a separate persistent folder for temporary chats). Weekly needs days (MO..SU), once needs YYYY-MM-DD date, hourly needs interval hours, cron needs cron expression. Defaults to paused unless active=true. List for id before editing.",
             &[
                 "list", "create", "edit", "enable", "disable", "run", "delete"
             ],
@@ -102,7 +102,7 @@ impl Plan {
                 mcp(&req.exe, &req.cwd, a, req.lang)?;
             }
             Self::Change(r, a) => {
-                manage(api, r.page, a, req.lang)?;
+                managed(api, r.page, a, &req.cwd, req.lang)?;
             }
         }
         Ok(json!({"applied":true}))
@@ -163,7 +163,7 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
         if page == MCP {
             mcp(&req.exe, &req.cwd, &load, l)
         } else {
-            manage(api, page, &load, l)
+            managed(api, page, &load, &req.cwd, l)
         }
     };
     if op == "list" {
@@ -177,7 +177,7 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
                     json!({"name":v["name"],"id":v["id"],"status":v["status"],"rrule":v["rrule"]})
                 }
                 SKILLS => {
-                    json!({"name":v["name"],"enabled":v["enabled"],"bundled":v["is_bundled"]})
+                    json!({"name":v["name"],"enabled":v["enabled"],"bundled":v["is_bundled"],"scope":v["managed_scope"],"preview_only":v["local_scope"].is_string()})
                 }
                 _ => json!({"name":v["name"],"enabled":v["enabled"]}),
             })
@@ -203,6 +203,9 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
         }
         row.clone()
     };
+    if page == SKILLS && item["local_scope"].is_string() {
+        return Err(l.t("review_workspace").into());
+    }
     if page == SKILLS
         && val(a, "scope") == "project"
         && crate::history::identity(&api.root) != crate::history::identity(&req.cwd)
@@ -211,8 +214,8 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
     }
     let mutation = match op {
         "create" | "edit" | "add" | "install" => {
-            let root = if req.temporary { &api.root } else { &req.cwd };
-            editor::Editor::proposal(page, a, item, root).ok_or_else(err)?
+            let root = crate::workspaces::task_root(&req.cwd, req.temporary && page == TASKS);
+            editor::Editor::proposal(page, a, item, &root).ok_or_else(err)?
         }
         "enable" => action("manage_on", &item),
         "disable" => action("manage_off", &item),
@@ -245,7 +248,7 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
             }
             let dirs = if add { &task["cwds"] } else { &item["cwds"] };
             r.add(
-                "workspace_title",
+                "task_directory",
                 rows(dirs)
                     .iter()
                     .filter_map(V::as_str)
@@ -268,7 +271,10 @@ pub fn plan(api: &Api, req: &Request, call: &V) -> Result<Plan, String> {
         }
         SKILLS => {
             r.add("skill_source", val(data, "source"));
-            if val(data, "scope") == "global" {
+            if val(data, "scope") == "global"
+                || item["managed_scope"] == "global"
+                || item["is_bundled"] == true
+            {
                 r.add("skill_scope", l.t("skill_global"));
             } else {
                 r.add("workspace_title", api.root.display().to_string());

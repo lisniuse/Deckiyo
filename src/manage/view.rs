@@ -126,7 +126,7 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
         && let Some(scope) = item["local_scope"].as_str()
     {
         let source = l.t(match scope {
-            "skill_project" => "skill_project",
+            "skill_project" => "skill_project_preview",
             "skill_global" => "skill_global",
             _ => "skill_builtin",
         });
@@ -205,6 +205,10 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                         "skill_builtin"
                     } else if item["plugin_id"].is_string() {
                         "skill_plugin"
+                    } else if item["managed_scope"] == "project" {
+                        "skill_project"
+                    } else if item["managed_scope"] == "global" {
+                        "skill_global"
                     } else {
                         "skill_custom"
                     });
@@ -363,12 +367,19 @@ impl Deck {
         let page = self.hub.page;
         let l = self.data.lang;
         let t = ui.theme();
+        let temporary = self.workspaces.temporary(&self.data.cwd);
+        let running = self.any_running();
+        let start_root = if page == TASKS && self.center.runtime.is_none() {
+            Some(self.runtime_root().to_owned())
+        } else {
+            None
+        };
         let c = &mut self.center;
         if c.current != page || c.root != self.data.cwd || c.exe != self.data.exe {
             c.load(page, &self.data, ui.waker());
         }
         let offline = page == SKILLS && !c.ready();
-        let connecting = offline && c.runtime.as_ref().is_some_and(|r| r.api.is_none());
+        let connecting = page != MCP && c.runtime.as_ref().is_some_and(|r| r.api.is_none());
         let busy = c.busy.is_some() || connecting;
         let ready = page != TASKS || c.ready();
         let mut remember = self.data.runtime_autostart;
@@ -453,30 +464,26 @@ impl Deck {
                             .w_fill()
                             .line_height(22)
                             .muted();
-                        ui.text(c.root.display()).w_fill().truncate().text_size(12);
-                        if let Some(r) = &c.runtime
-                            && r.api.is_none()
-                        {
+                        if connecting {
                             ui.spinner().size(18);
-                        } else if c.runtime.is_some() {
-                            ui.text(l.t("runtime_switch_hint"))
-                                .w_fill()
-                                .text_color(t.warning);
-                            if ui.button(l.t("runtime_switch")).primary().clicked() {
-                                pick = Some(action("runtime_switch", &V::Null));
-                            }
                         } else if ui
                             .button(l.t("runtime_start"))
                             .primary()
                             .icon(I::Play)
                             .clicked()
+                            && let Some(root) = &start_root
                         {
-                            c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
+                            c.start(&self.data.exe, root, ui.waker(), l);
                         }
                     });
                 });
         } else if let Some(edit) = &mut c.edit {
-            let (cancel, save) = edit.draw(ui, page, l, &c.root, busy);
+            let root = crate::workspaces::task_root(&c.root, page == TASKS && temporary);
+            let project = c
+                .runtime
+                .as_ref()
+                .is_none_or(|s| history::identity(&s.root) == history::identity(&c.root));
+            let (cancel, save) = edit.draw(ui, page, l, &root, busy, project);
             if cancel {
                 c.edit = None;
                 c.error.clear();
@@ -488,13 +495,26 @@ impl Deck {
             detail(ui, l, verb, data);
         } else {
             ui.row().w_fill().px(20).pt(14).gap(8).children(|ui| {
-                ui.icon(I::Folder).size(14).text_color(t.muted_foreground);
-                ui.text(c.root.display())
+                let global = matches!(page, TASKS | MCP);
+                ui.icon(if global { I::Globe } else { I::Folder })
+                    .size(14)
+                    .text_color(t.muted_foreground);
+                let label = if global {
+                    l.t("manage_all").to_owned()
+                } else {
+                    c.root.display().to_string()
+                };
+                let info = ui
+                    .text(&label)
                     .text_size(12)
                     .muted()
                     .w_fill()
-                    .truncate();
-                if offline {
+                    .truncate()
+                    .response();
+                ui.tooltip(&info, &label);
+                if connecting {
+                    ui.text(l.t("runtime_connecting")).muted().text_size(12);
+                } else if offline {
                     if ui
                         .button(l.t("skill_connect"))
                         .small()
@@ -505,10 +525,16 @@ impl Deck {
                         pick = Some(action("skill_connect", &V::Null));
                     }
                 } else if page != MCP {
-                    if !self.workspaces.temporary(&self.data.cwd) {
-                        ui.checkbox(&mut remember, l.t("runtime_auto"));
-                    }
-                    if icon(ui, I::Power, l.t("runtime_stop")) && !busy {
+                    ui.checkbox(&mut remember, l.t("runtime_auto"));
+                    if ui
+                        .button(l.t("runtime_stop"))
+                        .icon(I::Power)
+                        .icon_only()
+                        .ghost()
+                        .disabled(busy || running)
+                        .tooltip(l.t("runtime_stop"))
+                        .clicked()
+                    {
                         pick = Some(action("runtime_stop", &V::Null));
                     }
                 }
@@ -547,6 +573,10 @@ impl Deck {
                             && !["name", "description", "target", "prompt"]
                                 .iter()
                                 .any(|k| val(item, k).to_lowercase().contains(&q))
+                            && !rows(&item["cwds"])
+                                .iter()
+                                .filter_map(V::as_str)
+                                .any(|s| s.to_lowercase().contains(&q))
                         {
                             continue;
                         }
@@ -609,18 +639,22 @@ impl Deck {
             }
         }
         if remember != initial {
-            self.set_runtime_auto(remember, remember.then(|| self.data.cwd.clone()));
+            let root = c.runtime.as_ref().map(|s| s.root.clone());
+            self.set_runtime_auto(remember, root);
         }
     }
 
     pub fn manage_dialog(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
+        if self.center.pending.is_none() {
+            return;
+        }
+        let root = self.runtime_root().to_owned();
         let c = &mut self.center;
         if let Some(a) = &c.pending {
             let title = l.t(a.verb);
             let info = l.t(match a.verb {
                 "runtime_stop" => "runtime_stop_hint",
-                "runtime_switch" => "runtime_switch_hint",
                 "delete_now" => match c.current {
                     SKILLS => "skill_remove_hint",
                     MCP => "mcp_remove_hint",
@@ -635,13 +669,14 @@ impl Deck {
             let connect = matches!(a.verb, "skill_connect" | "skill_connect_install");
             let name = val(&a.item, "name");
             let message = if connect {
-                let mut note =
-                    format!("{}\n{}", self.data.cwd.display(), l.t("skill_service_note"));
-                if c.runtime.is_some() {
-                    note.push('\n');
-                    note.push_str(l.t("runtime_switch_hint"));
-                }
-                note
+                format!("{}\n{}", root.display(), l.t("skill_service_note"))
+            } else if a.verb == "task_add" {
+                format!(
+                    "{}\n{}\n{}",
+                    val(&a.data, "name"),
+                    a.data["cwds"][0].as_str().unwrap_or_default(),
+                    info
+                )
             } else {
                 format!("{name}\n{info}")
             };
@@ -655,36 +690,22 @@ impl Deck {
                 let op = c.pending.take().unwrap();
                 match op.verb {
                     "skill_connect" | "skill_connect_install" => {
-                        let switching = c.runtime.is_some();
-                        c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
-                        c.install_after_connect =
-                            c.runtime.is_some() && op.verb == "skill_connect_install";
-                        if switching
-                            && self.data.runtime_autostart
-                            && !self.workspaces.temporary(&self.data.cwd)
-                        {
-                            self.set_runtime_auto(true, Some(self.data.cwd.clone()));
+                        if c.runtime.is_none() {
+                            c.start(&self.data.exe, &root, ui.waker(), l);
+                            c.install_after_connect =
+                                c.runtime.is_some() && op.verb == "skill_connect_install";
                         }
                     }
-                    "runtime_switch" | "runtime_stop" => {
+                    "runtime_stop" => {
                         c.watcher = None;
                         c.runtime = None;
                         c.items.clear();
-                        if op.verb == "runtime_switch" {
-                            c.start(&self.data.exe, &self.data.cwd, ui.waker(), l);
-                        }
-                        if c.current == SKILLS && op.verb == "runtime_stop" {
+                        if c.current == SKILLS {
                             c.dispatch(action("load", &V::Null), ui.waker(), l);
                         }
-                        if op.verb == "runtime_stop" {
-                            c.started = true;
-                            c.failed = false;
-                            self.set_runtime_auto(false, None);
-                        } else if self.data.runtime_autostart
-                            && !self.workspaces.temporary(&self.data.cwd)
-                        {
-                            self.set_runtime_auto(true, Some(self.data.cwd.clone()));
-                        }
+                        c.started = true;
+                        c.failed = false;
+                        self.set_runtime_auto(false, None);
                     }
                     _ => c.dispatch(op, ui.waker(), l),
                 }

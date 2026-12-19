@@ -312,6 +312,7 @@ impl Editor {
         l: Lang,
         root: &Path,
         busy: bool,
+        project: bool,
     ) -> (bool, Option<Action>) {
         let mut cancel = false;
         let mut save = None;
@@ -334,14 +335,23 @@ impl Editor {
                         .autofocus()
                         .w_fill();
                     label(ui, "skill_scope");
-                    ui.select(
-                        &mut self.mode,
-                        &[
-                            ("global", l.t("skill_global")),
-                            ("project", l.t("skill_project")),
-                        ],
-                    )
-                    .w(226);
+                    if project {
+                        ui.select(
+                            &mut self.mode,
+                            &[
+                                ("global", l.t("skill_global")),
+                                ("project", l.t("skill_project")),
+                            ],
+                        )
+                        .w(226);
+                    } else {
+                        self.mode = "global";
+                        ui.text(l.t("skill_global")).font_medium();
+                        ui.text(l.t("review_workspace"))
+                            .muted()
+                            .w_fill()
+                            .text_size(12);
+                    }
                     ui.text(l.t("skill_note")).w_fill().muted();
                 }
                 MCP => {
@@ -376,6 +386,24 @@ impl Editor {
                     ui.text(l.t("mcp_note")).muted().w_fill();
                 }
                 _ => {
+                    label(ui, "task_directory");
+                    let paths = rows(&self.original["cwds"])
+                        .iter()
+                        .filter_map(V::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let directory = if self.original.is_null() {
+                        root.display().to_string()
+                    } else if paths.is_empty() {
+                        l.t("task_default_root").into()
+                    } else {
+                        paths
+                    };
+                    ui.text(directory)
+                        .selectable()
+                        .muted()
+                        .w_fill()
+                        .text_size(13);
                     label(ui, "task_prompt");
                     ui.textarea(&mut self.text)
                         .multiline(4)

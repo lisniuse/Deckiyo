@@ -22,6 +22,7 @@ mod startup;
 mod state;
 mod tray;
 mod updates;
+mod workspaces;
 use cpui::{
     App, Appearance, Color, CursorIcon, FileDialog, IconName as I, Options, Response, Shortcut,
     Theme, Ui,
@@ -113,6 +114,9 @@ impl Deck {
             return;
         }
         match act {
+            "new" if self.workspaces.managed(&self.data.cwd) => {
+                self.fresh_workspace(self.workspaces.temporary(&self.data.cwd))
+            }
             "new" => self.switch(None),
             key if manage::page(key) => self.open_manage(ui, key),
             "config" => self.hub.show_config(&self.data.exe, &self.data.cwd),
@@ -134,7 +138,6 @@ impl Deck {
     fn sidebar(&mut self, ui: &mut Ui<'_>, width: f32) {
         let l = self.data.lang;
         let t = ui.theme();
-        let dark = self.data.dark;
         let bg = t.background;
         ui.column()
             .w(width)
@@ -146,7 +149,7 @@ impl Deck {
             .bg(bg)
             .children(|ui| {
                 for (key, i, keycap) in [
-                    ("new", I::Plus, "N"),
+                    ("new", I::Plus, ""),
                     ("find", I::Search, "K"),
                     ("skills", I::Sparkle, ""),
                     ("mcp", I::Server, ""),
@@ -179,87 +182,24 @@ impl Deck {
                             ui.icon(i).size(18).text_color(col);
                             ui.text(l.t(key)).text_color(col).font_medium();
                             ui.spacer();
-                            if !keycap.is_empty() {
+                            if main {
+                                ui.icon(I::ChevronDown).size(16).text_color(col);
+                            } else if !keycap.is_empty() {
                                 let key = if cfg!(target_os = "macos") {
                                     "⌘"
                                 } else {
                                     "Ctrl "
                                 };
-                                ui.text(format!("{key}{keycap}")).text_size(12).text_color(
-                                    if main {
-                                        t.accent_foreground.alpha(0.86)
-                                    } else {
-                                        t.muted_foreground
-                                    },
-                                );
+                                ui.text(format!("{key}{keycap}")).text_size(12).muted();
                             }
                         });
-                    if hit(ui, r) {
+                    if main {
+                        self.new_menu(ui, &r);
+                    } else if hit(ui, r) {
                         self.action(ui, key);
                     }
                 }
-                ui.row()
-                    .w_fill()
-                    .px(10)
-                    .pt(24)
-                    .pb(12)
-                    .gap(8)
-                    .children(|ui| {
-                        ui.text(l.t("history"))
-                            .text_size(12)
-                            .font_semibold()
-                            .muted();
-                        ui.spacer();
-                        let count = self
-                            .data
-                            .chats
-                            .iter()
-                            .filter(|c| c.live.run.is_some())
-                            .count();
-                        if count > 0 {
-                            ui.row()
-                                .px(7)
-                                .h(21)
-                                .rounded(7)
-                                .bg(chrome::selected(t))
-                                .children(|ui| {
-                                    ui.text(
-                                        l.t("running_chats").replace("{n}", &count.to_string()),
-                                    )
-                                    .text_size(11)
-                                    .font_medium()
-                                    .text_color(t.ring);
-                                });
-                        }
-                        if self.syncing.is_some() || self.refresh_pending {
-                            ui.spinner().size(14);
-                        } else if ui
-                            .button(l.t("refresh"))
-                            .icon(I::Refresh)
-                            .icon_only()
-                            .small()
-                            .ghost()
-                            .tooltip(l.t("refresh"))
-                            .clicked()
-                        {
-                            self.sync_history();
-                        }
-                    });
-                if self.data.chats.is_empty() {
-                    ui.column()
-                        .w_fill()
-                        .pt(23)
-                        .gap(10)
-                        .items_center()
-                        .children(|ui| {
-                            ui.icon(I::MessageSquare).size(23).text_color(if dark {
-                                t.border_strong
-                            } else {
-                                t.muted_foreground.alpha(0.65)
-                            });
-                            ui.text(l.t("no_history")).text_size(13).muted();
-                        });
-                }
+                ui.row().h(10);
                 self.history_tree(ui);
                 line(ui);
                 ui.row().w_fill().pt(9).pr(8).gap(6).children(|ui| {
@@ -366,8 +306,15 @@ impl Deck {
                             .letter_spacing(-0.35);
                     });
                 }
-                if !sidebar && icon(ui, I::Plus, l.t("new")) {
-                    self.action(ui, "new");
+                if !sidebar {
+                    let r = ui
+                        .button(l.t("new"))
+                        .ghost()
+                        .icon(I::Plus)
+                        .icon_only()
+                        .tooltip(l.t("new"))
+                        .response();
+                    self.new_menu(ui, &r);
                 }
                 ui.column().w(1).h(17).bg(t.border_strong);
                 let cwd = &self.data.cwd;
@@ -380,10 +327,15 @@ impl Deck {
                     .rounded(7)
                     .hover(|s| s.bg(t.muted))
                     .children_with_response(|ui| {
-                        ui.icon(I::FolderOpen)
-                            .size(18)
-                            .text_color(t.muted_foreground);
-                        ui.text(short(&name(cwd), 22)).font_semibold();
+                        ui.icon(if self.workspaces.temporary(cwd) {
+                            I::Timer
+                        } else {
+                            I::FolderOpen
+                        })
+                        .size(18)
+                        .text_color(t.muted_foreground);
+                        ui.text(short(&self.workspaces.label(cwd, l), 22))
+                            .font_semibold();
                         ui.icon(I::ChevronDown)
                             .size(14)
                             .text_color(t.muted_foreground);
@@ -391,7 +343,15 @@ impl Deck {
                     .1;
                 ui.tooltip(
                     &resp,
-                    format!("{}\n{}", l.t("new_workspace"), cwd.display()),
+                    format!(
+                        "{}\n{}",
+                        l.t(if self.workspaces.temporary(cwd) {
+                            "temporary_note"
+                        } else {
+                            "new_workspace"
+                        }),
+                        cwd.display()
+                    ),
                 );
                 if hit(ui, resp) {
                     self.action(ui, "workspace");
@@ -506,6 +466,7 @@ impl Deck {
                 ui.close_dialog("licenses");
             }
         });
+        self.directory_dialog(ui);
         self.search_dialog(ui);
         self.permission_dialogs(ui);
         self.history_dialogs(ui);
@@ -544,6 +505,13 @@ impl App for Deck {
         {
             self.change_workspace(p);
         }
+        if let Some(p) = ui
+            .file_dialog_result("new-directory")
+            .and_then(|v| v.first())
+            .cloned()
+        {
+            self.start_at(p);
+        }
         if let Some(p) = ui.file_dialog_result("binary").and_then(|v| v.first()) {
             self.edit_exe = p.to_string_lossy().into_owned();
         }
@@ -558,6 +526,7 @@ impl App for Deck {
         let modal = [
             "close-pilotdeck",
             "rename-chat",
+            "directory",
             "find",
             "prefs",
             "delete",

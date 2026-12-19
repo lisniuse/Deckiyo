@@ -116,6 +116,10 @@ pub fn probe(exe: &Path) -> Probe {
         effort,
     }
 }
+#[cfg(test)]
+fn fixture_home() -> PathBuf {
+    PathBuf::from(std::env::var_os("PILOTDECK_WORK").expect("isolated test root")).join("state")
+}
 impl Request {
     fn build(&self) -> Command {
         let mut cmd = command(&self.exe);
@@ -125,7 +129,7 @@ impl Request {
             cmd.arg("--base-url")
                 .arg(stub)
                 .env("DEEPSEEK_API_KEY", "test-only")
-                .env("CODEWHALE_HOME", self.cwd.join("state"));
+                .env("CODEWHALE_HOME", fixture_home());
         }
         cmd.current_dir(&self.cwd)
             .arg("-C")
@@ -358,7 +362,7 @@ fn run(req: Request, tx: Sender<Event>, stop: &AtomicBool) -> Result<bool, Strin
     let l = req.lang;
     #[cfg(test)]
     let home = if std::env::var_os("PILOTDECK_STUB").is_some() {
-        Some(req.cwd.join("state"))
+        Some(fixture_home())
     } else {
         crate::history::home()
     };

@@ -477,5 +477,20 @@
   "skill_unreadable": "This skill file is unavailable. Refresh the list and try again.",
   "running_chats": "{n} running",
   "chat_unread": "New activity",
-  "chat_draft": "Unsent draft"
+  "chat_draft": "Unsent draft",
+  "new_outside": "Work outside a project",
+  "new_temporary": "New temporary chat",
+  "new_directory": "New chat in a folder",
+  "no_project": "Outside a project",
+  "temporary_chat": "Temporary chat",
+  "temporary_note": "Quitting deletes temporary chats and their files. They stay available while PilotDeck is in the tray.",
+  "cleanup_pending": "Some temporary chats could not be removed. PilotDeck will retry on exit.",
+  "create_workspace_failed": "Could not create workspace",
+  "directory_hint": "Search by folder name or path",
+  "browse_directory": "Browse for another folder…",
+  "pin": "Pin",
+  "unpin": "Unpin",
+  "pinned": "Pinned",
+  "projects": "Projects",
+  "recent": "Recent"
 }

@@ -497,7 +497,9 @@ impl Deck {
                         pick = Some(action("skill_connect", &V::Null));
                     }
                 } else if page != MCP {
-                    ui.checkbox(&mut remember, l.t("runtime_auto"));
+                    if !self.workspaces.temporary(&self.data.cwd) {
+                        ui.checkbox(&mut remember, l.t("runtime_auto"));
+                    }
                     if icon(ui, I::Power, l.t("runtime_stop")) && !busy {
                         pick = Some(action("runtime_stop", &V::Null));
                     }

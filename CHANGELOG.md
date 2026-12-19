@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Start a chat outside a project, in a temporary workspace, or in a folder selected by search or browsing. Clean up temporary chats on quit and after an interrupted shutdown.
+- Pin chats and folders independently. Collapse Pinned, Projects and Recent separately and browse all unpinned chats by last activity.
+
 - Run multiple CodeWhale conversations in parallel. Keep streaming replies, drafts, tool calls, cancellation and withdrawal scoped to their chat.
 
 - Reopen the existing PilotDeck window on repeat launches, including when minimized to the tray.

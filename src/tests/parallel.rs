@@ -9,6 +9,7 @@ use std::sync::{
 fn start_fake(app: &mut Deck, title: &str) -> (Sender<Event>, Arc<AtomicBool>) {
     let (job, tx, stop) = Job::simulated();
     let mut chat = state::Chat {
+        local_pin: false,
         live: Default::default(),
         cwd: app.data.cwd.clone(),
         provider: String::new(),
@@ -101,7 +102,7 @@ fn parallel_navigation_and_independent_streams() {
     assert!(app.current_run().is_some());
     assert_eq!(app.selected, Some(1));
     assert_eq!(app.draft, "再检查一下异常退出的情况。");
-    click(&mut ctx, &mut canvas, &mut app, 116., 407.);
+    click(&mut ctx, &mut canvas, &mut app, 116., 425.);
     assert_eq!(app.selected, Some(0));
     assert_eq!(app.draft, "把涉及客户端的部分单独列出来。");
     assert!(!app.data.chats[0].live.unread);
@@ -211,4 +212,25 @@ fn cli_parallel() {
     wait(&mut app, &mut finished_first);
     assert_eq!(app.data.chats[0].session, session);
     assert_eq!(app.data.chats[0].turns[1].answer, "reply follow");
+}
+
+#[test]
+fn pin_survives_session_capture_and_reordering() {
+    let mut app = Deck::new();
+    let (a, _) = start_fake(&mut app, "A");
+    app.toggle_pin(0);
+    let (b, _) = start_fake(&mut app, "B");
+    app.data.chats[1].stamp = 42;
+    assert_eq!(app.timeline(), vec![1, 0]);
+    for (tx, id) in [(a, "alpha"), (b, "beta")] {
+        tx.send(Event::Session(id.into())).unwrap();
+        tx.send(Event::End(false)).unwrap();
+    }
+    app.poll();
+    app.merge_history(vec![]);
+    assert_eq!(app.data.chats[0].title, "A");
+    assert_eq!(app.data.pinned_sessions.len(), 1);
+    assert!(app.data.pinned_sessions.contains("alpha"));
+    app.toggle_pin(0);
+    assert!(app.data.pinned_sessions.is_empty() && !app.data.chats[0].local_pin);
 }

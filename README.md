@@ -55,7 +55,7 @@ PilotDeck ships as a single executable for each platform. CodeWhale runs in the 
 | Task | How to do it |
 | --- | --- |
 | Run another task in parallel | Select **New chat** or press **Ctrl + N** while an answer streams. Each chat runs one turn at a time. Use the sidebar to follow active chats and unread replies. |
-| Resume a conversation | Expand a project under **Recent chats**. Select a session to reopen its workspace and continue with its session ID. |
+| Resume a conversation | Open **Pinned**, **Projects** or **Recent**. Select a session to reopen its workspace and continue with its session ID. |
 | Review a long answer | Follow the streaming Markdown, expand tool calls or available reasoning, and use the marks beside the chat to jump between turns. |
 | Change models | Click the model beside Send. Choose a model and adjust reasoning effort. The ∞ button selects CodeWhale's **Auto** mode. |
 | Correct a running request | Click the pencil below your message to stop the task and return the prompt to the editor. Existing draft text stays below it. |
@@ -66,6 +66,16 @@ PilotDeck ships as a single executable for each platform. CodeWhale runs in the 
 Press **Enter** to send and **Shift + Enter** for a new line. Use **Ctrl + N** for a new chat, **Ctrl + K** to search, **Ctrl + O** to open a folder, and **Ctrl + ,** for settings. On macOS use **Command** in place of Ctrl.
 
 Drafts stay in memory while you switch chats. Stop and withdraw apply to the current conversation. Chats that share a workspace can overwrite each other's edits to the same files.
+
+## Choose a workspace
+
+Open **New chat** to choose how to work.
+
+- **Work outside a project** creates a separate folder under `~/.pilot-deck/workspace/` and keeps it across launches.
+- **New temporary chat** creates a disposable folder there. Quitting removes the folder, its files and matching CodeWhale session snapshots. Minimizing to the tray keeps it available. After a crash PilotDeck retries cleanup at launch. Shared engine logs and provider records may remain.
+- **New chat in a folder** lets you search previous folders by name or path, or browse for another one.
+
+Right-click a folder or chat to pin or unpin it. Each sidebar section collapses independently. **Recent** lists all unpinned chats by latest activity, including chats in pinned projects. Pinning a temporary chat does not extend its lifetime.
 
 ## Find a conversation
 

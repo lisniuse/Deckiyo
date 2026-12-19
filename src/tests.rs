@@ -129,6 +129,7 @@ fn storage_is_separate() {
     app.file = Some(dir.clone());
     app.data.lang = Lang::En;
     app.data.chats.push(state::Chat {
+        local_pin: false,
         live: Default::default(),
         stamp: 0,
         provider: String::new(),
@@ -240,6 +241,36 @@ fn cli_roundtrip() {
         last_id = chat.session.clone();
         preview(&canvas, "chat");
     }
+    // Exercise actual on-disk snapshots against the same isolated engine.
+    let root = app.data.cwd.clone();
+    let sessions = root.join("state/sessions");
+
+    let profile = tempfile::tempdir_in(&root).unwrap();
+    app.workspaces = workspaces::Workspaces::recover(profile.path(), Some(sessions.clone()));
+    app.file = Some(profile.path().into());
+    app.fresh_workspace(true);
+    let temp = app.data.cwd.clone();
+    assert!(app.workspaces.temporary(&temp));
+    app.draft = "Check this temporary workspace".into();
+    app.send();
+    for _ in 0..600 {
+        app.poll();
+        if !app.any_running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let chat = &app.data.chats[0];
+    assert_eq!(chat.turns[0].answer, "PilotDeck test OK");
+    let snapshot = sessions.join(format!("{}.json", chat.session.as_ref().unwrap()));
+    assert!(snapshot.is_file());
+    drop(app);
+    assert!(!temp.exists() && !snapshot.exists());
+    assert!(
+        sessions
+            .join(format!("{}.json", last_id.unwrap()))
+            .is_file()
+    );
 }
 
 #[test]
@@ -363,6 +394,7 @@ fn sidebar_transition() {
         ("CodeWhale", "检查构建日志"),
     ] {
         app.data.chats.push(state::Chat {
+            local_pin: false,
             live: Default::default(),
             title: prompt.into(),
             cwd: base.join(path),
@@ -529,6 +561,7 @@ fn activity_panels() {
         ..Default::default()
     };
     app.data.chats.push(state::Chat {
+        local_pin: false,
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
@@ -625,6 +658,7 @@ fn default_permission_persistence() {
         restarted.data = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(restarted.mode(), mode);
         restarted.data.chats.push(state::Chat {
+            local_pin: false,
             live: Default::default(),
             stamp: 1,
             provider: String::new(),
@@ -745,6 +779,7 @@ fn chat_outline() {
         ),
     ];
     app.data.chats.push(state::Chat {
+        local_pin: false,
         live: Default::default(),
         stamp: 1,
         provider: String::new(),
@@ -1032,6 +1067,7 @@ fn recent_menus() {
     .enumerate()
     {
         app.data.chats.push(state::Chat {
+            local_pin: false,
             live: Default::default(),
             title: title.into(),
             cwd: std::env::current_dir()
@@ -1057,15 +1093,36 @@ fn recent_menus() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 372.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
     preview(&canvas, "foldermenu");
+    click(&mut ctx, &mut canvas, &mut app, 180., 410.);
+    assert_eq!(app.data.pinned_folders.len(), 1);
+    assert!(app.data.pinned_sessions.is_empty());
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 356.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 375.);
+    assert!(app.data.pinned_folders.is_empty());
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 425.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 444.);
+    assert!(app.data.pinned_sessions.contains("12345678-000"));
+    let config: state::Store =
+        serde_json::from_slice(&std::fs::read(temp.path().join("config.json")).unwrap()).unwrap();
+    assert_eq!(config.pinned_sessions, app.data.pinned_sessions);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 356.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 375.);
+    assert!(app.data.pinned_sessions.is_empty());
+    for (key, y) in [("pinned", 322.), ("projects", 357.), ("recent", 558.)] {
+        click(&mut ctx, &mut canvas, &mut app, 51., y);
+        assert!(app.data.closed_sections.contains(key));
+        click(&mut ctx, &mut canvas, &mut app, 51., y);
+        assert!(app.data.closed_sections.is_empty());
+    }
     ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
     for _ in 0..3 {
         ctx.frame(&mut canvas, &mut app);
     }
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 407.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 425.);
     preview(&canvas, "chatmenu");
-    click(&mut ctx, &mut canvas, &mut app, 190., 427.);
+    click(&mut ctx, &mut canvas, &mut app, 190., 476.);
     preview(&canvas, "rename");
     assert!(matches!(
         app.history_action,
@@ -1081,8 +1138,8 @@ fn recent_menus() {
     assert!(app.selected.is_none());
     app.switch(Some(2));
     app.draft = "保留我的草稿".into();
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 407.);
-    click(&mut ctx, &mut canvas, &mut app, 186., 464.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 425.);
+    click(&mut ctx, &mut canvas, &mut app, 186., 511.);
     preview(&canvas, "confirmchat");
     assert!(matches!(
         app.history_action,
@@ -1094,8 +1151,8 @@ fn recent_menus() {
         ctx.frame(&mut canvas, &mut app);
     }
     assert_eq!(app.data.chats.len(), 3);
-    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 372.);
-    click(&mut ctx, &mut canvas, &mut app, 180., 392.);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 448.);
     preview(&canvas, "confirmfolder");
     assert!(matches!(
         app.history_action,
@@ -1152,6 +1209,7 @@ fn markdown_replies() {
     app.data.model = "deepseek-flash".into();
     let prompt = "随便返回一个表格给我";
     app.data.chats.push(state::Chat {
+        local_pin: false,
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
@@ -1276,6 +1334,7 @@ fn retract_during_reply() {
     app.models.push("deepseek-flash".into());
     let prompt = "帮我梳理一下项目结构";
     app.data.chats.push(state::Chat {
+        local_pin: false,
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
@@ -1314,6 +1373,7 @@ fn retract_during_reply() {
     assert_eq!(app.draft, prompt);
     preview(&canvas, "recalled");
     app.data.chats.push(state::Chat {
+        local_pin: false,
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
@@ -1489,6 +1549,7 @@ fn readme_previews() {
                 "## Desktop release checklist\n\nThe workflow builds **three desktop versions**. Each archive needs just one executable.\n\n| Platform | Architecture | Executable |\n|:---|:---|:---|\n| Windows | x64 | `PilotDeck.exe` |\n| macOS | Intel and Apple Silicon | `pilotdeck` |\n| Linux | x64 | `pilotdeck` |\n\nBefore tagging the release, run the tests and build with the locked dependencies.\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
             };
             app.data.chats.push(state::Chat {
+                local_pin: false,
                 live: Default::default(),
                 stamp: 10 - n as u64,
                 external: false,
@@ -1508,6 +1569,12 @@ fn readme_previews() {
                 }],
             });
         }
+        app.data.chats[0].local_pin = true;
+        app.data.closed_folders.extend(
+            ["CodeWhale", "Themes"]
+                .into_iter()
+                .map(|dir| history::identity(std::path::Path::new(dir))),
+        );
         app.selected = Some(0);
         let mut t = chrome::chosen(&app.data, true).skin();
         t.motion = 0.;
@@ -1672,6 +1739,7 @@ fn search_navigation() {
     app.data.lang = Lang::Zh;
     for n in 0..16 {
         app.data.chats.push(state::Chat {
+            local_pin: false,
             live: Default::default(),
             title: format!("桌面界面 {n}"),
             cwd: PathBuf::from(if n == 0 { "one/Deck" } else { "two/Deck" }),
@@ -1756,3 +1824,50 @@ fn search_navigation() {
 }
 
 mod parallel;
+
+#[test]
+fn workspace_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.file = Some(tmp.path().into());
+    app.workspaces = workspaces::Workspaces::recover(tmp.path(), None);
+    let project = tmp.path().join("sample-project");
+    std::fs::create_dir(&project).unwrap();
+    app.data.cwd = project.clone();
+    app.draft = "draft".into();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 110., 80.);
+    preview(&canvas, "newmenu");
+    click(&mut ctx, &mut canvas, &mut app, 100., 124.);
+    let persistent = app.data.cwd.clone();
+    assert!(app.workspaces.managed(&persistent) && persistent.is_dir());
+    assert!(app.draft.is_empty());
+    click(&mut ctx, &mut canvas, &mut app, 110., 80.);
+    click(&mut ctx, &mut canvas, &mut app, 100., 156.);
+    let temporary = app.data.cwd.clone();
+    assert!(app.workspaces.temporary(&temporary));
+    click(&mut ctx, &mut canvas, &mut app, 110., 80.);
+    click(&mut ctx, &mut canvas, &mut app, 100., 191.);
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "directory");
+    ctx.input.text = "sample".into();
+    ctx.frame(&mut canvas, &mut app);
+    assert_eq!(app.workspaces.query, "sample");
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(app.data.cwd, project);
+    assert_eq!(app.draft, "draft");
+    drop(app);
+    assert!(persistent.is_dir() && project.is_dir() && !temporary.exists());
+}

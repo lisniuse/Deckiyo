@@ -242,6 +242,12 @@ impl Deck {
                     .w_fill()
                     .line_height(22)
                     .muted();
+                    if self.workspaces.has_temporary() {
+                        ui.text(l.t("temporary_note"))
+                            .text_size(13)
+                            .w_fill()
+                            .muted();
+                    }
                     ui.checkbox(&mut self.desktop.remember, l.t("close_remember"));
                     ui.row().w_fill().gap(8).pt(6).children(|ui| {
                         if ui.button(l.t("cancel")).ghost().clicked() {

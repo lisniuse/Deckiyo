@@ -477,5 +477,20 @@
   "skill_unreadable": "无法读取此技能文件，请刷新列表后重试。",
   "running_chats": "{n} 个运行中",
   "chat_unread": "有新消息",
-  "chat_draft": "有未发送的草稿"
+  "chat_draft": "有未发送的草稿",
+  "new_outside": "不在项目中工作",
+  "new_temporary": "新建临时会话",
+  "new_directory": "新建指定目录会话",
+  "no_project": "非项目会话",
+  "temporary_chat": "临时会话",
+  "temporary_note": "退出应用会删除临时会话和其中的文件。最小化到托盘会保留它们。",
+  "cleanup_pending": "部分临时会话清理失败，退出时将重试。",
+  "create_workspace_failed": "无法创建工作区",
+  "directory_hint": "搜索目录名称或路径",
+  "browse_directory": "浏览其他目录…",
+  "pin": "置顶",
+  "unpin": "取消置顶",
+  "pinned": "置顶",
+  "projects": "项目",
+  "recent": "最近"
 }

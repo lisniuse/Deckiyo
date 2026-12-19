@@ -10,6 +10,7 @@ impl Deck {
             "prefs",
             "close-pilotdeck",
             "rename-chat",
+            "directory",
             "find",
             "delete",
             "edit",

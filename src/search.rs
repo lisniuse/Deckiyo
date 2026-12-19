@@ -129,7 +129,14 @@ impl ResultRow {
             answer_start: answer.map_or(0, |r| r.start),
         })
     }
-    fn preview(&self, ui: &mut Ui<'_>, ch: &Chat, l: Lang, width: f32) {
+    fn preview(
+        &self,
+        ui: &mut Ui<'_>,
+        ch: &Chat,
+        l: Lang,
+        width: f32,
+        spaces: &crate::workspaces::Workspaces,
+    ) {
         let t = ui.theme();
         ui.scroll()
             .w(width)
@@ -147,11 +154,15 @@ impl ResultRow {
                         .w_fill();
                     ui.row().w_fill().gap(6).children(|ui| {
                         ui.icon(I::Folder).size(14).text_color(t.muted_foreground);
-                        ui.text(ch.cwd.display())
-                            .text_size(12)
-                            .muted()
-                            .w_fill()
-                            .truncate();
+                        ui.text(if spaces.managed(&ch.cwd) {
+                            spaces.label(&ch.cwd, l)
+                        } else {
+                            ch.cwd.display().to_string()
+                        })
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .truncate();
                         if ch.turns.len() > 1 {
                             ui.text(format!("{} / {}", self.turn + 1, ch.turns.len()))
                                 .muted()
@@ -397,6 +408,14 @@ impl Deck {
                 });
             line(ui);
             let reset = s.refresh(chats);
+            if reset {
+                for row in &mut s.rows {
+                    let path = &chats[row.chat].cwd;
+                    if row.folder.is_some() && self.workspaces.managed(path) {
+                        row.folder = Some(self.workspaces.label(path, l));
+                    }
+                }
+            }
             let moved = s.pointer != ui.input().pointer && !reset && !down && !up;
             s.pointer = ui.input().pointer;
             if s.rows.is_empty() {
@@ -430,7 +449,15 @@ impl Deck {
                         let row = &s.rows[s.index];
                         ui.key(
                             (row.chat, row.turn, row.prompt_start, row.answer_start),
-                            |ui| row.preview(ui, &chats[row.chat], l, w - list_width - 3.),
+                            |ui| {
+                                row.preview(
+                                    ui,
+                                    &chats[row.chat],
+                                    l,
+                                    w - list_width - 3.,
+                                    &self.workspaces,
+                                )
+                            },
                         );
                     }
                 });
@@ -485,6 +512,7 @@ mod tests {
     #[test]
     fn latest_match_and_cache_invalidation() {
         let mut chats = vec![Chat {
+            local_pin: false,
             live: Default::default(),
             title: "发布日程".into(),
             cwd: "docs/Project".into(),

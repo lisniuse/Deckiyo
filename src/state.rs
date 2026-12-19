@@ -64,6 +64,8 @@ impl Default for Live {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Chat {
+    #[serde(default)]
+    pub local_pin: bool,
     #[serde(skip)]
     pub live: Live,
     #[serde(default)]
@@ -81,6 +83,10 @@ pub struct Chat {
 #[serde(default)]
 pub struct Store {
     pub hidden: Vec<String>,
+    pub pinned_sessions: std::collections::BTreeSet<String>,
+    pub pinned_folders: std::collections::BTreeSet<String>,
+    pub closed_sections: std::collections::BTreeSet<String>,
+    pub directories: Vec<PathBuf>,
     pub withdrawn: std::collections::BTreeMap<String, std::collections::BTreeMap<usize, String>>,
     pub sidebar_width: Option<u16>,
     pub closed_folders: std::collections::BTreeSet<String>,
@@ -122,6 +128,10 @@ impl Default for Store {
             completion_sound: false,
             runtime_workspace: None,
             hidden: Vec::new(),
+            pinned_sessions: Default::default(),
+            pinned_folders: Default::default(),
+            closed_sections: Default::default(),
+            directories: Vec::new(),
             withdrawn: Default::default(),
             sidebar_width: None,
             closed_folders: Default::default(),
@@ -227,13 +237,15 @@ pub struct Deck {
     pub updates: crate::updates::Updates,
     pub app_update: crate::app_update::Updater,
     pub probing: Option<Receiver<engine::Probe>>,
-    new_drafts: std::collections::HashMap<PathBuf, String>,
+    pub(crate) new_drafts: std::collections::HashMap<PathBuf, String>,
     pub notice: String,
     pub edit_exe: String,
     pub prefs: crate::preferences::Preferences,
     pub routes: crate::routes::Routes,
     pub syncing: Option<Receiver<Vec<Chat>>>,
     pub refresh_pending: bool,
+    // Clean after runtime handles are dropped and before releasing the instance lock.
+    pub workspaces: crate::workspaces::Workspaces,
     pub desktop: crate::tray::Desktop,
     pub notifications: crate::notifications::Notifications,
     pub logo: Bitmap,
@@ -243,6 +255,7 @@ pub struct Deck {
 impl Deck {
     pub fn load(dir: PathBuf) -> Self {
         let mut app = Self::new();
+        app.workspaces = crate::workspaces::Workspaces::load(&dir);
         match (
             read::<Store>(dir.join("config.json")),
             read::<Vec<Chat>>(dir.join("history.json")),
@@ -274,6 +287,13 @@ impl Deck {
                     .filter(|p| p.is_dir())
                 {
                     app.data.cwd = env::current_dir().unwrap_or_default().join(workspace);
+                }
+                if app.workspaces.managed(&app.data.cwd) {
+                    app.data.cwd = env::current_dir().unwrap_or_default();
+                }
+                app.workspaces.previous = app.data.cwd.clone();
+                if app.workspaces.has_temporary() {
+                    app.notice = app.data.lang.t("cleanup_pending").into();
                 }
                 app.save();
             }
@@ -314,6 +334,7 @@ impl Deck {
             routes: Default::default(),
             syncing: None,
             refresh_pending: false,
+            workspaces: Default::default(),
             desktop: Default::default(),
             notifications: Default::default(),
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
@@ -338,11 +359,18 @@ impl Deck {
             });
         });
     }
+    fn write_config(&self, dir: &Path) -> std::io::Result<()> {
+        let mut prefs = serde_json::to_value(&self.data)?;
+        if self.workspaces.managed(&self.data.cwd) {
+            prefs["cwd"] = serde_json::to_value(&self.workspaces.previous)?;
+        }
+        write(dir.join("config.json"), &prefs)
+    }
     pub fn save(&mut self) {
         let Some(path) = &self.file else { return };
         let save = || -> std::io::Result<()> {
             fs::create_dir_all(path)?;
-            write(path.join("config.json"), &self.data)?;
+            self.write_config(path)?;
             let names = path.join("titles.json");
             if !self.titles.is_empty() || names.exists() {
                 write(names, &self.titles)?;
@@ -353,7 +381,9 @@ impl Deck {
                     .data
                     .chats
                     .iter()
-                    .filter(|ch| !ch.external && !ch.live.draft_only)
+                    .filter(|ch| {
+                        !ch.external && !ch.live.draft_only && !self.workspaces.temporary(&ch.cwd)
+                    })
                     .collect::<Vec<_>>(),
             )
         };
@@ -366,7 +396,7 @@ impl Deck {
             self.notice = self.data.lang.t("save_fail").into();
             return false;
         };
-        if let Err(error) = write(dir.join("config.json"), &self.data) {
+        if let Err(error) = self.write_config(dir) {
             self.notice = format!("{} {error}", self.data.lang.t("save_fail"));
             return false;
         }
@@ -408,6 +438,9 @@ impl Deck {
             if self.data.cwd != self.data.chats[i].cwd {
                 self.hub = Default::default();
             }
+            if !self.workspaces.managed(&self.data.cwd) {
+                self.workspaces.previous = self.data.cwd.clone();
+            }
             self.open_group(i);
             self.data.cwd = self.data.chats[i].cwd.clone();
         }
@@ -435,6 +468,16 @@ impl Deck {
         } else {
             String::new()
         };
+        if !self.workspaces.managed(&self.data.cwd) {
+            self.workspaces.previous = self.data.cwd.clone();
+        }
+        if !self.workspaces.managed(&path) {
+            self.data
+                .directories
+                .retain(|d| crate::history::identity(d) != crate::history::identity(&path));
+            self.data.directories.insert(0, path.clone());
+            self.data.directories.truncate(40);
+        }
         let old_workspace = std::mem::replace(&mut self.data.cwd, path);
         self.switch(None);
         if !draft.is_empty() {
@@ -494,6 +537,7 @@ impl Deck {
             self.data.chats.remove(i)
         } else {
             Chat {
+                local_pin: false,
                 live: Default::default(),
                 title: String::new(),
                 cwd: self.data.cwd.clone(),
@@ -618,7 +662,7 @@ impl Deck {
                 match e {
                     Event::Text(s) => turn.answer.push_str(&s),
                     Event::Interrupted(id, index) => {
-                        if run.recalling {
+                        if run.recalling && !self.workspaces.temporary(&chat.cwd) {
                             self.data
                                 .withdrawn
                                 .entry(id)
@@ -626,7 +670,18 @@ impl Deck {
                                 .insert(index, crate::history::fingerprint(&turn.prompt));
                         }
                     }
-                    Event::Session(s) => chat.session = Some(s),
+                    Event::Session(s) => {
+                        if !self.workspaces.temporary(&chat.cwd)
+                            && (std::mem::take(&mut chat.local_pin)
+                                || chat
+                                    .session
+                                    .as_ref()
+                                    .is_some_and(|id| self.data.pinned_sessions.remove(id)))
+                        {
+                            self.data.pinned_sessions.insert(s.clone());
+                        }
+                        chat.session = Some(s);
+                    }
                     Event::Tool(call) => {
                         if call.status == crate::activity::Status::Running {
                             turn.tools.push(call.name.clone());
@@ -667,8 +722,10 @@ impl Deck {
                 let turn = chat.turns.pop().unwrap();
                 if chat.turns.is_empty() {
                     if let Some(id) = chat.session.take()
+                        && !self.workspaces.temporary(&chat.cwd)
                         && !self.data.hidden.contains(&id)
                     {
+                        self.data.pinned_sessions.remove(&id);
                         self.data.hidden.push(id);
                     }
                     // An off-screen recall keeps a draft row until the user

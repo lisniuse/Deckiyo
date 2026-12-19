@@ -196,6 +196,7 @@ fn parse(path: &Path) -> Option<Chat> {
         .ok()?
         .as_millis() as u64;
     Some(Chat {
+        local_pin: false,
         live: Default::default(),
         title,
         cwd: m.workspace,
@@ -320,6 +321,9 @@ impl Deck {
         }
         self.search.invalidate();
         native.retain_mut(|chat| {
+            if self.workspaces.temporary(&chat.cwd) {
+                return false;
+            }
             if let Some(marks) = chat
                 .session
                 .as_ref()
@@ -456,7 +460,7 @@ fn import_filters_and_merges() {
 use crate::{I, hit, state::name};
 use cpui::Ui;
 
-fn identity(path: &Path) -> String {
+pub(crate) fn identity(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if cfg!(windows) {
         raw.trim_start_matches(r"\\?\")
@@ -501,193 +505,353 @@ pub(crate) fn groups(chats: &[Chat]) -> Vec<Group> {
     }
     list
 }
+
+#[derive(Default)]
+struct TreeEvent {
+    pick: Option<usize>,
+    action: Option<HistoryAction>,
+    pin_chat: Option<usize>,
+    pin_folder: Option<String>,
+    refresh: bool,
+    dirty: bool,
+}
+fn toggle(set: &mut std::collections::BTreeSet<String>, key: &str) {
+    if !set.remove(key) {
+        set.insert(key.to_owned());
+    }
+}
+fn pin_item(ui: &mut Ui<'_>, l: crate::Lang, pinned: bool) -> bool {
+    ui.menu_item(l.t(if pinned { "unpin" } else { "pin" }))
+        .icon(I::Pin)
+        .clicked()
+}
 impl Deck {
-    pub fn history_tree(&mut self, ui: &mut Ui<'_>) {
+    fn pinned(&self, i: usize) -> bool {
+        let ch = &self.data.chats[i];
+        ch.local_pin
+            || ch
+                .session
+                .as_ref()
+                .is_some_and(|id| self.data.pinned_sessions.contains(id))
+    }
+    pub(crate) fn toggle_pin(&mut self, i: usize) {
+        let chat = &mut self.data.chats[i];
+        if let Some(id) = &chat.session
+            && !self.workspaces.temporary(&chat.cwd)
+        {
+            toggle(&mut self.data.pinned_sessions, id);
+        } else {
+            chat.local_pin = !chat.local_pin;
+        }
+        if self.pinned(i) {
+            self.data.closed_sections.remove("pinned");
+        }
+    }
+    fn section(&mut self, ui: &mut Ui<'_>, key: &'static str, event: &mut TreeEvent) -> bool {
         let l = self.data.lang;
         let t = ui.theme();
-        let bg = t.background;
-        let active = t.ring;
-        let list = groups(&self.data.chats);
-        let mut pick = None;
-        let mut action = None;
-
-        ui.scroll().fill().gap(4).children(|ui| {
-            for group in &list {
-                ui.key(&group.key, |ui| {
-                    let open = !self.data.closed_folders.contains(&group.key);
-                    let busy = group
+        let open = !self.data.closed_sections.contains(key);
+        ui.row().w_fill().h(34).gap(4).children(|ui| {
+            let r = ui
+                .row()
+                .w_fill()
+                .h(30)
+                .px(7)
+                .gap(7)
+                .rounded(7)
+                .hover(|s| s.bg(t.muted))
+                .children_with_response(|ui| {
+                    ui.text(l.t(key)).text_size(12).font_semibold().muted();
+                    ui.icon(if open {
+                        I::ChevronDown
+                    } else {
+                        I::ChevronRight
+                    })
+                    .size(13)
+                    .text_color(t.muted_foreground);
+                })
+                .1;
+            if hit(ui, r) {
+                toggle(&mut self.data.closed_sections, key);
+                event.dirty = true;
+            }
+            if key == "recent" {
+                let count = self
+                    .data
+                    .chats
+                    .iter()
+                    .filter(|c| c.live.run.is_some())
+                    .count();
+                if count > 0 {
+                    ui.text(l.t("running_chats").replace("{n}", &count.to_string()))
+                        .text_size(11)
+                        .text_color(t.ring);
+                }
+                if self.syncing.is_some() || self.refresh_pending {
+                    ui.spinner().size(14);
+                } else if ui
+                    .button(l.t("refresh"))
+                    .icon(I::Refresh)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .tooltip(l.t("refresh"))
+                    .clicked()
+                {
+                    event.refresh = true;
+                }
+            }
+        });
+        open
+    }
+    fn chat_row(&self, ui: &mut Ui<'_>, i: usize, event: &mut TreeEvent) {
+        let chat = &self.data.chats[i];
+        let l = self.data.lang;
+        let t = ui.theme();
+        let pinned = self.pinned(i);
+        let busy = chat.live.run.is_some();
+        let selected = self.hub.page.is_empty() && self.selected == Some(i);
+        ui.key(chat.live.id, |ui| {
+            let resp = ui
+                .row()
+                .w_fill()
+                .h(32)
+                .gap(7)
+                .px(8)
+                .rounded(7)
+                .bg(if selected {
+                    crate::chrome::selected(t)
+                } else {
+                    t.background
+                })
+                .hover(|s| s.bg(t.muted))
+                .children_with_response(|ui| {
+                    if busy {
+                        ui.spinner().size(12);
+                    } else if !selected && chat.live.unread {
+                        ui.row().size(7, 7).rounded(4).bg(t.ring);
+                    } else if !selected && !chat.live.draft.is_empty() {
+                        ui.icon(I::Edit).size(12).text_color(t.muted_foreground);
+                    }
+                    ui.text(&chat.title)
+                        .text_size(13)
+                        .text_color(if selected { t.ring } else { t.foreground })
+                        .w_fill()
+                        .truncate();
+                    if self.workspaces.temporary(&chat.cwd) {
+                        ui.icon(I::Timer).size(14).text_color(t.muted_foreground);
+                    } else if pinned {
+                        ui.icon(I::Pin).size(13).text_color(t.muted_foreground);
+                    }
+                })
+                .1;
+            let status = if let Some(run) = &chat.live.run {
+                Some(if run.recalling {
+                    l.t("recall_pending")
+                } else {
+                    l.t("working")
+                })
+            } else if chat.live.unread {
+                Some(l.t("chat_unread"))
+            } else if !chat.live.draft.is_empty() {
+                Some(l.t("chat_draft"))
+            } else {
+                None
+            };
+            let mut tip = format!("{}\n{}", chat.title, chat.cwd.display());
+            if self.workspaces.temporary(&chat.cwd) {
+                tip.push('\n');
+                tip.push_str(l.t("temporary_note"));
+            }
+            if let Some(s) = status {
+                tip.push('\n');
+                tip.push_str(s);
+            }
+            ui.tooltip(&resp, tip);
+            ui.context_menu(&resp).children(|ui| {
+                if pin_item(ui, l, pinned) {
+                    event.pin_chat = Some(i);
+                }
+                if ui
+                    .menu_item(l.t("rename_chat"))
+                    .icon(I::Edit)
+                    .disabled(busy)
+                    .clicked()
+                {
+                    event.action = Some(HistoryAction::Rename {
+                        index: i,
+                        title: chat.title.clone(),
+                        focus: true,
+                    });
+                }
+                ui.menu_separator();
+                if ui
+                    .menu_item(l.t("delete_now"))
+                    .icon(I::Trash)
+                    .danger()
+                    .disabled(busy)
+                    .clicked()
+                {
+                    event.action = Some(HistoryAction::Delete(i));
+                }
+            });
+            if hit(ui, resp) && !selected {
+                event.pick = Some(i);
+            }
+        });
+    }
+    fn folder_row(&mut self, ui: &mut Ui<'_>, group: &Group, event: &mut TreeEvent) {
+        let l = self.data.lang;
+        let t = ui.theme();
+        let open = !self.data.closed_folders.contains(&group.key);
+        let busy = group
+            .indices
+            .iter()
+            .any(|&i| self.data.chats[i].live.run.is_some());
+        let pinned = self.data.pinned_folders.contains(&group.key);
+        let folder = ui
+            .row()
+            .h(33)
+            .px(6)
+            .gap(6)
+            .rounded(7)
+            .w_fill()
+            .hover(|s| s.bg(t.muted))
+            .children_with_response(|ui| {
+                ui.icon(if open {
+                    I::ChevronDown
+                } else {
+                    I::ChevronRight
+                })
+                .size(13)
+                .text_color(t.muted_foreground);
+                ui.icon(if open { I::FolderOpen } else { I::Folder })
+                    .size(16)
+                    .text_color(t.muted_foreground);
+                ui.text(&group.label)
+                    .w_fill()
+                    .font_medium()
+                    .text_size(13)
+                    .truncate();
+                if !open && busy {
+                    ui.spinner().size(12);
+                } else if !open
+                    && group
                         .indices
                         .iter()
-                        .any(|&i| self.data.chats[i].live.run.is_some());
-                    let folder = ui
-                        .row()
-                        .h(33)
-                        .px(6)
-                        .gap(6)
-                        .rounded(7)
-                        .w_fill()
-                        .hover(|s| s.bg(t.muted))
-                        .children_with_response(|ui| {
-                            ui.icon(if open {
-                                I::ChevronDown
-                            } else {
-                                I::ChevronRight
-                            })
-                            .size(13)
-                            .text_color(t.muted_foreground);
-                            ui.icon(if open { I::FolderOpen } else { I::Folder })
-                                .size(16)
-                                .text_color(t.muted_foreground);
-                            ui.text(&group.label)
-                                .w_fill()
-                                .font_semibold()
-                                .text_size(13)
-                                .truncate();
-                            if !open && busy {
-                                ui.spinner().size(12);
-                            } else if !open
-                                && group
-                                    .indices
-                                    .iter()
-                                    .any(|&i| self.data.chats[i].live.unread)
-                            {
-                                ui.row().size(7, 7).rounded(4).bg(active);
-                            }
-                            ui.text(group.indices.len()).text_size(11).muted();
-                        })
-                        .1;
-                    ui.tooltip(&folder, group.path.display());
-                    ui.context_menu(&folder).children(|ui| {
-                        if ui
-                            .menu_item(l.t("delete_now"))
-                            .icon(I::Trash)
-                            .danger()
-                            .disabled(busy)
-                            .clicked()
-                        {
-                            action = Some(HistoryAction::Folder {
-                                path: group.path.clone(),
-                                indices: group.indices.clone(),
-                            });
+                        .any(|&i| self.data.chats[i].live.unread)
+                {
+                    ui.row().size(7, 7).rounded(4).bg(t.ring);
+                }
+                ui.text(group.indices.len()).text_size(11).muted();
+            })
+            .1;
+        ui.tooltip(&folder, group.path.display());
+        ui.context_menu(&folder).children(|ui| {
+            if pin_item(ui, l, pinned) {
+                event.pin_folder = Some(group.key.clone());
+            }
+            ui.menu_separator();
+            if ui
+                .menu_item(l.t("delete_now"))
+                .icon(I::Trash)
+                .danger()
+                .disabled(busy)
+                .clicked()
+            {
+                event.action = Some(HistoryAction::Folder {
+                    path: group.path.clone(),
+                    indices: group.indices.clone(),
+                });
+            }
+        });
+        if hit(ui, folder) {
+            toggle(&mut self.data.closed_folders, &group.key);
+            event.dirty = true;
+        }
+        let shown = ui.animate("folder-open", if open { 1. } else { 0. });
+        if shown > 0.001 {
+            ui.row()
+                .w_fill()
+                .h(32. * group.indices.len() as f32 * shown)
+                .overflow_hidden()
+                .items_start()
+                .pl(18)
+                .gap(8)
+                .children(|ui| {
+                    ui.column().w(1).h_fill().bg(t.border);
+                    ui.column().w_fill().opacity(shown).children(|ui| {
+                        for &i in &group.indices {
+                            self.chat_row(ui, i, event);
                         }
                     });
-                    if hit(ui, folder) {
-                        if open {
-                            self.data.closed_folders.insert(group.key.clone());
-                        } else {
-                            self.data.closed_folders.remove(&group.key);
-                        }
-                        self.save();
-                        ui.request_repaint();
+                });
+        }
+    }
+    pub(crate) fn timeline(&self) -> Vec<usize> {
+        let mut rows = (0..self.data.chats.len()).collect::<Vec<_>>();
+        rows.sort_by_key(|&i| std::cmp::Reverse(self.data.chats[i].stamp));
+        rows
+    }
+    pub fn history_tree(&mut self, ui: &mut Ui<'_>) {
+        let mut event = TreeEvent::default();
+        let mut folders = groups(&self.data.chats);
+        folders.retain(|g| !self.workspaces.managed(&g.path));
+        let rows = self.timeline();
+        ui.scroll().fill().gap(1).children(|ui| {
+            for key in ["pinned", "projects", "recent"] {
+                ui.key(key, |ui| {
+                    if !self.section(ui, key, &mut event) {
+                        return;
                     }
-                    let shown = ui.animate("folder-open", if open { 1. } else { 0. });
-                    if shown > 0.001 {
-                        ui.row()
-                            .w_fill()
-                            .h(32. * group.indices.len() as f32 * shown)
-                            .overflow_hidden()
-                            .items_start()
-                            .pl(18)
-                            .gap(8)
-                            .children(|ui| {
-                                ui.column().w(1).h_fill().bg(t.border);
-                                ui.column().w_fill().opacity(shown).children(|ui| {
-                                    for &i in &group.indices {
-                                        let chat = &self.data.chats[i];
-                                        let busy = chat.live.run.is_some();
-                                        let selected =
-                                            self.hub.page.is_empty() && self.selected == Some(i);
-                                        let resp = ui
-                                            .row()
-                                            .w_fill()
-                                            .h(32)
-                                            .gap(7)
-                                            .px(8)
-                                            .rounded(6)
-                                            .bg(if selected {
-                                                crate::chrome::selected(t)
-                                            } else {
-                                                bg
-                                            })
-                                            .hover(|s| s.bg(t.muted))
-                                            .children_with_response(|ui| {
-                                                if busy {
-                                                    ui.spinner().size(12);
-                                                } else if !selected && chat.live.unread {
-                                                    ui.row().size(7, 7).rounded(4).bg(active);
-                                                } else if !selected && !chat.live.draft.is_empty() {
-                                                    ui.icon(I::Edit)
-                                                        .size(12)
-                                                        .text_color(t.muted_foreground);
-                                                }
-                                                ui.text(&chat.title)
-                                                    .text_size(13)
-                                                    .text_color(if selected {
-                                                        active
-                                                    } else {
-                                                        t.foreground
-                                                    })
-                                                    .w_fill()
-                                                    .truncate();
-                                            })
-                                            .1;
-                                        let status = if let Some(run) = &chat.live.run {
-                                            Some(if run.recalling {
-                                                l.t("recall_pending")
-                                            } else {
-                                                l.t("working")
-                                            })
-                                        } else if chat.live.unread {
-                                            Some(l.t("chat_unread"))
-                                        } else if !chat.live.draft.is_empty() {
-                                            Some(l.t("chat_draft"))
-                                        } else {
-                                            None
-                                        };
-                                        let mut tip =
-                                            format!("{}\n{}", chat.title, chat.cwd.display());
-                                        if let Some(s) = status {
-                                            tip.push('\n');
-                                            tip.push_str(s);
-                                        }
-                                        ui.tooltip(&resp, tip);
-                                        ui.context_menu(&resp).children(|ui| {
-                                            if ui
-                                                .menu_item(l.t("rename_chat"))
-                                                .icon(I::Edit)
-                                                .disabled(busy)
-                                                .clicked()
-                                            {
-                                                action = Some(HistoryAction::Rename {
-                                                    index: i,
-                                                    title: chat.title.clone(),
-                                                    focus: true,
-                                                });
-                                            }
-                                            ui.menu_separator();
-                                            if ui
-                                                .menu_item(l.t("delete_now"))
-                                                .icon(I::Trash)
-                                                .danger()
-                                                .disabled(busy)
-                                                .clicked()
-                                            {
-                                                action = Some(HistoryAction::Delete(i));
-                                            }
-                                        });
-                                        if hit(ui, resp) && !selected {
-                                            pick = Some(i);
-                                        }
-                                    }
-                                });
-                            });
+                    if key != "projects" {
+                        for &i in &rows {
+                            if self.pinned(i) == (key == "pinned") {
+                                self.chat_row(ui, i, &mut event);
+                            }
+                        }
+                    }
+                    if key != "recent" {
+                        for g in &folders {
+                            if self.data.pinned_folders.contains(&g.key) == (key == "pinned") {
+                                ui.key(&g.key, |ui| self.folder_row(ui, g, &mut event));
+                            }
+                        }
+                    } else if rows.is_empty() {
+                        ui.row().px(8).h(32).children(|ui| {
+                            ui.text(self.data.lang.t("no_history"))
+                                .text_size(13)
+                                .muted();
+                        });
                     }
                 });
             }
         });
-        if let Some(action) = action {
+        if let Some(i) = event.pin_chat {
+            self.toggle_pin(i);
+            event.dirty = true;
+        }
+        if let Some(key) = event.pin_folder {
+            toggle(&mut self.data.pinned_folders, &key);
+            if self.data.pinned_folders.contains(&key) {
+                self.data.closed_sections.remove("pinned");
+            }
+            event.dirty = true;
+        }
+        if event.dirty {
+            if event.pin_chat.is_some() {
+                self.save();
+            } else if self.file.is_some() {
+                self.save_preferences();
+            }
+            ui.request_repaint();
+        }
+        if event.refresh {
+            self.sync_history();
+        }
+        if let Some(action) = event.action {
             self.begin_history_action(ui, action);
-        } else if let Some(i) = pick {
+        } else if let Some(i) = event.pick {
             self.switch(Some(i));
         }
     }
@@ -703,6 +867,7 @@ fn group_paths_not_basenames() {
     let list = vec!["a/project", "b/project", "a/project"]
         .into_iter()
         .map(|s| Chat {
+            local_pin: false,
             live: Default::default(),
             cwd: root.join(s),
             session: None,
@@ -759,7 +924,9 @@ impl Deck {
             return;
         };
         chat.title = title.to_owned();
-        if let Some(sid) = &chat.session {
+        if let Some(sid) = &chat.session
+            && !self.workspaces.temporary(&chat.cwd)
+        {
             self.titles.insert(sid.clone(), chat.title.clone());
         }
         self.save();
@@ -781,7 +948,11 @@ impl Deck {
         self.data.chats.retain(|chat| {
             let keep = !removed.contains(&row);
             row += 1;
-            if !keep && let Some(sid) = &chat.session {
+            if !keep
+                && let Some(sid) = &chat.session
+                && !self.workspaces.temporary(&chat.cwd)
+            {
+                self.data.pinned_sessions.remove(sid);
                 self.titles.remove(sid);
                 self.data.withdrawn.remove(sid);
                 if !self.data.hidden.contains(sid) {
@@ -791,7 +962,13 @@ impl Deck {
             keep
         });
         self.search.invalidate();
+        self.data
+            .pinned_folders
+            .retain(|key| self.data.chats.iter().any(|ch| identity(&ch.cwd) == *key));
         if active {
+            if self.workspaces.managed(&self.data.cwd) {
+                self.data.cwd = self.workspaces.previous.clone();
+            }
             self.selected = None;
             self.draft.clear();
             self.switch(None);

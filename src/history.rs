@@ -825,6 +825,8 @@ impl Deck {
                 event.pin_folder = Some(group.key.clone());
             }
             ui.menu_separator();
+            crate::folder_actions::menu(ui, l, &group.path, &self.data.editors);
+            ui.menu_separator();
             if ui
                 .menu_item(l.t("delete_now"))
                 .icon(I::Trash)

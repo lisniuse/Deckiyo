@@ -7,15 +7,17 @@ enum Page {
     General,
     Appearance,
     Engine,
+    Editors,
     Shortcuts,
     About,
 }
 
 impl Page {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
         Self::Appearance,
         Self::Engine,
+        Self::Editors,
         Self::Shortcuts,
         Self::About,
     ];
@@ -24,6 +26,7 @@ impl Page {
             Self::General => l.t("general"),
             Self::Appearance => l.t("appearance"),
             Self::Engine => "CodeWhale",
+            Self::Editors => l.t("editors"),
             Self::Shortcuts => l.t("shortcuts"),
             Self::About => l.t("prefs_about"),
         }
@@ -33,6 +36,7 @@ impl Page {
             Self::General => I::Settings,
             Self::Appearance => I::Palette,
             Self::Engine => I::Terminal,
+            Self::Editors => I::Code,
             Self::Shortcuts => I::Keyboard,
             Self::About => I::Info,
         }
@@ -44,6 +48,7 @@ pub struct Preferences {
     page: Page,
     pub(crate) query: String,
     login: Option<Option<bool>>,
+    editor: Option<EditorForm>,
 }
 
 fn tint(t: Theme, light: f32, dark: f32) -> Color {
@@ -143,6 +148,21 @@ impl Deck {
     }
     pub fn preferences_dialog(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
+        if let Some(file) = ui
+            .file_dialog_result("editor-file")
+            .and_then(|files| files.first())
+            && let Some(form) = &mut self.prefs.editor
+        {
+            form.path = file.to_string_lossy().into_owned();
+            if form.name.trim().is_empty() {
+                form.name = file
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            form.error = None;
+        }
         let (ww, wh) = ui.window_size();
         let (w, h) = ((ww - 64.).min(800.), (wh - 64.).min(560.));
         panel(ui, "prefs", w, h, |ui| {
@@ -571,6 +591,26 @@ impl Deck {
                     });
                 }
             }
+            Page::Editors => {
+                if matches(
+                    q,
+                    &[
+                        "editors",
+                        "editor_path",
+                        "editor_name",
+                        "editor_add",
+                        "editors_help",
+                    ],
+                ) || self
+                    .data
+                    .editors
+                    .iter()
+                    .any(|e| e.name.to_lowercase().contains(q))
+                {
+                    found = true;
+                    self.editor_settings(ui, l);
+                }
+            }
             Page::Shortcuts => {
                 let cmd = if cfg!(target_os = "macos") {
                     "⌘"
@@ -811,4 +851,242 @@ impl Deck {
             });
         });
     }
+}
+
+#[derive(Default)]
+struct EditorForm {
+    index: Option<usize>,
+    name: String,
+    path: String,
+    error: Option<&'static str>,
+}
+impl Deck {
+    fn replace_editors(&mut self, editors: Vec<folder_actions::Editor>) -> bool {
+        let previous = std::mem::replace(&mut self.data.editors, editors);
+        if self.save_preferences() {
+            true
+        } else {
+            self.data.editors = previous;
+            false
+        }
+    }
+    fn editor_settings(&mut self, ui: &mut Ui<'_>, l: Lang) {
+        let t = ui.theme();
+        let mut remove = None;
+        let mut edit = None;
+        let mut cancel = false;
+        let mut save = false;
+        ui.row().w_fill().gap(14).children(|ui| {
+            ui.text(l.t("editors_help"))
+                .muted()
+                .text_size(13)
+                .line_height(20)
+                .w_fill();
+            if self.prefs.editor.is_none()
+                && ui
+                    .button(l.t("editor_add"))
+                    .primary()
+                    .icon(I::Plus)
+                    .clicked()
+            {
+                self.prefs.editor = Some(EditorForm::default());
+            }
+        });
+        if let Some(form) = &mut self.prefs.editor {
+            group(
+                ui,
+                l.t(if form.index.is_some() {
+                    "editor_edit"
+                } else {
+                    "editor_add"
+                }),
+                |ui| {
+                    ui.column().w_fill().py(10).gap(8).children(|ui| {
+                        ui.text(l.t("editor_name")).font_medium();
+                        let changed = ui
+                            .text_input(&mut form.name)
+                            .aria_label(l.t("editor_name"))
+                            .placeholder(l.t("editor_name_hint"))
+                            .w_fill()
+                            .autofocus()
+                            .changed();
+                        ui.text(l.t("editor_path")).font_medium();
+                        ui.row().gap(8).w_fill().children(|ui| {
+                            let input = ui
+                                .text_input(&mut form.path)
+                                .aria_label(l.t("editor_path"))
+                                .placeholder(l.t("editor_path_hint"))
+                                .w_fill()
+                                .response();
+                            if changed || input.changed() {
+                                form.error = None;
+                            }
+                            save = input.submitted();
+                            if ui.button(l.t("browse")).icon(I::FolderOpen).clicked() {
+                                ui.show_file_dialog(
+                                    "editor-file",
+                                    FileDialog::open_file().title(l.t("editor_path")),
+                                );
+                            }
+                        });
+                        if let Some(error) = form.error {
+                            ui.text(l.t(error))
+                                .text_color(t.danger)
+                                .text_size(12)
+                                .w_fill();
+                        }
+                        ui.row().w_fill().gap(8).pt(3).children(|ui| {
+                            ui.spacer();
+                            cancel = ui.button(l.t("cancel")).ghost().clicked();
+                            save |= ui.button(l.t("save")).primary().clicked();
+                        });
+                    });
+                },
+            );
+        }
+        if self.data.editors.is_empty() && self.prefs.editor.is_none() {
+            ui.column()
+                .w_fill()
+                .pt(54)
+                .items_center()
+                .gap(12)
+                .children(|ui| {
+                    ui.icon(I::Code).size(34).text_color(t.muted_foreground);
+                    ui.text(l.t("editors_empty")).muted();
+                });
+        } else if !self.data.editors.is_empty() {
+            group(ui, l.t("editor_menu"), |ui| {
+                for (i, editor) in self.data.editors.iter().enumerate() {
+                    if i != 0 {
+                        line(ui);
+                    }
+                    ui.row().h(62).w_fill().gap(8).children(|ui| {
+                        ui.row()
+                            .size(32, 32)
+                            .rounded(8)
+                            .bg(chrome::selected(t))
+                            .justify_center()
+                            .children(|ui| {
+                                ui.icon(I::Code).size(17).text_color(t.ring);
+                            });
+                        let details = ui
+                            .column()
+                            .w_fill()
+                            .gap(4)
+                            .children_with_response(|ui| {
+                                ui.text(&editor.name).font_medium().w_fill().truncate();
+                                ui.text(editor.executable.display())
+                                    .text_size(12)
+                                    .muted()
+                                    .w_fill()
+                                    .truncate();
+                            })
+                            .1;
+                        ui.tooltip(&details, editor.executable.display());
+                        if self.prefs.editor.is_none() {
+                            if icon(ui, I::Edit, l.t("editor_edit")) {
+                                edit = Some(i);
+                            }
+                            if icon(ui, I::Trash, l.t("editor_remove")) {
+                                remove = Some(i);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        if cancel {
+            self.prefs.editor = None;
+        } else if save && let Some(mut form) = self.prefs.editor.take() {
+            let item = folder_actions::Editor {
+                name: form.name.trim().to_string(),
+                executable: PathBuf::from(form.path.trim().trim_matches('"')),
+            };
+            if let Err(error) = item.validate(&self.data.editors, form.index) {
+                form.error = Some(error);
+                self.prefs.editor = Some(form);
+            } else {
+                let mut editors = self.data.editors.clone();
+                if let Some(i) = form.index {
+                    editors[i] = item;
+                } else {
+                    editors.push(item);
+                }
+                if !self.replace_editors(editors) {
+                    self.prefs.editor = Some(form);
+                }
+            }
+        } else if let Some(i) = edit {
+            let item = &self.data.editors[i];
+            self.prefs.editor = Some(EditorForm {
+                index: Some(i),
+                name: item.name.clone(),
+                path: item.executable.to_string_lossy().into_owned(),
+                error: None,
+            });
+        } else if let Some(i) = remove {
+            let mut editors = self.data.editors.clone();
+            editors.remove(i);
+            self.replace_editors(editors);
+        }
+    }
+}
+
+#[test]
+fn configure_multiple_editors() {
+    use crate::tests::{click_control, preview};
+    let mut app = Deck::new();
+    let temp = tempfile::tempdir().unwrap();
+    app.file = Some(temp.path().into());
+    app.data.lang = Lang::Zh;
+    app.data.cwd = "PilotDeck".into();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = cpui::Context::new(t);
+    let mut canvas = cpui::Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    ctx.input.push_shortcut(Shortcut::command(','));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    app.prefs.page = Page::Editors;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    for title in ["VS Code", "Zed"] {
+        click_control(&mut ctx, &mut canvas, &mut app, "editor_add");
+        let form = app.prefs.editor.as_mut().unwrap();
+        form.name = title.into();
+        form.path = std::env::current_exe().unwrap().display().to_string();
+        click_control(&mut ctx, &mut canvas, &mut app, "save");
+        assert!(app.prefs.editor.is_none());
+    }
+    let saved: state::Store =
+        serde_json::from_slice(&std::fs::read(temp.path().join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved.editors, app.data.editors);
+    assert_eq!(saved.editors.len(), 2);
+    click_control(&mut ctx, &mut canvas, &mut app, "editor_edit");
+    app.prefs.editor.as_mut().unwrap().name = "New Name".into();
+    click_control(&mut ctx, &mut canvas, &mut app, "save");
+    assert_eq!(app.data.editors[0].name, "New Name");
+    click_control(&mut ctx, &mut canvas, &mut app, "editor_remove");
+    assert_eq!(app.data.editors.len(), 1);
+    assert_eq!(app.data.editors[0].name, "Zed");
+    app.data.editors = saved.editors;
+    app.data.editors[0].executable = r"C:\Apps\Microsoft VS Code\Code.exe".into();
+    app.data.editors[1].executable = r"C:\Apps\Zed\Zed.exe".into();
+    ctx.input.pointer = None;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "editorszh");
+    click_control(&mut ctx, &mut canvas, &mut app, "editor_add");
+    let form = app.prefs.editor.as_mut().unwrap();
+    form.name = "Cursor".into();
+    form.path = r"C:\Apps\Cursor\Cursor.exe".into();
+    ctx.input.pointer = None;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "addeditorzh");
 }

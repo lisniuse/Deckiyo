@@ -1038,8 +1038,9 @@ fn preference_pages() {
         ("generalview", 177.),
         ("lookview", 208.),
         ("engineview", 239.),
-        ("keysview", 270.),
-        ("aboutview", 301.),
+        ("editorsview", 270.),
+        ("keysview", 301.),
+        ("aboutview", 332.),
     ] {
         click(&mut ctx, &mut canvas, &mut app, 259., y);
         ctx.input.pointer = None;
@@ -1178,7 +1179,7 @@ fn recent_menus() {
     }
     assert_eq!(app.data.chats.len(), 3);
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
-    click(&mut ctx, &mut canvas, &mut app, 180., 448.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 523.);
     preview(&canvas, "confirmfolder");
     assert!(matches!(
         app.history_action,
@@ -1190,6 +1191,21 @@ fn recent_menus() {
     assert_eq!(app.draft, "保留我的草稿");
     assert_eq!(app.data.hidden.len(), 2);
     assert!(app.titles.is_empty());
+    app.data.lang = Lang::Zh;
+    for title in ["VS Code", "Zed"] {
+        app.data.editors.push(folder_actions::Editor {
+            name: title.into(),
+            executable: std::env::current_exe().unwrap(),
+        });
+    }
+    app.data
+        .pinned_folders
+        .insert(history::identity(&app.data.chats[0].cwd));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 356.);
+    preview(&canvas, "foldereditors");
 }
 
 #[test]
@@ -1696,7 +1712,7 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidethemes{suffix}"));
-        click(&mut ctx, &mut canvas, &mut app, 257., 301.);
+        click(&mut ctx, &mut canvas, &mut app, 257., 332.);
         ctx.input.pointer = None;
         for _ in 0..3 {
             ctx.frame(&mut canvas, &mut app);
@@ -1725,7 +1741,7 @@ fn update_preference_controls() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    click(&mut ctx, &mut canvas, &mut app, 257., 301.);
+    click(&mut ctx, &mut canvas, &mut app, 257., 332.);
     click_control(&mut ctx, &mut canvas, &mut app, "app_auto_check");
     assert!(!app.data.auto_check && !app.data.auto_install);
     assert!(!app.app_update.busy());

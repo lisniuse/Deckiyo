@@ -7,6 +7,7 @@ mod code;
 mod conversation;
 mod effort;
 mod engine;
+mod folder_actions;
 mod history;
 mod hub;
 mod i18n;

@@ -160,7 +160,7 @@ impl Editor {
             }
         }
     }
-    fn build(&self, page: &str, root: &Path) -> Option<Action> {
+    pub(super) fn build(&self, page: &str, root: &Path) -> Option<Action> {
         let name = self.name.trim();
         let text = self.text.trim();
         if text.is_empty() || (page != SKILLS && name.is_empty()) {
@@ -208,6 +208,102 @@ impl Editor {
             }
         };
         Some(Action { verb, item, data })
+    }
+    pub(super) fn proposal(page: &str, input: &V, original: V, root: &Path) -> Option<Action> {
+        let mut e = Self::new(page, original);
+        if let Some(name) = input["name"].as_str() {
+            e.name = name.into();
+        }
+        match page {
+            SKILLS => {
+                e.text = val(input, "source").into();
+                e.mode = match val(input, "scope") {
+                    "project" => "project",
+                    "global" | "" => "global",
+                    _ => return None,
+                };
+            }
+            MCP => {
+                e.mode = match val(input, "transport") {
+                    "http" => "http",
+                    "stdio" => "stdio",
+                    "sse" => "sse",
+                    _ => return None,
+                };
+                e.text = val(input, "target").into();
+                if e.mode != "stdio"
+                    && (e.text.contains(['@', '?', '#']) || e.text.chars().any(char::is_whitespace))
+                {
+                    return None;
+                }
+                e.env = val(input, "token_env").into();
+                if !input["args"].is_null() {
+                    let args = input["args"]
+                        .as_array()?
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    e.extra = args.join("\n");
+                }
+                if (e.mode != "stdio" && !e.extra.is_empty())
+                    || (e.mode == "stdio" && !e.env.is_empty())
+                {
+                    return None;
+                }
+            }
+            _ => {
+                if let Some(text) = input["prompt"].as_str() {
+                    e.text = text.into();
+                }
+                if let Some(on) = input["active"].as_bool() {
+                    e.active = on;
+                }
+                if let Some(freq) = input["frequency"].as_str() {
+                    e.mode = match freq {
+                        "daily" => "task_daily",
+                        "weekly" => {
+                            let days = input["days"].as_array()?;
+                            if days
+                                .iter()
+                                .any(|d| !DAYS.contains(&d.as_str().unwrap_or("")))
+                            {
+                                return None;
+                            }
+                            e.days = DAYS.map(|d| days.iter().any(|v| v == d));
+                            "task_weekly"
+                        }
+                        "once" => {
+                            e.date = val(input, "date").into();
+                            chrono::NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()?;
+                            "task_once"
+                        }
+                        "hourly" => {
+                            e.interval = input["interval"].as_u64()?.to_string();
+                            "task_hourly"
+                        }
+                        "cron" => {
+                            e.extra = val(input, "cron").trim().into();
+                            "task_cron"
+                        }
+                        _ => return None,
+                    };
+                    e.time = val(input, "time").into();
+                    if freq == "hourly" && e.time.is_empty() {
+                        e.time = "00:00".into();
+                    }
+                } else if e.original.is_null()
+                    || ["time", "days", "interval", "date", "cron"]
+                        .iter()
+                        .any(|k| !input[*k].is_null())
+                {
+                    return None;
+                }
+            }
+        }
+        e.build(page, root)
     }
     pub fn draw(
         &mut self,

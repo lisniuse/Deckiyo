@@ -133,6 +133,12 @@ fn visible(text: &str) -> bool {
         .iter()
         .any(|tag| t.starts_with(tag))
 }
+fn session_id(id: &str) -> bool {
+    if let Some(suffix) = id.strip_prefix("thr_") {
+        return suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    id.len() >= 8 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
 fn parse(path: &Path) -> Option<Chat> {
     let stat = fs::symlink_metadata(path).ok()?;
     if !stat.is_file() {
@@ -144,8 +150,7 @@ fn parse(path: &Path) -> Option<Chat> {
     let m = snap.metadata;
     if m.archived
         || m.spawn_depth > 0
-        || m.id.len() < 8
-        || !m.id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        || !session_id(&m.id)
         || path.file_stem()?.to_str()? != m.id
         || !m.workspace.is_absolute()
     {
@@ -187,8 +192,17 @@ fn parse(path: &Path) -> Option<Chat> {
                         continue;
                     };
                     turn.activity.append(Tool {
+                        output: if turn
+                            .activity
+                            .tools
+                            .iter()
+                            .any(|t| t.id == id && t.name == "request_user_input")
+                        {
+                            String::new()
+                        } else {
+                            pretty(b.content)
+                        },
                         id,
-                        output: pretty(b.content),
                         ms: b.duration_ms,
                         status: if b.is_error {
                             Status::Failed
@@ -281,7 +295,7 @@ pub fn home() -> Option<PathBuf> {
         .or_else(|| std::env::home_dir().map(|h| h.join(".codewhale")))
 }
 pub fn latest(root: &Path, id: &str, prompt: &str) -> Option<Activity> {
-    if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+    if !session_id(id) {
         return None;
     }
     let turn = parse(&root.join("sessions").join(format!("{id}.json")))?
@@ -292,7 +306,7 @@ pub fn latest(root: &Path, id: &str, prompt: &str) -> Option<Activity> {
 // The stream reports its session ID at completion, but CodeWhale can
 // already have persisted a prompt before a cancelled request got that far.
 pub fn snapshot_count(home: &Path, id: &str) -> usize {
-    if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+    if !session_id(id) {
         return 0;
     }
     parse(&home.join("sessions").join(format!("{id}.json"))).map_or(0, |c| c.turns.len())
@@ -365,10 +379,7 @@ pub fn now() -> u64 {
 }
 impl Deck {
     pub fn scheduled_chat(&self, id: &str) -> Option<Chat> {
-        if id.len() < 8
-            || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-            || self.data.hidden.iter().any(|k| k == id)
-        {
+        if !session_id(id) || self.data.hidden.iter().any(|k| k == id) {
             return None;
         }
         let chat = parse(&home()?.join("sessions").join(format!("{id}.json")))?;
@@ -720,7 +731,14 @@ impl Deck {
                 })
                 .hover(|s| s.bg(t.muted))
                 .children_with_response(|ui| {
-                    if busy {
+                    if chat
+                        .live
+                        .run
+                        .as_ref()
+                        .is_some_and(|r| !r.questions.is_empty() && !r.job.stopping())
+                    {
+                        ui.icon(I::MessageCircle).size(15).text_color(t.ring);
+                    } else if busy {
                         ui.spinner().size(12);
                     } else if !selected && chat.live.unread {
                         ui.row().size(7, 7).rounded(4).bg(t.ring);
@@ -744,6 +762,8 @@ impl Deck {
             let status = if let Some(run) = &chat.live.run {
                 Some(if run.recalling {
                     l.t("recall_pending")
+                } else if !run.questions.is_empty() {
+                    run.questions[0].status(l)
                 } else {
                     l.t("working")
                 })

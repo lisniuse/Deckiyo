@@ -36,6 +36,7 @@ pub struct RunningTurn {
     pub files: Vec<Attachment>,
     pub original: Option<String>,
     pub job: Job,
+    pub questions: Vec<crate::questions::Form>,
     pub started: Instant,
     pub recalling: bool,
     pub effort: Option<crate::effort::Effort>,
@@ -44,6 +45,7 @@ impl RunningTurn {
     pub fn new(job: Job, effort: Option<crate::effort::Effort>) -> Self {
         Self {
             job,
+            questions: vec![],
             started: Instant::now(),
             files: Vec::new(),
             original: None,
@@ -234,6 +236,8 @@ pub fn short(s: &str, n: usize) -> String {
 pub struct Deck {
     pub data: Store,
     pub hub: crate::hub::Hub,
+    // Clean temporary threads while their service is still alive.
+    pub workspaces: crate::workspaces::Workspaces,
     pub center: crate::manage::Center,
     pub native_bar: bool,
     pub file: Option<PathBuf>,
@@ -263,7 +267,6 @@ pub struct Deck {
     pub syncing: Option<Receiver<Vec<Chat>>>,
     pub refresh_pending: bool,
     // Clean after runtime handles are dropped and before releasing the instance lock.
-    pub workspaces: crate::workspaces::Workspaces,
     pub uploads: crate::workspaces::Uploads,
     pub desktop: crate::tray::Desktop,
     pub notifications: crate::notifications::Notifications,
@@ -630,10 +633,31 @@ impl Deck {
                 35,
             );
         }
+        // Directory grants on threads outlive the turn. External files
+        // staged for one prompt must use the disposable process instead.
+        let temporary = self.workspaces.temporary(&chat.cwd);
+        let api = if extra_dirs.is_empty()
+            && (!temporary
+                || chat
+                    .session
+                    .as_ref()
+                    .is_none_or(|id| id.starts_with("thr_")))
+        {
+            self.chat_connection()
+        } else {
+            None
+        };
+        if api.is_none() && self.file.is_some() && self.desktop.waker.is_some() {
+            self.notice = self.data.lang.t("review_unavailable").into();
+        }
+        if api.is_some() {
+            chat.external = false;
+        }
         let job = Job::start(
             Request {
+                temporary,
                 extra_dirs,
-                provider: if chat.session.is_some() {
+                provider: if api.is_some() || chat.session.is_some() {
                     chat.provider.clone()
                 } else {
                     String::new()
@@ -651,6 +675,7 @@ impl Deck {
                 session: chat.session.clone(),
                 prompt: prompt.clone(),
             },
+            api,
             self.desktop.waker.clone(),
         );
         let mut run = RunningTurn::new(job, self.effort.or(self.configured_effort));
@@ -707,6 +732,7 @@ impl Deck {
             self.configured_effort = probe.effort;
             self.probing = None;
         }
+        let mut reload = false;
         let mut changed = false;
         let mut completed = Vec::new();
         let mut discard = None;
@@ -718,7 +744,7 @@ impl Deck {
             512
         };
         for (i, chat) in self.data.chats.iter_mut().enumerate() {
-            let Some(run) = chat.live.run.as_ref() else {
+            let Some(run) = chat.live.run.as_mut() else {
                 continue;
             };
             let turn = chat
@@ -736,6 +762,28 @@ impl Deck {
                     }
                 };
                 match e {
+                    Event::Applied(model) => {
+                        reload |= model;
+                        if self.selected == Some(i) {
+                            self.notice = self.data.lang.t("review_saved").into();
+                        }
+                    }
+                    Event::Questions(mut pending) => {
+                        for form in &mut pending {
+                            if let Some(pos) =
+                                run.questions.iter().position(|old| old.matches(form))
+                            {
+                                *form = run.questions.remove(pos);
+                            }
+                        }
+                        run.questions = pending;
+                    }
+                    Event::AnswerFailed(id) => {
+                        if let Some(form) = run.questions.iter_mut().find(|f| f.id == id) {
+                            form.sending = false;
+                            form.failed = true;
+                        }
+                    }
                     Event::Text(s) => turn.answer.push_str(&s),
                     Event::Interrupted(id, index) => {
                         if run.recalling && !self.workspaces.temporary(&chat.cwd) {
@@ -860,6 +908,9 @@ impl Deck {
         if let Some(i) = discard {
             self.data.chats.remove(i);
             self.selected = None;
+        }
+        if reload {
+            self.probe();
         }
         if changed {
             self.search.invalidate();

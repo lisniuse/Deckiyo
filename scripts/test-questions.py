@@ -1,0 +1,105 @@
+"""Offline question, cancellation, desktop action and resume test with real CodeWhale."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Model(BaseHTTPRequestHandler):
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        tools = {item["function"]["name"] for item in data.get("tools", [])}
+        assert {"request_user_input", "pilotdeck_schedule", "pilotdeck_skill",
+                "pilotdeck_mcp", "pilotdeck_model"} <= tools, tools
+        text = json.dumps(data["messages"])
+        replies = [m for m in data["messages"] if m["role"] == "tool"]
+        if "deny-question" in text:
+            assert "bash" in tools and "read" in tools, tools
+            if replies:
+                assert "declined" in str(replies[-1])
+                delta, finish = dict(content="declined"), "stop"
+            else:
+                args = dict(operation="create", name="forbidden", frequency="daily",
+                            time="14:00", prompt="This task must never be created")
+                call = dict(index=0, id="call-refuse", type="function",
+                            function=dict(name="pilotdeck_schedule", arguments=json.dumps(args)))
+                delta, finish = dict(tool_calls=[call]), "tool_calls"
+        elif "beta-question" in text:
+            assert "read" not in tools and "shell" not in tools
+        elif "resume-question" in text:
+            assert "scheduled" in text and "edit" in tools
+        else:
+            assert "read" in tools and "edit" not in tools and "shell" not in tools
+        if "deny-question" in text:
+            pass
+        elif "resume-question" in text:
+            delta, finish = dict(content="resumed"), "stop"
+        elif len(replies) == 2:
+            assert "applied" in str(replies[-1])
+            delta, finish = dict(content="scheduled"), "stop"
+        else:
+            if replies:
+                assert all(v in str(replies[0]) for v in ["Alpha", "One", "Two", "synthetic-private"])
+                tool = "pilotdeck_schedule"
+                args = dict(operation="create", name="morning", frequency="daily",
+                            time="09:00", prompt="Write a sample report")
+            else:
+                tool = "request_user_input"
+                args = dict(questions=[
+                    dict(id="first", header="One", question="Which?",
+                         options=[dict(label="Alpha"), dict(label="Beta")]),
+                    dict(id="second", header="Two", question="Extras?", multi_select=True,
+                         allow_free_text=True, options=[dict(label="One"), dict(label="Two")])])
+            call = dict(index=0, id=f"call-{len(replies)}", type="function",
+                        function=dict(name=tool, arguments=json.dumps(args)))
+            delta, finish = dict(tool_calls=[call]), "tool_calls"
+        choice = dict(index=0, delta=delta, finish_reason=finish)
+        chunk = dict(id="fixture", object="chat.completion.chunk", model="deepseek-flash",
+                     created=int(time.time()), choices=[choice])
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode())
+
+
+def main():
+    cli = Path(sys.argv[1]).resolve(strict=True)
+    root = Path(tempfile.mkdtemp(prefix="pilotdeck-questions-"))
+    (root / "isolated-questions").touch()
+    (root / "project").mkdir()
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            url = f"http://127.0.0.1:{server.server_port}"
+            env = {k: v for k, v in os.environ.items() if k.upper() in {
+                "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "PATHEXT", "LANG"}}
+            for key in ("TMP", "TEMP", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA"):
+                env[key] = str(root)
+            env.update(CODEWHALE_HOME=str(root / "state"), DEEPSEEK_API_KEY="local-test",
+                       DEEPSEEK_BASE_URL=url, CODEWHALE_TELEMETRY="0", PILOTDECK_CLI=str(cli),
+                       PILOTDECK_STUB=url, PILOTDECK_WORK=str(root))
+            repo = Path(__file__).resolve().parents[1]
+            build = subprocess.check_output(
+                ["cargo", "test", "--release", "--locked", "--no-run", "--message-format=json"],
+                cwd=repo, text=True)
+            exe = next(obj["executable"] for obj in map(json.loads, build.splitlines())
+                       if obj.get("executable") and obj["target"]["name"] == "pilotdeck")
+            try:
+                result = subprocess.run([exe, "--ignored", "--exact", "questions::tests::native_questions",
+                                        "--nocapture"], env=env, cwd=root, capture_output=True)
+                print((result.stdout + result.stderr).decode("utf8", "replace"), flush=True)
+                return result.returncode
+            finally:
+                server.shutdown()
+    finally:
+        shutil.rmtree(root, ignore_errors=os.name == "nt")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

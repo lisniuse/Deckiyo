@@ -1272,3 +1272,97 @@ fn protocol_choices_follow_the_route() {
     provider.selected_wire = "anthropic".into();
     assert_eq!(provider.endpoint(), provider.alternate_url);
 }
+
+use crate::manage::assistant::{Plan, Review};
+
+pub(crate) struct ModelChange {
+    provider: Provider,
+    what: Change,
+}
+impl ModelChange {
+    pub fn apply(&self, exe: &Path, key: &str, l: Lang) -> Result<(), String> {
+        save(exe, &self.provider, key.trim(), self.what, l)
+    }
+}
+pub(crate) fn model_plan(exe: &Path, input: &Value, l: Lang) -> Result<Plan, String> {
+    let err = || l.t("route_invalid").to_owned();
+    let catalog = catalog(exe).map_err(|_| l.t("route_missing"))?;
+    let id = get(input, "provider");
+    if input["operation"] == "list" {
+        let list=catalog.items.iter().filter(|p|id.is_empty()||id==p.id).map(|p|{
+            let mut item=serde_json::json!({"provider":p.id,"model":p.model,"active":catalog.active==p.id,"protocols":p.choices()});
+            if !id.is_empty(){item["models"]=serde_json::json!(p.models);}
+            item
+        }).collect();
+        return Ok(Plan::List(Value::Array(list)));
+    }
+    if !valid_id(id) {
+        return Err(err());
+    }
+    let mut p = catalog
+        .items
+        .into_iter()
+        .find(|p| p.id.eq_ignore_ascii_case(id))
+        .unwrap_or_else(|| Provider {
+            id: id.into(),
+            custom: true,
+            api_key: true,
+            ..Default::default()
+        });
+    if p.id != id {
+        return Err(err());
+    }
+    let (what, verb) = match get(input, "operation") {
+        "remove" if p.custom && p.configured && p.id != catalog.active => {
+            (Change::Remove, "route_remove")
+        }
+        "activate" => (Change::Activate, "route_enable"),
+        "save" => (Change::Save, "route_save"),
+        _ => return Err(err()),
+    };
+    if what != Change::Remove {
+        if let Some(model) = input["model"].as_str() {
+            p.model = model.trim().into();
+        }
+        if let Some(wire) = input["protocol"].as_str() {
+            if !p.choices().contains(&wire) {
+                return Err(err());
+            }
+            let reset = p.url == p.endpoint();
+            p.wire_changed = p.selected_wire != wire;
+            p.selected_wire = wire.into();
+            if reset {
+                p.url = p.endpoint().into();
+            }
+        }
+        if let Some(url) = input["base_url"].as_str() {
+            p.url = url.trim().into();
+        }
+        if p.model.is_empty()
+            || p.model.starts_with('-')
+            || p.model.chars().any(char::is_whitespace)
+            || (p.custom && p.url.is_empty())
+            || (!p.url.is_empty()
+                && (!(p.url.starts_with("https://") || p.url.starts_with("http://"))
+                    || p.url.contains(['@', '?', '#'])
+                    || p.url.chars().any(char::is_whitespace)))
+        {
+            return Err(err());
+        }
+    }
+    let mut r = Review::new(
+        "routes",
+        verb,
+        if what == Change::Remove {
+            "route_delete_hint"
+        } else {
+            "route_url_warn"
+        },
+    );
+    r.add("route_id", id);
+    r.add("route_model", &p.model);
+    r.add("protocol", p.protocol_label(l));
+    r.add("endpoint", &p.url);
+    r.key = what != Change::Remove && p.api_key;
+    Ok(Plan::Model(r, Box::new(ModelChange { provider: p, what })))
+}

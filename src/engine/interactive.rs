@@ -1,0 +1,572 @@
+//! One live CodeWhale turn per job. The authenticated service owns the
+//! conversation, pending requests and saved-session checkpoint.
+use super::*;
+use crate::manage::{assistant, segment};
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::mpsc::RecvTimeoutError;
+
+fn settings(req: &Request) -> Value {
+    let mut v = json!({"mode":"agent","allow_shell":req.mode==Mode::Yolo,
+    "trust_mode":req.mode==Mode::Yolo,
+    "permission_posture":match req.mode {
+        Mode::Read|Mode::Chat=>"ask",Mode::Edit=>"accept_edits",Mode::Yolo=>"full_access"
+    }});
+    // CodeWhale defers non-core tools. Exact names make the four
+    // desktop tools visible on the first request even in full access.
+    let mut tools = match req.mode {
+        Mode::Chat => vec![],
+        Mode::Read => vec!["read", "list_dir", "file_search", "grep_files"],
+        Mode::Edit => vec![
+            "read",
+            "list_dir",
+            "file_search",
+            "grep_files",
+            "edit",
+            "write",
+        ],
+        Mode::Yolo => vec!["*"],
+    };
+    tools.push("request_user_input");
+    tools.extend(assistant::TOOLS);
+    v["allowed_tools"] = json!(tools);
+    v["dynamic_tools"] = assistant::specs();
+    if !req.provider.is_empty() {
+        v["model_provider"] = json!(req.provider);
+    }
+    if !req.model.is_empty() {
+        v["model"] = json!(req.model);
+    }
+    if let Some(level) = req.effort {
+        v["reasoning_effort"] = json!(level.flag());
+    }
+    v
+}
+
+fn rows(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn field<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+fn visible(v: &Value) -> bool {
+    !matches!(field(v, "visibility"), "internal" | "hidden" | "private") && v["redacted"] != true
+}
+
+#[derive(Default)]
+struct Output {
+    // Item details are cumulative on replay. Keep byte offsets so reconnecting
+    // or receiving a final item after deltas cannot repeat the response.
+    seen: HashMap<String, usize>,
+    tools: HashMap<String, Status>,
+    has_text: [bool; 2],
+}
+impl Output {
+    fn text(&mut self, tx: &Sender<Event>, id: &str, kind: &str, text: &str, delta: bool) {
+        if id.is_empty() || !matches!(kind, "agent_message" | "agent_reasoning") {
+            return;
+        }
+        let stream = usize::from(kind == "agent_reasoning");
+        let n = self.seen.entry(id.into()).or_default();
+        let Some(part) = (if delta { Some(text) } else { text.get(*n..) }) else {
+            return;
+        };
+        if part.is_empty() {
+            return;
+        }
+        let separate = *n == 0 && self.has_text[stream];
+        self.has_text[stream] = true;
+        *n += part.len();
+        let text = if separate {
+            format!("\n\n{part}")
+        } else {
+            part.to_owned()
+        };
+        let _ = tx.send(if kind == "agent_reasoning" {
+            Event::Thinking(text)
+        } else {
+            Event::Text(text)
+        });
+    }
+    fn item(&mut self, tx: &Sender<Event>, item: &Value, l: Lang) {
+        let meta = &item["metadata"];
+        if !visible(item) || !visible(meta) {
+            return;
+        }
+        let id = field(item, "id");
+        let detail = field(item, "detail");
+        let kind = field(item, "kind");
+        if kind != "tool_call" {
+            self.text(tx, id, kind, detail, false);
+            return;
+        }
+        let name = field(meta, "tool_name");
+        if name.is_empty() || id.is_empty() {
+            return;
+        }
+        let status = match field(item, "status") {
+            "completed" => Status::Success,
+            "interrupted" | "canceled" => Status::Stopped,
+            "failed" => Status::Failed,
+            "denied" => Status::Denied,
+            _ => Status::Running,
+        };
+        let old = self.tools.insert(id.into(), status);
+        if old.is_none() {
+            let input = if status == Status::Running && name != "request_user_input" {
+                serde_json::from_str(detail).unwrap_or_default()
+            } else {
+                Value::Null
+            };
+            let _ = tx.send(Event::Tool(Tool::start(id.into(), name.into(), input)));
+        }
+        if status != Status::Running && old != Some(status) {
+            let output = if name == "request_user_input" || meta["response_redacted"] == true {
+                if status == Status::Success {
+                    l.t("ask_sent").into()
+                } else {
+                    String::new()
+                }
+            } else {
+                pretty(Value::String(detail.into()))
+            };
+            let _ = tx.send(Event::Tool(Tool {
+                id: id.into(),
+                name: name.into(),
+                status,
+                output,
+                ms: meta["duration_ms"].as_u64(),
+                ..Default::default()
+            }));
+        }
+    }
+}
+
+struct Turn<'a> {
+    req: &'a Request,
+    api: &'a Api,
+    path: String,
+    thread: String,
+    id: String,
+    lang: Lang,
+    tx: &'a Sender<Event>,
+    wake: Option<&'a cpui::Waker>,
+}
+impl Turn<'_> {
+    fn interrupt(&self) -> Result<(), String> {
+        self.api.request(
+            "POST",
+            &format!("{}/turns/{}/interrupt", self.path, self.id),
+            &json!({}),
+            self.lang,
+        )?;
+        Ok(())
+    }
+    fn questions(&self, snap: &Value) -> Result<Vec<Form>, String> {
+        let mut forms = vec![];
+        for row in rows(&snap["pending_user_inputs"])
+            .iter()
+            .filter(|q| q["turn_id"] == self.id)
+        {
+            let form = Form::parse(row).ok_or_else(|| self.lang.t("ask_invalid").to_owned())?;
+            forms.push(form);
+        }
+        Ok(forms)
+    }
+    fn update(&self, forms: Vec<Form>) {
+        let show = !forms.is_empty();
+        let _ = self.tx.send(Event::Questions(forms));
+        if show && let Some(wake) = self.wake {
+            wake.wake();
+        }
+    }
+    fn watch(&self, stop: &AtomicBool, input: &Receiver<Reply>) -> Result<Value, String> {
+        let l = self.lang;
+        let mut calls = Calls::default();
+        let mut out = Output::default();
+        let mut interrupted = false;
+        let mut failures = 0;
+        let mut canceled_at = None;
+        'sync: loop {
+            let snap = self.api.request("GET", &self.path, &Value::Null, l)?;
+            let turn = rows(&snap["turns"])
+                .iter()
+                .find(|v| v["id"] == self.id)
+                .ok_or_else(|| l.t("runtime_error").to_owned())?;
+            for item in rows(&snap["items"])
+                .iter()
+                .filter(|i| i["turn_id"] == self.id)
+            {
+                out.item(self.tx, item, l);
+            }
+            if matches!(
+                field(turn, "status"),
+                "completed" | "interrupted" | "failed" | "canceled" | "cancelled"
+            ) {
+                self.update(vec![]);
+                return Ok(turn.clone());
+            }
+            let mut pending = self.pending(&snap, &mut calls)?;
+            self.update(pending.clone());
+            let seq = snap["latest_seq"]
+                .as_u64()
+                .ok_or_else(|| l.t("runtime_error").to_owned())?;
+            let events = self.api.events(&self.path, seq, self.id.clone());
+            let started = std::time::Instant::now();
+            loop {
+                if stop.load(Ordering::Acquire) && !interrupted {
+                    self.interrupt()?;
+                    interrupted = true;
+                    canceled_at = Some(std::time::Instant::now());
+                }
+                if canceled_at.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) {
+                    return Err(l.t("interrupted").into());
+                }
+                if !interrupted
+                    && let Ok(reply) = input.try_recv()
+                    && let Some(pos) = pending.iter().position(|q| q.id == reply.id())
+                {
+                    match reply {
+                        Reply::Answers { id, body } => {
+                            let path = format!(
+                                "user-input/{}/{}",
+                                self.thread,
+                                segment(&id).map_err(|_| l.t("ask_invalid"))?
+                            );
+                            if !self
+                                .api
+                                .request("POST", &path, &body, l)
+                                .is_ok_and(|v| v["ok"] == true && v["delivered"] != false)
+                            {
+                                let _ = self.tx.send(Event::AnswerFailed(id));
+                                continue 'sync;
+                            }
+                        }
+                        Reply::Decision { id, approved, key } => {
+                            self.decide(&mut calls, &id, approved, &key, stop)?
+                        }
+                    }
+                    pending.remove(pos);
+                    self.update(pending.clone());
+                }
+                let e = match events.recv_timeout(Duration::from_millis(60)) {
+                    Ok(e) => e,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        if started.elapsed() < Duration::from_secs(1) {
+                            failures += 1;
+                            if failures > 3 {
+                                return Err(l.t("runtime_error").into());
+                            }
+                            thread::sleep(Duration::from_millis(200));
+                        } else {
+                            failures = 0
+                        }
+                        continue 'sync;
+                    }
+                };
+                if e["thread_id"] != self.thread || e["turn_id"] != self.id {
+                    continue;
+                }
+                let p = &e["payload"];
+                match field(&e, "kind") {
+                    "item.delta" if visible(p) && visible(&p["metadata"]) => out.text(
+                        self.tx,
+                        field(&e, "item_id"),
+                        field(p, "kind"),
+                        field(p, "delta"),
+                        true,
+                    ),
+                    "item.started" | "item.completed" | "item.failed" | "item.interrupted" => {
+                        out.item(self.tx, &p["item"], l)
+                    }
+                    "user_input.required"
+                    | "user_input.answered"
+                    | "user_input.canceled"
+                    | "tool_call.requested"
+                    | "tool_call.canceled"
+                    | "tool_call.timeout"
+                    | "tool_call.resolved"
+                    | "approval.required" => {
+                        let snap = self.api.request("GET", &self.path, &Value::Null, l)?;
+                        pending = self.pending(&snap, &mut calls)?;
+                        self.update(pending.clone());
+                    }
+                    "turn.completed" | "turn.interrupted" | "turn.failed" => continue 'sync,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn run(
+    api: &Api,
+    req: &Request,
+    tx: &Sender<Event>,
+    stop: &AtomicBool,
+    input: &Receiver<Reply>,
+    wake: Option<&cpui::Waker>,
+) -> Result<bool, String> {
+    if stop.load(Ordering::Acquire) {
+        return Ok(true);
+    }
+    let l = req.lang;
+    let invalid = || l.t("runtime_error").to_owned();
+    let cfg = settings(req);
+    let raw = if let Some(id) = &req.session {
+        let name = segment(id).map_err(|_| invalid())?;
+        let r = api.request(
+            "POST",
+            &format!("sessions/{name}/resume-thread"),
+            &json!({"mode":"agent"}),
+            l,
+        )?;
+        field(&r, "thread_id").to_owned()
+    } else {
+        // Execution authority and tool grants belong to this turn only.
+        let mut create = json!({"workspace":req.cwd,"mode":"agent","permission_posture":"ask","allow_shell":false,"trust_mode":false});
+        for key in ["model", "model_provider"] {
+            if !cfg[key].is_null() {
+                create[key] = cfg[key].clone();
+            }
+        }
+        let r = api.request("POST", "threads", &create, l)?;
+        field(&r, "id").to_owned()
+    };
+    let thread = segment(&raw).map_err(|_| invalid())?;
+    let path = format!("threads/{thread}");
+    if req.temporary {
+        crate::workspaces::register_thread(&req.cwd, &raw).map_err(|_| l.t("cleanup_pending"))?;
+    }
+    let mut body = cfg;
+    body["prompt"] = json!(req.prompt);
+    body["expected_workspace"] = json!(req.cwd);
+    if stop.load(Ordering::Acquire) {
+        return Ok(true);
+    }
+    // Never replay a prompt via exec after admission, including on network loss.
+    let r = api.request("POST", &format!("{path}/turns"), &body, l)?;
+    let id = segment(field(&r["turn"], "id")).map_err(|_| invalid())?;
+    let live = Turn {
+        req,
+        api,
+        path,
+        thread,
+        id,
+        lang: l,
+        tx,
+        wake,
+    };
+    let turn = live.watch(stop, input).inspect_err(|_| {
+        let _ = live.interrupt();
+    })?;
+    let usage = &turn["usage"];
+    if let (Some(a), Some(b)) = (
+        usage["input_tokens"].as_u64(),
+        usage["output_tokens"].as_u64(),
+    ) {
+        let _ = tx.send(Event::Usage(a, b));
+    }
+    let stopped = matches!(
+        field(&turn, "status"),
+        "interrupted" | "canceled" | "cancelled"
+    );
+    if turn["status"] == "failed" {
+        let err = turn["error"]["message"]
+            .as_str()
+            .or_else(|| turn["error"].as_str())
+            .unwrap_or(l.t("run_error"));
+        let _ = tx.send(Event::Error(err.into()));
+    }
+    let saved = api.request("PUT", "sessions", &json!({"thread_id":live.thread}), l)?;
+    let session = field(&saved, "session_id");
+    if session.is_empty() {
+        return Err(l.t("no_session").into());
+    }
+    let _ = tx.send(Event::Session(session.into()));
+    if stopped && let Some(home) = crate::history::home() {
+        let count = crate::history::snapshot_count(&home, session);
+        if count > 0 && crate::history::latest(&home, session, &req.prompt).is_some() {
+            let _ = tx.send(Event::Interrupted(session.into(), count - 1));
+        }
+    }
+    Ok(stopped)
+}
+
+#[derive(Default)]
+struct Calls {
+    proposals: HashMap<String, (Value, assistant::Plan)>,
+    resolved: std::collections::HashSet<String>,
+}
+impl Turn<'_> {
+    fn result(&self, call: &str, result: Result<Value, String>) -> Result<(), String> {
+        let id = segment(call).map_err(|_| self.lang.t("ask_invalid"))?;
+        let path = format!("{}/turns/{}/tool-calls/{id}/result", self.path, self.id);
+        let success = result.is_ok();
+        let text = match result {
+            Ok(data) => data.to_string(),
+            Err(message) => message,
+        };
+        let body = json!({"success":success,"content":[{"type":"input_text","text":text}]});
+        self.api
+            .request("POST", &path, &body, self.lang)
+            .map(|_| ())
+            .map_err(|_| self.lang.t("review_failed").to_owned())
+    }
+    fn pending(&self, snap: &Value, calls: &mut Calls) -> Result<Vec<Form>, String> {
+        let l = self.lang;
+        if rows(&snap["pending_approvals"])
+            .iter()
+            .any(|a| a["turn_id"] == self.id)
+        {
+            return Err(l.t("ask_approval").into());
+        }
+        let mut forms = self.questions(snap)?;
+        let requests = rows(&snap["pending_dynamic_tool_calls"]);
+        calls
+            .proposals
+            .retain(|_, (call, _)| requests.contains(call));
+        for call in requests
+            .iter()
+            .filter(|v| v["thread_id"] == self.thread && v["turn_id"] == self.id)
+        {
+            let id = field(call, "call_id");
+            segment(id).map_err(|_| l.t("ask_invalid"))?;
+            if calls.resolved.contains(id) {
+                continue;
+            }
+            let key = format!("review/{id}");
+            if let Some(review) = calls.proposals.get(&key).and_then(|(_, p)| p.review()) {
+                forms.push(Form::review(id, review));
+            } else {
+                let result = match assistant::plan(self.api, self.req, call) {
+                    Ok(assistant::Plan::List(items)) => Ok(items),
+                    Ok(plan) => {
+                        let review = plan.review().ok_or_else(|| l.t("review_invalid"))?;
+                        forms.push(Form::review(id, review));
+                        calls.proposals.insert(key, (call.clone(), plan));
+                        continue;
+                    }
+                    Err(e) => Err(
+                        if ["route_invalid", "review_workspace", "review_invalid"]
+                            .iter()
+                            .any(|k| e == l.t(k))
+                        {
+                            e
+                        } else {
+                            l.t("review_failed").into()
+                        },
+                    ),
+                };
+                calls.resolved.insert(id.to_owned());
+                self.result(id, result)?;
+            }
+        }
+        Ok(forms)
+    }
+    fn decide(
+        &self,
+        calls: &mut Calls,
+        key: &str,
+        approved: bool,
+        secret: &str,
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
+        let Some((call, plan)) = calls.proposals.remove(key) else {
+            return Ok(());
+        };
+        let id = field(&call, "call_id");
+        if !calls.resolved.insert(id.to_owned()) {
+            return Ok(());
+        }
+        let l = self.lang;
+        let result = if approved {
+            // Serialize confirmed changes across parallel chats. Revalidate
+            // the pending call and the preview after acquiring the lock.
+            static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = WRITES.lock().map_err(|_| l.t("review_failed"))?;
+            let snap = self.api.request("GET", &self.path, &Value::Null, l)?;
+            if !rows(&snap["pending_dynamic_tool_calls"]).contains(&call)
+                || stop.load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
+            if let Ok(current) = assistant::plan(self.api, self.req, &call)
+                && current.review() == plan.review()
+                && !stop.load(Ordering::Acquire)
+            {
+                let result = plan.execute(self.api, self.req, secret);
+                if result.is_ok() {
+                    let _ = self
+                        .tx
+                        .send(Event::Applied(matches!(plan, assistant::Plan::Model(..))));
+                }
+                result.map_err(|err| {
+                    if err == l.t("route_pending") {
+                        err
+                    } else {
+                        l.t("review_failed").into()
+                    }
+                })
+            } else {
+                Err(l.t("route_conflict").into())
+            }
+        } else {
+            Err(l.t("review_declined").into())
+        };
+        self.result(id, result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replay_reconciles_stream_without_exposing_answers() {
+        let mut out = Output::default();
+        let (tx, rx) = mpsc::channel();
+        out.text(&tx, "m", "agent_message", "你", true);
+        let item = json!({"id":"m","kind":"agent_message","detail":"你好"});
+        out.item(&tx, &item, Lang::En);
+        out.item(&tx, &item, Lang::En);
+        out.item(&tx,&json!({"id":"z","kind":"agent_message","metadata":{"visibility":"internal"},"detail":"secret"}),Lang::En);
+        out.item(&tx,&json!({"id":"t","kind":"tool_call","status":"completed","metadata":{"tool_name":"request_user_input"},"detail":"secret"}),Lang::En);
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0], Event::Text("你".into()));
+        assert_eq!(events[1], Event::Text("好".into()));
+        assert!(!format!("{events:?}").contains("secret"));
+    }
+    #[test]
+    fn client_management_never_enables_shell_or_edits() {
+        for mode in [Mode::Read, Mode::Edit, Mode::Chat, Mode::Yolo] {
+            let r = Request {
+                temporary: false,
+                extra_dirs: vec![],
+                lang: Lang::En,
+                exe: "fixture".into(),
+                cwd: ".".into(),
+                model: "model".into(),
+                mode,
+                effort: Some(Effort::High),
+                session: None,
+                provider: "test".into(),
+                prompt: "test".into(),
+            };
+            let v = settings(&r);
+            assert_eq!(v["allow_shell"], mode == Mode::Yolo);
+            assert_eq!(v["trust_mode"], mode == Mode::Yolo);
+            assert_eq!(v["reasoning_effort"], "high");
+            assert_eq!(v["model_provider"], "test");
+            assert_eq!(rows(&v["dynamic_tools"]).len(), 4);
+            if mode != Mode::Yolo {
+                let tools = rows(&v["allowed_tools"]);
+                assert!(tools.contains(&json!("request_user_input")));
+                assert_eq!(tools.contains(&json!("read")), mode != Mode::Chat);
+                assert_eq!(tools.contains(&json!("write")), mode == Mode::Edit);
+                assert!(!tools.contains(&json!("shell")));
+            }
+        }
+    }
+}

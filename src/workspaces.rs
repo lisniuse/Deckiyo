@@ -14,6 +14,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Workspaces {
+    runtime: Option<Runtime>,
     root: PathBuf,
     sessions: Option<PathBuf>,
     pending: BTreeSet<String>,
@@ -58,6 +59,7 @@ impl Workspaces {
     pub(crate) fn recover(dir: &Path, sessions: Option<PathBuf>) -> Self {
         let mut this = Self {
             root: dir.into(),
+            runtime: None,
             sessions,
             pending: BTreeSet::new(),
             query: String::new(),
@@ -194,14 +196,15 @@ impl Workspaces {
                 continue;
             };
             if path.extension() != Some("json".as_ref())
-                || id.len() != 36
-                || !id.bytes().enumerate().all(|(i, b)| {
-                    if matches!(i, 8 | 13 | 18 | 23) {
-                        b == b'-'
-                    } else {
-                        b.is_ascii_hexdigit()
-                    }
-                })
+                || (!thread_id(id)
+                    && (id.len() != 36
+                        || !id.bytes().enumerate().all(|(i, b)| {
+                            if matches!(i, 8 | 13 | 18 | 23) {
+                                b == b'-'
+                            } else {
+                                b.is_ascii_hexdigit()
+                            }
+                        })))
                 || !plain(&path, false).unwrap_or(false)
             {
                 continue;
@@ -284,6 +287,9 @@ impl Uploads {
 }
 impl Drop for Workspaces {
     fn drop(&mut self) {
+        if let Some(api) = self.runtime.take() {
+            clean_threads(&self.root, &api, true);
+        }
         self.cleanup()
     }
 }
@@ -558,4 +564,83 @@ fn upload_recovery_is_scoped_to_registered_scratch() {
     drop(uploads);
     drop(Uploads::load(root.path()));
     assert!(!dir.exists() && unrelated.is_dir());
+}
+
+type Runtime = crate::manage::runtime::Api;
+fn thread_id(s: &str) -> bool {
+    s.strip_prefix("thr_").is_some_and(hash)
+}
+// Register before the first prompt. After a crash the service may not be
+// available until well after local workspace cleanup has finished.
+pub(crate) fn register_thread(cwd: &Path, thread: &str) -> io::Result<()> {
+    use std::io::Write;
+    let id = name(cwd);
+    let root = cwd
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(ErrorKind::InvalidInput)?;
+    if !hash(&id)
+        || !thread_id(thread)
+        || root.join("workspace").join(&id) != cwd
+        || fs::read(root.join("temporary").join(&id))? != id.as_bytes()
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let dir = root.join("temporary-threads");
+    ensure(&dir)?;
+    let file = dir.join(thread);
+    if plain(&file, false)? && fs::read(&file)? == id.as_bytes() {
+        return Ok(());
+    }
+    let mut f = fs::File::create_new(file)?;
+    f.write_all(id.as_bytes())?;
+    f.sync_all()
+}
+fn clean_threads(root: &Path, api: &Runtime, exiting: bool) {
+    use serde_json::Value;
+    let dir = root.join("temporary-threads");
+    if !plain(&dir, true).unwrap_or(false) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let thread = name(&path);
+        if !thread_id(&thread) || !plain(&path, false).unwrap_or(false) {
+            continue;
+        }
+        let Ok(id) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if !hash(&id) || (!exiting && root.join("temporary").join(&id).exists()) {
+            continue;
+        }
+        let url = format!("threads/{thread}");
+        let request = |method| api.request(method, &url, &Value::Null, crate::Lang::En);
+        let Ok(snap) = request("GET") else { continue };
+        let record = &snap["thread"];
+        let expected = root.join("workspace").join(id);
+        if record["id"] == thread
+            && record["workspace"]
+                .as_str()
+                .is_some_and(|p| identity(Path::new(p)) == identity(&expected))
+            && (record["session_id"].is_null() || record["session_id"] == thread)
+            && request("DELETE")
+                .is_ok_and(|receipt| receipt["deleted"] == true || receipt["deleted"] == thread)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+impl Workspaces {
+    pub fn connected(&mut self, api: Runtime) {
+        if self.root.as_os_str().is_empty() {
+            return;
+        }
+        self.runtime = Some(api.clone());
+        let root = self.root.clone();
+        std::thread::spawn(move || clean_threads(&root, &api, false));
+    }
 }

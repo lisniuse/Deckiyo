@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Answer CodeWhale questions in the original turn, including multiple questions, multiple selections, custom responses and skips. Preserve drafts across concurrent chats.
+- Manage schedules, skills, MCP servers and providers from chat through per-turn dynamic tools. Review changes locally and enter API keys in a separate masked field.
+
 - Add folders to Projects by dropping them on the main window. Keep empty projects across restarts.
 - Open sent attachments from chat bubbles and retain clipboard screenshots with saved chats.
 - Show background-only completion alerts with message previews and links back to the originating chat.

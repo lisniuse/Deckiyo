@@ -7,7 +7,9 @@ use std::{
     sync::mpsc::RecvTimeoutError,
 };
 
+pub(crate) type Connection = std::sync::Arc<std::sync::OnceLock<Option<Api>>>;
 pub struct Server {
+    pub connection: Connection,
     process: TurnProcess,
     pub root: PathBuf,
     pub exe: PathBuf,
@@ -21,6 +23,7 @@ pub enum Event {
 }
 #[derive(Clone)]
 pub struct Api {
+    pub(crate) root: PathBuf,
     base: String,
     auth: String,
     agent: ureq::Agent,
@@ -39,7 +42,13 @@ impl Server {
         getrandom::fill(&mut key).map_err(|_| std::io::Error::other("random"))?;
         let token = key.iter().map(|x| format!("{x:02x}")).collect::<String>();
         let mut cmd = engine::command(exe);
-        cmd.current_dir(root)
+        #[cfg(test)]
+        if let Ok(url) = std::env::var("PILOTDECK_STUB") {
+            assert!(url.starts_with("http://127.0.0.1:"));
+            cmd.arg("--base-url").arg(url);
+        }
+        cmd.arg("--no-project-config")
+            .current_dir(root)
             .args(["app-server", "--http", "--host", "127.0.0.1", "--port", "0"])
             .env("CODEWHALE_RUNTIME_TOKEN", &token)
             .stdin(Stdio::null())
@@ -52,6 +61,9 @@ impl Server {
         let (port_tx, port_rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let ended = tx.clone();
+        let workspace = root.to_owned();
+        let connection = Connection::default();
+        let ready = connection.clone();
         let signal = wake.clone();
         thread::spawn(move || {
             let mut out = BufReader::new(out);
@@ -70,6 +82,7 @@ impl Server {
         });
         thread::spawn(move || {
             let Ok(port) = port_rx.recv_timeout(Duration::from_secs(15)) else {
+                let _ = ready.set(None);
                 let _ = tx.send(Event::Failed);
                 wake.wake();
                 return;
@@ -81,16 +94,19 @@ impl Server {
                 .timeout_global(Some(Duration::from_secs(35)))
                 .build();
             let api = Api {
+                root: workspace,
                 base: format!("http://127.0.0.1:{port}/v1/"),
                 auth: format!("Bearer {token}"),
                 agent: ureq::Agent::new_with_config(config),
             };
+            let _ = ready.set(Some(api.clone()));
             if tx.send(Event::Ready(api)).is_err() {
                 return;
             }
             wake.wake();
         });
         Ok(Self {
+            connection,
             process,
             root: root.into(),
             exe: exe.into(),
@@ -100,6 +116,52 @@ impl Server {
     }
 }
 impl Api {
+    // The agent timeout bounds each subscription. The worker refreshes the
+    // authoritative snapshot and cursor when a subscription ends.
+    pub(crate) fn events(&self, path: &str, seq: u64, turn: String) -> Receiver<V> {
+        let (send, rx) = mpsc::sync_channel(128);
+        let url = format!("{}{path}/events?since_seq={seq}", self.base);
+        let api = self.clone();
+        thread::spawn(move || {
+            let Ok(response) = api
+                .agent
+                .get(&url)
+                .header("Authorization", &api.auth)
+                .header("Accept", "text/event-stream")
+                .call()
+            else {
+                return;
+            };
+            if !response.status().is_success() {
+                return;
+            }
+            let mut reader = BufReader::new(response.into_body().into_reader());
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if !matches!(reader.read_line(&mut line),Ok(n) if n>0) {
+                    break;
+                }
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let Ok(event) = serde_json::from_str::<V>(data) else {
+                    break;
+                };
+                if event["turn_id"] != turn {
+                    continue;
+                }
+                let terminal = matches!(
+                    event["kind"].as_str(),
+                    Some("turn.completed" | "turn.failed" | "turn.interrupted")
+                );
+                if send.send(event).is_err() || terminal {
+                    break;
+                }
+            }
+        });
+        rx
+    }
     pub fn request(&self, method: &str, path: &str, body: &V, l: Lang) -> Result<V, String> {
         let url = format!("{}{path}", self.base);
         let fail = |_| l.t("runtime_error").to_owned();
@@ -114,6 +176,12 @@ impl Api {
                 .delete(&url)
                 .header("Authorization", &self.auth)
                 .call(),
+            "PUT" => self
+                .agent
+                .put(&url)
+                .header("Authorization", &self.auth)
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
             "PATCH" => self
                 .agent
                 .patch(&url)
@@ -130,10 +198,25 @@ impl Api {
         }
         .map_err(fail)?;
         let ok = response.status().is_success();
+        if method == "PUT" && path == "sessions" && ok {
+            // The save receipt also includes the entire conversation, often
+            // with inline images. Only the canonical session ID is needed.
+            #[derive(serde::Deserialize)]
+            struct Saved {
+                session_id: String,
+            }
+            let reader = BufReader::new(response.body_mut().as_reader());
+            let saved: Saved = serde_json::from_reader(reader).map_err(|_| l.t("no_session"))?;
+            return Ok(json!({"session_id":saved.session_id}));
+        }
         let raw = response
             .body_mut()
             .with_config()
-            .limit(8 * 1024 * 1024)
+            .limit(if path.starts_with("threads/") {
+                64 * 1024 * 1024
+            } else {
+                8 * 1024 * 1024
+            })
             .read_to_string()
             .map_err(fail)?;
         let data = serde_json::from_str::<V>(&raw).unwrap_or(V::Null);

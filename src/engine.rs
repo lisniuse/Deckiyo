@@ -1,6 +1,11 @@
 use crate::activity::{Activity, Status, Tool, pretty};
+mod interactive;
 use crate::effort::Effort;
 use crate::i18n::Lang;
+use crate::{
+    manage::runtime::{Api, Connection},
+    questions::{Form, Reply},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -44,6 +49,7 @@ impl Mode {
     }
 }
 pub struct Request {
+    pub temporary: bool,
     pub extra_dirs: Vec<PathBuf>,
     pub lang: Lang,
     pub exe: PathBuf,
@@ -187,6 +193,9 @@ impl Request {
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
+    Applied(bool),
+    Questions(Vec<Form>),
+    AnswerFailed(String),
     Text(String),
     Tool(Tool),
     Thinking(String),
@@ -255,14 +264,31 @@ fn parse(l: Lang, s: &str) -> Option<Event> {
 pub struct Job {
     pub rx: Receiver<Event>,
     stop: Arc<AtomicBool>,
+    pub replies: Sender<Reply>,
 }
 impl Job {
-    pub fn start(req: Request, wake: Option<cpui::Waker>) -> Self {
+    pub fn start(req: Request, api: Option<Connection>, wake: Option<cpui::Waker>) -> Self {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let (replies, input) = mpsc::channel();
         thread::spawn(move || {
-            let stopped = run(req, tx.clone(), &flag).unwrap_or_else(|e| {
+            let result = match api {
+                Some(connection) => loop {
+                    if flag.load(Ordering::Acquire) {
+                        break Ok(true);
+                    }
+                    match connection.get() {
+                        Some(Some(api)) => {
+                            break interactive::run(api, &req, &tx, &flag, &input, wake.as_ref());
+                        }
+                        Some(None) => break Err(req.lang.t("runtime_start_error").into()),
+                        None => thread::sleep(Duration::from_millis(40)),
+                    }
+                },
+                None => run(req, tx.clone(), &flag),
+            };
+            let stopped = result.unwrap_or_else(|e| {
                 let _ = tx.send(Event::Error(e));
                 false
             });
@@ -271,7 +297,7 @@ impl Job {
                 w.wake();
             }
         });
-        Self { rx, stop }
+        Self { rx, stop, replies }
     }
     #[cfg(test)]
     pub fn simulated() -> (Self, Sender<Event>, Arc<AtomicBool>) {
@@ -281,10 +307,14 @@ impl Job {
             Self {
                 rx,
                 stop: stop.clone(),
+                replies: mpsc::channel().0,
             },
             tx,
             stop,
         )
+    }
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
     }
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
@@ -533,6 +563,7 @@ mod tests {
     #[test]
     fn permissions_and_prompt() {
         let r = Request {
+            temporary: false,
             extra_dirs: vec![],
             lang: Lang::En,
             exe: "codewhale.exe".into(),
@@ -579,6 +610,7 @@ mod tests {
 fn full_access_is_explicit() {
     for mode in [Mode::Read, Mode::Edit, Mode::Chat, Mode::Yolo] {
         let req = Request {
+            temporary: false,
             extra_dirs: vec![],
             lang: Lang::En,
             exe: "codewhale".into(),

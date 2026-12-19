@@ -191,6 +191,11 @@ impl Deck {
         let t = ui.theme();
         let busy = self.current_run().is_some();
         let chat = &mut self.data.chats[self.selected.unwrap()];
+        let waiting = chat
+            .live
+            .run
+            .as_ref()
+            .is_some_and(|r| !r.questions.is_empty() && !r.job.stopping());
         let count = chat.turns.len();
         let mut starts = Vec::with_capacity(count);
         let mut recall = false;
@@ -269,7 +274,14 @@ impl Deck {
                                             ui.text(turn.mode.label(l)).text_size(12).muted();
                                         }
                                         ui.spacer();
-                                        if running {
+                                        if running && waiting {
+                                            ui.text(
+                                                chat.live.run.as_ref().unwrap().questions[0]
+                                                    .status(l),
+                                            )
+                                            .text_size(12)
+                                            .text_color(t.ring);
+                                        } else if running {
                                             ui.spinner().size(15);
                                             ui.text(format!(
                                                 "{}  {}{}",
@@ -361,7 +373,16 @@ impl Deck {
             .gap(8)
             .items_center()
             .children(|ui| {
-                self.composer(ui, w, h < 700.);
+                let chat = &mut self.data.chats[self.selected.unwrap()];
+                if waiting
+                    && let Some(run) = &mut chat.live.run
+                    && let Some(form) = run.questions.first_mut()
+                {
+                    self.focused = false;
+                    ui.key(("ask", chat.live.id), |ui| form.draw(ui, &run.job, l, w, h));
+                } else {
+                    self.composer(ui, w, h < 700.);
+                }
             });
     }
 }

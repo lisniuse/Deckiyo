@@ -18,6 +18,7 @@ mod notifications;
 mod outline;
 mod permissions;
 mod preferences;
+mod questions;
 mod routes;
 mod search;
 mod startup;

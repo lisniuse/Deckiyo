@@ -93,13 +93,21 @@ Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths,
 
 Launching PilotDeck again with the same profile brings the existing window forward, including from the tray. Your workspace and unsent draft stay in place.
 
+## Manage CodeWhale from chat
+
+Try “Schedule a weekday project summary. Ask me which time and what to include.” A model with tool support can ask questions, wait for your choices or text, and continue the same turn. Switch chats without losing answers. Skip a question to continue without that answer, or stop the turn to cancel.
+
+PilotDeck supplies four management tools in memory with each interactive turn. You can schedule work, manage skills, manage MCP servers, and set up providers, protocols and models. The model can request limited listings such as names, IDs, activation states and scheduling rules. Review and confirm each change in PilotDeck, including in YOLO mode. Enter keys only in the masked provider field. Ordinary answers are sent to the model and can be kept in CodeWhale history. A provider change applies to new chats.
+
+Interactive turns use the authenticated local CodeWhale service. Chat only keeps file and terminal tools off. Basic chat remains available without the service and for turns that need one-time access to copies of external files. Send management requests separately in those cases. A project skill installation requires the service workspace to match the chat. Tasks created from temporary chats use the service workspace shown in the confirmation.
+
 ## Skills, MCP and scheduled tasks
 
 - **Skills** shows the effective list from the connected service. Offline, you can still search and read project, user and bundled skills. Choose **Connect to manage** for plugin skills, activation, updates and removal.
 - **MCP servers** lets you add HTTP, SSE and local stdio servers, test connections, browse tools and enable or remove servers. Changes go directly to CodeWhale. Supply an environment variable name for bearer authentication.
 - **Scheduled tasks** supports one-time, hourly, daily, weekly and cron schedules. New tasks start paused unless you enable them. You can edit, pause, resume, run once or review past runs.
 
-PilotDeck starts the local CodeWhale service automatically for skill management and schedules. It uses an authenticated loopback connection. **Enabled schedules may run and incur provider charges.** Under **Settings → CodeWhale**, check the service, retry a failed connection or disable automatic startup. MCP management and offline skill browsing work independently. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.
+PilotDeck starts the local CodeWhale service automatically for interactive chats, skill management and schedules. It uses an authenticated loopback connection. **Enabled schedules may run and incur provider charges.** Under **Settings → CodeWhale**, check the service, retry a failed connection or disable automatic startup. MCP management and offline skill browsing work independently. Keep PilotDeck in the tray for background scheduling. Quitting stops the service started by PilotDeck.
 
 Under **Settings → General → Task notifications**, choose a desktop banner and sound independently. Automatic alerts are silent while PilotDeck has focus. In the background, the banner shows a preview of the submitted message. Click it to return to that chat. Banners default to on and sounds to off. Linux sound playback requires a system audio player such as `canberra-gtk-play`, `pw-play` or `paplay`.
 

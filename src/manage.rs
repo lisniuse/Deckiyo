@@ -1,7 +1,8 @@
 //! Task-specific controls over CodeWhale's own skill, MCP and automation stores.
+pub(crate) mod assistant;
 mod editor;
 mod local;
-mod runtime;
+pub(crate) mod runtime;
 mod view;
 
 use super::*;
@@ -25,7 +26,7 @@ fn val<'a>(row: &'a V, key: &str) -> &'a str {
 fn rows(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
-fn segment(id: &str) -> Result<String, ()> {
+pub(crate) fn segment(id: &str) -> Result<String, ()> {
     if id.is_empty()
         || id == "."
         || id == ".."
@@ -68,7 +69,7 @@ pub struct Center {
     exe: PathBuf,
 }
 #[derive(Default)]
-struct Action {
+pub(crate) struct Action {
     verb: &'static str,
     item: V,
     data: V,
@@ -348,6 +349,17 @@ impl Center {
 }
 
 impl Deck {
+    pub(crate) fn chat_connection(&self) -> Option<runtime::Connection> {
+        let server = self.center.runtime.as_ref()?;
+        (server.exe == self.data.exe).then(|| server.connection.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn chat_api(&self) -> Option<Api> {
+        let server = self.center.runtime.as_ref()?;
+        (server.exe == self.data.exe)
+            .then(|| server.api.clone())
+            .flatten()
+    }
     pub fn runtime_status(&self) -> (&'static str, Option<&Path>) {
         match &self.center.runtime {
             Some(r) if r.api.is_some() => ("runtime_connected", Some(&r.root)),
@@ -417,6 +429,7 @@ impl Deck {
                 self.notice = l.t("runtime_start_error").into();
             }
             Some(Event::Ready(api)) => {
+                self.workspaces.connected(api.clone());
                 c.watcher = Some(Watch::new(api.clone(), wake.clone()));
                 c.runtime.as_mut().unwrap().api = Some(api);
                 if matches!(c.current, SKILLS | TASKS) && c.ready() {

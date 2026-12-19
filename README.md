@@ -20,7 +20,7 @@ Open a project, pick up a CodeWhale session, and see which files the agent reads
 
 PilotDeck uses Rust and CPUI to render the interface directly on the CPU. The desktop client ships as one executable with embedded icons, themes and translations. It starts without a WebView or a separate JavaScript runtime. CodeWhale discovery, history scanning and update checks run in the background.
 
-| Windows x64 release build | Measured result |
+| Windows x64 development snapshot (release profile) | Measured result |
 | --- | ---: |
 | Executable size | **13.07 MiB** |
 | Time to a visible main window | **156 ms** median |
@@ -29,7 +29,7 @@ PilotDeck uses Rust and CPUI to render the interface directly on the CPU. The de
 <details>
 <summary>How we measured it</summary>
 
-We measured the unreleased 0.2.0 build on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 141 to 169 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
+We measured an earlier development build of 0.2.0 on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 141 to 169 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
 
 To reproduce the measurement, build in release mode and run [the benchmark](scripts/measure-windows.ps1) in PowerShell 7 on Windows.
 
@@ -129,7 +129,7 @@ Choose a light and a dark theme from 16 built-in palettes. Switch between them i
 
 ## Startup and updates
 
-These controls are available in the development build on `main`. The 0.1.0 release needs a manual upgrade to a build that includes them.
+These controls are available starting with **0.2.0**. If you use 0.1.0, wait for running tasks to finish, quit PilotDeck from the tray, then manually replace the executable with the one from the [0.2.0 release](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.0). Keep your existing `~/.pilot-deck/` folder.
 
 - **Settings → General → Launch PilotDeck at login** starts the app for your account only. It is off by default. Keep the executable in a stable location.
 - **Settings → About** shows the running version and checks GitHub for a newer stable release. Automatic checks run at startup and every 24 hours while the app stays open. You can disable them and still check manually.

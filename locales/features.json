@@ -1,0 +1,74 @@
+{
+  "shell_tool": [
+    "终端工具",
+    "Shell tool"
+  ],
+  "subagents": [
+    "子智能体",
+    "Subagents"
+  ],
+  "web_search": [
+    "联网搜索",
+    "Web search"
+  ],
+  "apply_patch": [
+    "应用补丁",
+    "Apply patches"
+  ],
+  "mcp": [
+    "MCP 服务",
+    "MCP integration"
+  ],
+  "exec_policy": [
+    "执行策略",
+    "Execution policy"
+  ],
+  "vision_model": [
+    "视觉模型",
+    "Vision model"
+  ],
+  "code_mode": [
+    "代码模式",
+    "Code mode"
+  ],
+  "data_host": [
+    "数据处理服务",
+    "Data host"
+  ],
+  "speech_host": [
+    "语音服务",
+    "Speech host"
+  ],
+  "pdf_host": [
+    "PDF 服务",
+    "PDF host"
+  ],
+  "ocr_host": [
+    "文字识别服务",
+    "OCR host"
+  ],
+  "github_host": [
+    "GitHub 服务",
+    "GitHub host"
+  ],
+  "web_search_host": [
+    "网页搜索服务",
+    "Web search host"
+  ],
+  "web_extract_host": [
+    "网页提取服务",
+    "Web extraction host"
+  ],
+  "review_host": [
+    "代码审查服务",
+    "Review host"
+  ],
+  "extension_host": [
+    "扩展服务",
+    "Extension host"
+  ],
+  "plugin_creator": [
+    "插件创建器",
+    "Plugin creator"
+  ]
+}

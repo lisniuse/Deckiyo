@@ -1,0 +1,13 @@
+/target/
+/dist/
+*.pdb
+*.log
+.env
+.env.*
+!.env.example
+.pilot-deck/
+.codewhale/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

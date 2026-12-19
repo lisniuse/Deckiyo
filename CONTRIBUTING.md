@@ -1,0 +1,33 @@
+# Contributing to PilotDeck
+
+Issues and pull requests in English or Simplified Chinese are welcome. PilotDeck is a desktop interface for CodeWhale. If a change depends on a particular CLI version, specify the version and the command or event it exposes.
+
+## Local development
+
+Install Git and stable Rust, then follow the [platform notes](README.md#build-from-source). Run `cargo run --locked` to launch the application. The app uses the current directory as its initial workspace.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --release --locked --all-targets -- -D warnings
+cargo test --release --locked
+```
+
+The default test suite uses synthetic sessions and offscreen CPUI windows. The ignored integration tests depend on a local CodeWhale executable, an isolated configuration, and in some cases a loopback provider. Run only the test you have configured. Keep tests away from personal credentials and live workspaces.
+
+## Where to make changes
+
+| Area | Files |
+| --- | --- |
+| Desktop layout and window lifecycle | `src/main.rs`, `src/chrome.rs`, `src/tray.rs` |
+| Conversations and Markdown | `src/conversation.rs`, `src/markdown_view.rs`, `src/activity.rs` |
+| CLI requests and history | `src/engine.rs`, `src/state.rs`, `src/history.rs` |
+| Settings and providers | `src/preferences.rs`, `src/routes.rs`, `src/hub/` |
+| Interface text | `locales/en.json` and `locales/zh-CN.json` |
+
+Keep UI text in both language catalogs. Preserve the distinction between PilotDeck preferences and changes to the shared CodeWhale configuration.
+
+## Pull requests
+
+Branch from `main` and keep unrelated changes separate. Describe what changed and how you tested it. For UI changes, include a screenshot with synthetic data and check both light and dark themes. For dependency updates, commit `Cargo.lock` and review the third-party notices.
+
+Remove credentials, provider endpoints, private code, and local paths from public reports. Follow the [security policy](SECURITY.md) for sensitive findings. Contributions are distributed under the project's [GPL-3.0-or-later license](LICENSE).

@@ -1,0 +1,280 @@
+//! Native system tray and the close-window policy. Explicit Quit bypasses that policy.
+use crate::{Deck, Lang};
+use cpui::{AppControl, Bitmap, Ui, Waker, Window};
+use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver},
+};
+use tray_icon::{
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloseAction {
+    #[default]
+    Ask,
+    Tray,
+    Exit,
+}
+
+enum Action {
+    Show,
+    Hide,
+    Quit,
+}
+
+struct Tray {
+    _icon: TrayIcon,
+    show: MenuItem,
+    hide: MenuItem,
+    quit: MenuItem,
+    lang: Lang,
+    actions: Receiver<Action>,
+}
+
+#[cfg(target_os = "linux")]
+fn has_tray_host() -> bool {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return false;
+    };
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.kde.StatusNotifierWatcher",
+        "/StatusNotifierWatcher",
+        "org.kde.StatusNotifierWatcher",
+    ) else {
+        return false;
+    };
+    proxy
+        .get_property::<bool>("IsStatusNotifierHostRegistered")
+        .unwrap_or(false)
+}
+
+impl Tray {
+    fn build(logo: &Bitmap, l: Lang, wake: Waker) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        if !has_tray_host() {
+            return None;
+        }
+        let (w, h) = logo.size();
+        let logo = Icon::from_rgba(logo.rgba().to_vec(), w, h).ok()?;
+        let show = MenuItem::with_id("show", l.t("tray_show"), true, None);
+        let hide = MenuItem::with_id("hide", l.t("close_tray"), true, None);
+        let quit = MenuItem::with_id("quit", l.t("tray_quit"), true, None);
+        let menu =
+            Menu::with_items(&[&show, &hide, &PredefinedMenuItem::separator(), &quit]).ok()?;
+        let icon = TrayIconBuilder::new()
+            .with_tooltip("PilotDeck")
+            .with_icon(logo)
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(cfg!(target_os = "macos"))
+            .build()
+            .ok()?;
+        let (tx, actions) = mpsc::channel();
+        let dispatch = move |action| {
+            if tx.send(action).is_ok() {
+                wake.wake();
+            }
+        };
+        let menu_dispatch = dispatch.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |e| match e.id.0.as_str() {
+            "show" => menu_dispatch(Action::Show),
+            "hide" => menu_dispatch(Action::Hide),
+            "quit" => menu_dispatch(Action::Quit),
+            _ => {}
+        })));
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if !cfg!(target_os = "macos")
+                && matches!(
+                    event,
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                )
+            {
+                dispatch(Action::Show);
+            }
+        }));
+        Some(Self {
+            _icon: icon,
+            show,
+            hide,
+            quit,
+            lang: l,
+            actions,
+        })
+    }
+    fn refresh(&mut self, l: Lang, hidden: bool) {
+        if self.lang != l {
+            self.show.set_text(l.t("tray_show"));
+            self.hide.set_text(l.t("close_tray"));
+            self.quit.set_text(l.t("tray_quit"));
+            self.lang = l;
+        }
+        if self.hide.is_enabled() == hidden {
+            self.hide.set_enabled(!hidden);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Desktop {
+    tray: Option<Tray>,
+    pub waker: Option<Waker>,
+    pub hidden: bool,
+    pub exiting: bool,
+    pending: Option<CloseAction>,
+    remember: bool,
+}
+
+impl Deck {
+    pub fn set_close_action(&mut self, action: CloseAction) {
+        let previous = std::mem::replace(&mut self.data.close_action, action);
+        if !self.save_preferences() {
+            self.data.close_action = previous;
+        }
+    }
+    fn exit_app(&mut self) {
+        self.desktop.exiting = true;
+        if let Some(job) = &self.job {
+            job.cancel();
+        }
+    }
+    pub fn request_window_close(&mut self) -> bool {
+        if self.desktop.hidden
+            || self.desktop.exiting
+            || self.data.close_action == CloseAction::Exit
+        {
+            self.exit_app();
+            return self.job.is_none();
+        }
+        self.desktop.pending = Some(self.data.close_action);
+        false
+    }
+    pub fn desktop_update(&mut self, app: &mut AppControl<'_>) {
+        if self.desktop.waker.is_none() {
+            self.desktop.waker = Some(app.waker());
+            self.desktop.tray = Tray::build(&self.logo, self.data.lang, app.waker());
+        }
+        if self.desktop.hidden {
+            self.poll();
+        }
+        let mut intent = app.reopened().then_some(Action::Show);
+        if let Some(tray) = &self.desktop.tray {
+            for action in tray.actions.try_iter() {
+                intent = Some(action);
+                if matches!(intent, Some(Action::Quit)) {
+                    break;
+                }
+            }
+        }
+        match intent {
+            Some(Action::Quit) => self.exit_app(),
+            Some(Action::Show) => {
+                self.desktop.hidden = false;
+                self.desktop.pending = None;
+                if app.windows().contains(&Window::MAIN) {
+                    app.focus_window(Window::MAIN);
+                } else {
+                    app.open_window(Window::MAIN, crate::window_options(self));
+                }
+            }
+            Some(Action::Hide) if !self.desktop.hidden => {
+                self.desktop.pending = Some(CloseAction::Tray);
+                app.focus_window(Window::MAIN);
+            }
+            _ => {}
+        }
+        if (self.desktop.exiting && self.job.is_none())
+            || (app.windows().is_empty() && !self.desktop.hidden)
+        {
+            app.quit();
+        }
+    }
+    pub fn close_dialog(&mut self, ui: &mut Ui<'_>) {
+        use CloseAction::*;
+        let l = self.data.lang;
+        if let Some(tray) = &mut self.desktop.tray {
+            tray.refresh(l, self.desktop.hidden);
+        }
+        let available = self.desktop.tray.is_some() || cfg!(test);
+        let mut choice = None;
+        match self.desktop.pending.take() {
+            Some(Tray) if available => choice = Some(Tray),
+            Some(_) if !ui.is_dialog_open("close-pilotdeck") => {
+                self.desktop.remember = false;
+                ui.open_dialog("close-pilotdeck");
+            }
+            _ => {}
+        }
+        if ui.is_dialog_open("close-pilotdeck") {
+            ui.dialog("close-pilotdeck")
+                .title(l.t("close_heading"))
+                .children(|ui| {
+                    let active = self.job.is_some() || self.hub.busy();
+                    ui.text(l.t(if !available {
+                        "tray_unavailable"
+                    } else if active {
+                        "close_active"
+                    } else {
+                        "close_help"
+                    }))
+                    .w_fill()
+                    .line_height(22)
+                    .muted();
+                    ui.checkbox(&mut self.desktop.remember, l.t("close_remember"));
+                    ui.row().w_fill().gap(8).pt(6).children(|ui| {
+                        if ui.button(l.t("cancel")).ghost().clicked() {
+                            ui.close_dialog("close-pilotdeck");
+                        }
+                        ui.spacer();
+                        if ui.button(l.t("close_exit")).clicked() {
+                            choice = Some(Exit);
+                        }
+                        if ui
+                            .button(l.t("close_tray"))
+                            .primary()
+                            .disabled(!available)
+                            .clicked()
+                        {
+                            choice = Some(Tray);
+                        }
+                    });
+                });
+        }
+        if let Some(action) = choice {
+            if ui.is_dialog_open("close-pilotdeck") {
+                if self.desktop.remember {
+                    self.set_close_action(action);
+                }
+                ui.close_dialog("close-pilotdeck");
+            }
+            match action {
+                Tray => {
+                    self.desktop.hidden = true;
+                    if let Some(tray) = &mut self.desktop.tray {
+                        tray.refresh(l, true);
+                    }
+                    // Wayland cannot hide a mapped surface. Retain the Deck and
+                    // reopen just the native window on the next activation.
+                    if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                        ui.close_window();
+                    } else {
+                        ui.hide_window();
+                    }
+                }
+                Exit => {
+                    self.exit_app();
+                    if self.job.is_none() {
+                        ui.quit();
+                    }
+                }
+                Ask => unreachable!(),
+            }
+        }
+    }
+}

@@ -1,0 +1,259 @@
+use super::*;
+use cpui::Key;
+
+impl Deck {
+    pub fn composer(&mut self, ui: &mut Ui<'_>, w: f32, compact: bool) {
+        let l = self.data.lang;
+        let t = ui.theme();
+        let busy = self.job.is_some();
+        let modal = [
+            "prefs",
+            "close-pilotdeck",
+            "rename-chat",
+            "find",
+            "delete",
+            "edit",
+            "yolo",
+            "default-edit",
+            "default-yolo",
+            "licenses",
+        ]
+        .iter()
+        .any(|s| ui.is_dialog_open(*s));
+        let enter = self.focused
+            && !modal
+            && !busy
+            && ui.input().preedit.is_empty()
+            && !ui.input().shift
+            && ui.input().shortcuts.contains(&Shortcut::new(Key::Enter))
+            && ui.take_key(Key::Enter);
+        let mut send = enter;
+        ui.column()
+            .w(w)
+            .p(12)
+            .rounded(18)
+            .bg(t.surface)
+            .border(1, t.border_strong)
+            .shadow(
+                16,
+                5,
+                t.shadow.alpha(if self.data.dark { 0.18 } else { 0.06 }),
+            )
+            .focus_within(|s| s.border(1, t.ring))
+            .children(|ui| {
+                ui.column().w_fill().px(3).pt(3).pb(9).children(|ui| {
+                    let hint = l.t(if self.selected.is_some() {
+                        "follow_up"
+                    } else {
+                        "placeholder"
+                    });
+                    let field = ui
+                        .textarea(&mut self.draft)
+                        .multiline(if compact { 2 } else { 3 })
+                        .max_rows(if compact { 3 } else { 6 })
+                        .placeholder(format!("{hint}   ·   {}", l.t("keys")))
+                        .aria_label(hint)
+                        .unframed()
+                        .w_fill()
+                        .response();
+                    self.focused = field.focused();
+                    if self.focus && !modal {
+                        ui.focus(&field);
+                        self.focused = true;
+                        self.focus = false;
+                    }
+                });
+                ui.row().w_fill().gap(5).children(|ui| {
+                    if ui
+                        .button(l.t("reference"))
+                        .icon(I::Paperclip)
+                        .icon_only()
+                        .ghost()
+                        .disabled(self.mode() == Mode::Chat)
+                        .tooltip(l.t("reference"))
+                        .clicked()
+                    {
+                        ui.show_file_dialog(
+                            "reference",
+                            FileDialog::open_file()
+                                .title(l.t("reference"))
+                                .directory(&self.data.cwd),
+                        );
+                    }
+                    self.permission_picker(ui, permissions::Scope::Session);
+                    ui.spacer();
+                    self.effort_picker(ui, w);
+                    let mut action_theme = t;
+                    action_theme.radius = t.control_height_lg / 2.;
+                    if !busy {
+                        // The large icon slot is font_size + 3. Keep the arrow at 22/40 of the disc.
+                        action_theme.font_size = t.control_height_lg * 0.55 - 3.;
+                    }
+                    let clicked = ui.with_theme(action_theme, |ui| {
+                        let button = if busy {
+                            ui.button(l.t("stop")).icon(I::Stop).danger()
+                        } else {
+                            ui.button(l.t("send")).icon(&self.send_icon).primary()
+                        };
+                        button
+                            .icon_only()
+                            .large()
+                            .tooltip(l.t(if busy { "stop" } else { "keys" }))
+                            .clicked()
+                    });
+                    if clicked && let Some(j) = &self.job {
+                        j.cancel();
+                    } else if clicked {
+                        if self.draft.trim().is_empty() {
+                            self.focus = true;
+                        }
+                        send = true;
+                    }
+                });
+            });
+        if self.mode() == Mode::Edit {
+            ui.text(l.t("editing")).text_color(t.warning).text_size(12);
+        }
+        if send {
+            if self.missing_cli() || !self.data.exe.is_file() {
+                self.engine_settings(ui);
+                return;
+            }
+            self.send();
+            ui.request_repaint();
+        }
+    }
+    pub fn conversation(&mut self, ui: &mut Ui<'_>, w: f32, h: f32) {
+        let l = self.data.lang;
+        let t = ui.theme();
+        let busy = self.job.is_some();
+        let chat = &mut self.data.chats[self.selected.unwrap()];
+        let count = chat.turns.len();
+        let mut starts = Vec::with_capacity(count);
+        let mut recall = false;
+        let scroll = ui.scroll().fill();
+        let scroll = if busy { scroll.stick_to_end() } else { scroll };
+        let (_, area) = scroll
+            .items_center()
+            .py(outline::TOP)
+            .gap(24)
+            .children_with_response(|ui| {
+                for (idx, turn) in chat.turns.iter_mut().enumerate() {
+                    let running = busy && idx + 1 == count;
+                    ui.key(idx, |ui| {
+                        ui.column().w(w).gap(16).children(|ui| {
+                            let (_, bubble) =
+                                ui.column().w_fill().gap(2).children_with_response(|ui| {
+                                    ui.row().w_fill().justify_end().children(|ui| {
+                                        ui.column()
+                                            .max_w(w * 0.86)
+                                            .px(16)
+                                            .py(12)
+                                            .rounded(14)
+                                            .bg(t.background.mix(
+                                                t.accent,
+                                                if self.data.dark { 0.22 } else { 0.09 },
+                                            ))
+                                            .children(|ui| {
+                                                ui.text(&turn.prompt).line_height(22).selectable();
+                                            });
+                                    });
+                                    if running {
+                                        ui.row().w_fill().justify_end().children(|ui| {
+                                            if self.recalling {
+                                                ui.text(l.t("recall_pending"))
+                                                    .text_size(12)
+                                                    .muted();
+                                            } else if icon(ui, I::Edit, l.t("recall")) {
+                                                recall = true;
+                                            }
+                                        });
+                                    }
+                                });
+                            starts.push(bubble.rect().y);
+                            ui.row().gap(9).w_fill().children(|ui| {
+                                ui.image(&self.logo).size(24, 24);
+                                ui.text("CodeWhale").font_semibold();
+                                ui.text(&turn.model).text_size(12).muted();
+                                if !turn.imported {
+                                    ui.text("·").muted();
+                                    ui.text(turn.mode.label(l)).text_size(12).muted();
+                                }
+                                ui.spacer();
+                                if running {
+                                    ui.spinner().size(15);
+                                    ui.text(format!(
+                                        "{}  {}{}",
+                                        l.t("working"),
+                                        self.started.elapsed().as_secs(),
+                                        l.t("elapsed")
+                                    ))
+                                    .text_size(12)
+                                    .muted();
+                                }
+                            });
+                            turn.activity.draw(ui, &turn.tools, l);
+                            if !turn.answer.is_empty() {
+                                markdown_view::draw(ui, &turn.answer, l);
+                            }
+                            if !turn.error.is_empty() {
+                                ui.text(&turn.error)
+                                    .text_color(t.danger)
+                                    .selectable()
+                                    .w_fill();
+                            }
+                            if !running {
+                                ui.row().w_fill().gap(6).children(|ui| {
+                                    if !turn.answer.is_empty() && icon(ui, I::Copy, l.t("copy")) {
+                                        ui.copy_text(&turn.answer);
+                                        ui.toast(l.t("copied"));
+                                    }
+                                    if icon(ui, I::Edit, l.t("retry")) {
+                                        self.draft = turn.prompt.clone();
+                                        self.focus = true;
+                                    }
+                                    ui.spacer();
+                                    if let Some((a, b)) = turn.usage {
+                                        ui.text(format!(
+                                            "{} {}   ·   {} {} {}",
+                                            l.t("token_in"),
+                                            a,
+                                            l.t("token_out"),
+                                            b,
+                                            l.t("tokens")
+                                        ))
+                                        .muted()
+                                        .text_size(12);
+                                    }
+                                });
+                            }
+                        });
+                    });
+                }
+            });
+        if self.end {
+            ui.scroll_to_end(&area);
+            self.end = false;
+        }
+        ui.key(
+            ("outline", chat.session.as_deref(), chat.stamp, count),
+            |ui| {
+                outline::draw(ui, &area, &chat.turns, &starts, l, busy);
+            },
+        );
+        if recall && let Some(job) = &self.job {
+            self.recalling = true;
+            job.cancel();
+            ui.request_repaint();
+        }
+        ui.column()
+            .w(w)
+            .pt(6)
+            .pb(15)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                self.composer(ui, w, h < 700.);
+            });
+    }
+}

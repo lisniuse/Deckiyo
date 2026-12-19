@@ -1,0 +1,13 @@
+# Changelog
+
+## [0.1.0](https://github.com/lisniuse/PilotDeck/releases/tag/v0.1.0) — 2026-12-19
+
+First public release.
+
+- Resume CodeWhale conversations from a project tree and jump between turns in long chats.
+- Read streaming Markdown, expand tool activity, and withdraw a running request for editing.
+- Choose a model, reasoning effort, and permissions for the current conversation.
+- Manage providers and CodeWhale settings, run commands, and open an interactive terminal.
+- Choose from 16 themes and switch between English and Simplified Chinese. New installations start in English.
+- Keep tasks running in the system tray and remember how the window should close.
+- Check the installed CodeWhale version and find a download when the CLI is missing.

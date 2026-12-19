@@ -1,0 +1,79 @@
+<p align="center">
+  <img src="assets/pilot.svg" width="76" alt="PilotDeck 图标">
+</p>
+
+<h1 align="center">PilotDeck</h1>
+
+<p align="center"><strong>为 CodeWhale 编程智能体打造的原生桌面客户端</strong></p>
+
+<p align="center">
+  <a href="README.md">English</a> · 简体中文 ·
+  <a href="https://github.com/lisniuse/PilotDeck/releases">下载</a> ·
+  <a href="docs/guide.zh-CN.md">使用指南</a>
+</p>
+
+打开项目，接着上次的 CodeWhale 会话继续工作。你可以在同一个窗口里阅读回复、查看智能体读写了哪些文件、管理模型，或打开终端执行命令。PilotDeck 支持 Windows、macOS 和 Linux。
+
+![深色主题下的项目会话树、工具调用、Markdown 表格与代码块](docs/screenshots/chat-zh.png)
+
+## 快速开始
+
+1. 从 [PilotDeck 发布页](https://github.com/lisniuse/PilotDeck/releases) 下载对应平台的版本，或者[从源码构建](#从源码构建)。
+2. 首次启动默认使用英文。点击左下角齿轮，在 **Settings → General → Language** 中选择「简体中文」。
+3. 安装 [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases)。PilotDeck 会从 `PATH` 和常用安装目录查找程序。若未找到，可以在「设置 → CodeWhale」中下载，解压后选择可执行文件并保存路径。
+4. 打开「设置 → 通用 → 供应商与模型」，确认要使用的供应商和模型。这里保存的修改会更新 CodeWhale 自己的配置。需要交互登录时，请使用「交互终端」。
+5. 在标题栏选择项目文件夹。建议先用「只读分析」问一句「这个项目在哪里加载配置？」然后展开工具调用，查看智能体读取了哪些文件。
+
+每个平台只需要一个 PilotDeck 可执行文件。CodeWhale 作为独立引擎运行，本版使用 `0.10.5` 做了集成测试。已安装 CodeWhale 的用户可以沿用已有配置和凭据。
+
+![浅色主题首页，可按工作区浏览历史会话，在发送按钮旁选择模型](docs/screenshots/home-zh.png)
+
+## 日常使用
+
+| 想做什么 | 如何操作 |
+| --- | --- |
+| 继续之前的会话 | 在「最近会话」中展开项目，选择会话即可回到原工作区，使用原会话 ID 续聊。 |
+| 阅读长回复 | 回复以 Markdown 流式显示。展开工具调用或引擎提供的思考过程，点击聊天区边缘的短横线跳转到对应轮次。 |
+| 切换模型和思考强度 | 点击发送按钮旁的模型名称，在同一弹层选择模型并调节滑杆。∞ 对应 CodeWhale 的自动档。 |
+| 修改正在处理的消息 | 点击用户气泡下的铅笔，停止任务并把原文退回输入框。已有草稿会保留在原文下方。 |
+| 执行命令 | 在「命令」里填写参数，也可以打开「交互终端」使用斜杠命令、审批和其他交互流程。 |
+| 在后台继续运行 | 关闭窗口时选择「最小化到托盘」。勾选「记住我的选择」后，仍可在「设置 → 通用」中修改。 |
+
+按 **Enter** 发送，**Shift + Enter** 换行。**Ctrl + N** 新建会话，**Ctrl + K** 搜索，**Ctrl + O** 打开工作区，**Ctrl + ,** 打开设置。macOS 使用 **Command** 代替 Ctrl。
+
+## 界面与个性化
+
+从 16 套内置主题中分别选定一套浅色和深色主题，点击标题栏图标即可切换。PilotDeck 会保留你选择的语言、主题和侧边栏宽度。
+
+| 通用设置 | 外观 |
+| --- | --- |
+| ![语言、默认权限、供应商与关闭窗口行为](docs/screenshots/settings-zh.png) | ![八套浅色主题和八套深色主题](docs/screenshots/themes-zh.png) |
+
+## 权限与本地数据
+
+首次使用默认开启「只读分析」。在「设置 → 通用」调整所有会话的默认权限，或在输入框临时切换当前会话的权限。交互终端使用 CodeWhale 自己的权限设置。
+
+> [!WARNING]
+> 「完全访问（YOLO）」会跳过审批并关闭 CodeWhale 沙箱，允许以当前系统账户的权限运行命令、修改工作区外的文件。设为默认权限后，所有工作区的新会话和恢复的会话都会使用该权限。
+
+- 偏好、明文聊天记录和会话别名保存在 `~/.pilot-deck/`。请妥善保管这个目录。工具读取的文件内容可能会发送给你配置的模型供应商。
+- 右键重命名或删除只影响 PilotDeck 的本地记录。移除文件夹分组会保留磁盘文件和 CodeWhale 原始会话。
+- 撤回消息会停止当前任务。已执行的操作无法自动回滚，已由 CodeWhale 保存或发出的内容也无法撤销。
+
+## 从源码构建
+
+安装 Git、稳定版 Rust 和 Cargo。Windows 需要 MSVC 与 Windows SDK，macOS 需要 Xcode Command Line Tools。Linux 需要 X11 或 Wayland 桌面环境和系统字体，托盘功能需要桌面支持 StatusNotifier。
+
+```sh
+git clone https://github.com/lisniuse/PilotDeck.git
+cd PilotDeck
+cargo build --release --locked
+```
+
+Windows 运行 `target/release/pilotdeck.exe`，macOS 和 Linux 运行 `target/release/pilotdeck`。启动时可将工作区路径作为第一个参数传入。
+
+更多内容见[使用指南](docs/guide.zh-CN.md)、[贡献说明](CONTRIBUTING.md)、[安全问题反馈](SECURITY.md)和[更新日志](CHANGELOG.md)。
+
+## 许可与致谢
+
+PilotDeck 是独立的开源项目，采用 [GPL-3.0-or-later](LICENSE) 许可。桌面界面使用 [CPUI](https://github.com/DEEIX-AI/cpui) 构建，内置主题配色改编自 [Winc](https://github.com/DEEIX-AI/Winc)。详见[项目声明](NOTICE)和[第三方许可](licenses/)。[CodeWhale](https://github.com/codewhale-hq/CodeWhale) 引擎由其上游项目独立维护和分发。

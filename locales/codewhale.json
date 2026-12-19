@@ -1,0 +1,905 @@
+{
+ "provider": [
+  "models",
+  "模型服务商",
+  "Model provider",
+  "选择发送请求的服务商",
+  "Choose the provider that receives requests"
+ ],
+ "model": [
+  "models",
+  "当前模型",
+  "Model",
+  "用于新对话的模型，须与服务商匹配",
+  "Use a model supported by this provider"
+ ],
+ "reasoning_effort": [
+  "models",
+  "推理强度",
+  "Reasoning effort",
+  "可用级别取决于所选模型",
+  "Available levels depend on the model"
+ ],
+ "default_model": [
+  "models",
+  "默认模型",
+  "Default model",
+  "",
+  ""
+ ],
+ "default_provider": [
+  "models",
+  "默认服务商",
+  "Default provider",
+  "",
+  ""
+ ],
+ "fast_model": [
+  "models",
+  "快速模型",
+  "Fast model",
+  "",
+  ""
+ ],
+ "enabled_models": [
+  "models",
+  "已启用模型",
+  "Enabled models",
+  "",
+  ""
+ ],
+ "pinned_models": [
+  "models",
+  "置顶模型",
+  "Pinned models",
+  "",
+  ""
+ ],
+ "provider_models": [
+  "models",
+  "服务商模型列表",
+  "Provider models",
+  "",
+  ""
+ ],
+ "base_url": [
+  "models",
+  "接口地址",
+  "API endpoint",
+  "",
+  ""
+ ],
+ "provider_url": [
+  "models",
+  "服务商地址",
+  "Provider URL",
+  "",
+  ""
+ ],
+ "context_window": [
+  "models",
+  "模型上下文长度",
+  "Model context window",
+  "",
+  ""
+ ],
+ "effective_context_window": [
+  "models",
+  "实际上下文长度",
+  "Effective context window",
+  "",
+  ""
+ ],
+ "fleet.exec.max_spawn_depth": [
+  "models",
+  "子任务最大嵌套层数",
+  "Maximum task depth",
+  "",
+  ""
+ ],
+ "allow_shell": [
+  "access",
+  "允许执行终端命令",
+  "Allow shell commands",
+  "允许 CodeWhale 调用命令行工具，仍遵循审批策略",
+  "Shell tool calls remain subject to approvals"
+ ],
+ "approval_policy": [
+  "access",
+  "操作审批策略",
+  "Approval policy",
+  "决定哪些操作需要先征得你的同意",
+  "Choose which actions require permission"
+ ],
+ "permission_posture": [
+  "access",
+  "默认权限模式",
+  "Default permissions",
+  "应用到 CodeWhale 的新交互会话",
+  "Used for new interactive sessions"
+ ],
+ "default_mode": [
+  "access",
+  "默认工作模式",
+  "Default mode",
+  "选择直接执行任务或先制定计划",
+  "Start by working on tasks or planning them"
+ ],
+ "sandbox_mode": [
+  "access",
+  "沙箱模式",
+  "Sandbox mode",
+  "限制工具可访问的范围，实际隔离取决于系统",
+  "Isolation depends on operating system support"
+ ],
+ "workspace_follow_symlinks": [
+  "access",
+  "跟随符号链接",
+  "Follow symbolic links",
+  "浏览工作区时进入链接指向的位置",
+  "Follow linked paths while browsing"
+ ],
+ "approval_mode": [
+  "access",
+  "当前审批模式",
+  "Current approval mode",
+  "",
+  ""
+ ],
+ "sandbox_details": [
+  "access",
+  "沙箱详情",
+  "Sandbox details",
+  "",
+  ""
+ ],
+ "managed_allow_shell": [
+  "access",
+  "管理员的终端策略",
+  "Managed shell policy",
+  "",
+  ""
+ ],
+ "managed_approval_policy": [
+  "access",
+  "管理员的审批策略",
+  "Managed approval policy",
+  "",
+  ""
+ ],
+ "external_credentials.openai-codex": [
+  "access",
+  "Codex 外部凭据授权",
+  "External Codex credentials",
+  "",
+  ""
+ ],
+ "external_credentials.xai": [
+  "access",
+  "xAI 外部凭据授权",
+  "External xAI credentials",
+  "",
+  ""
+ ],
+ "theme": [
+  "display",
+  "终端主题",
+  "Terminal theme",
+  "只影响 CodeWhale 终端，桌面配色在左下角设置中调整",
+  "For CodeWhale TUI only. Change the desktop theme in Settings"
+ ],
+ "locale": [
+  "display",
+  "终端语言",
+  "Terminal language",
+  "",
+  ""
+ ],
+ "background_color": [
+  "display",
+  "终端背景色",
+  "Terminal background",
+  "",
+  ""
+ ],
+ "show_thinking": [
+  "display",
+  "显示思考内容",
+  "Show thinking",
+  "仅在模型提供相关内容时显示",
+  "Shown when supported by the model"
+ ],
+ "thinking_default_expanded": [
+  "display",
+  "默认展开思考内容",
+  "Expand thinking by default",
+  "",
+  ""
+ ],
+ "thinking_highlight": [
+  "display",
+  "高亮思考内容",
+  "Highlight thinking",
+  "",
+  ""
+ ],
+ "thinking_preview_lines": [
+  "display",
+  "思考预览行数",
+  "Thinking preview lines",
+  "",
+  ""
+ ],
+ "show_tool_details": [
+  "display",
+  "显示工具调用详情",
+  "Show tool details",
+  "",
+  ""
+ ],
+ "tool_collapse": [
+  "display",
+  "工具输出显示方式",
+  "Tool output layout",
+  "",
+  ""
+ ],
+ "inline_diffs": [
+  "display",
+  "行内代码差异",
+  "Inline diffs",
+  "",
+  ""
+ ],
+ "transcript_spacing": [
+  "display",
+  "消息间距",
+  "Message spacing",
+  "",
+  ""
+ ],
+ "calm_mode": [
+  "display",
+  "简洁模式",
+  "Calm mode",
+  "减少交互界面的视觉干扰",
+  "Reduce visual distractions"
+ ],
+ "contextual_tips": [
+  "display",
+  "显示上下文提示",
+  "Contextual tips",
+  "",
+  ""
+ ],
+ "pin_last_prompt": [
+  "display",
+  "固定最近一次提问",
+  "Pin the last prompt",
+  "",
+  ""
+ ],
+ "help_expand_groups": [
+  "display",
+  "自动展开帮助分组",
+  "Expand help groups",
+  "",
+  ""
+ ],
+ "cost_currency": [
+  "display",
+  "费用显示货币",
+  "Cost currency",
+  "",
+  ""
+ ],
+ "fancy_animations": [
+  "display",
+  "启用动画效果",
+  "Animate transitions",
+  "",
+  ""
+ ],
+ "low_motion": [
+  "display",
+  "减少动态效果",
+  "Reduce motion",
+  "",
+  ""
+ ],
+ "focus_texture": [
+  "display",
+  "焦点背景效果",
+  "Focus texture",
+  "",
+  ""
+ ],
+ "pet_mode": [
+  "display",
+  "显示鲸鱼伙伴",
+  "Show whale companion",
+  "",
+  ""
+ ],
+ "whale_name": [
+  "display",
+  "鲸鱼名称",
+  "Whale name",
+  "",
+  ""
+ ],
+ "whale_color": [
+  "display",
+  "鲸鱼颜色",
+  "Whale color",
+  "",
+  ""
+ ],
+ "status_indicator": [
+  "display",
+  "状态指示器",
+  "Status indicator",
+  "",
+  ""
+ ],
+ "synchronized_output": [
+  "display",
+  "同步刷新终端",
+  "Synchronized terminal output",
+  "",
+  ""
+ ],
+ "tool_collapse_mode": [
+  "display",
+  "工具折叠模式",
+  "Tool collapse mode",
+  "",
+  ""
+ ],
+ "composer_multiline_mode": [
+  "input",
+  "多行输入",
+  "Multiline input",
+  "在终端输入框中编辑多行消息",
+  "Compose longer messages in the terminal"
+ ],
+ "composer_border": [
+  "input",
+  "显示输入框边框",
+  "Composer border",
+  "",
+  ""
+ ],
+ "composer_density": [
+  "input",
+  "输入框密度",
+  "Composer density",
+  "",
+  ""
+ ],
+ "composer_vim_mode": [
+  "input",
+  "输入键位",
+  "Editing keymap",
+  "",
+  ""
+ ],
+ "paste_burst_detection": [
+  "input",
+  "识别快速粘贴",
+  "Detect paste bursts",
+  "",
+  ""
+ ],
+ "bracketed_paste": [
+  "input",
+  "启用括号粘贴模式",
+  "Bracketed paste",
+  "区分手动输入与一次粘贴的内容",
+  "Distinguish pasted text from typed input"
+ ],
+ "mention_menu_behavior": [
+  "input",
+  "文件引用方式",
+  "File mentions",
+  "",
+  ""
+ ],
+ "mention_menu_limit": [
+  "input",
+  "候选文件上限",
+  "Maximum suggestions",
+  "",
+  ""
+ ],
+ "mention_walk_depth": [
+  "input",
+  "搜索目录深度",
+  "Directory search depth",
+  "",
+  ""
+ ],
+ "auto_compact": [
+  "history",
+  "自动压缩上下文",
+  "Auto-compact context",
+  "接近上下文上限时整理较早的消息",
+  "Condense older messages near the context limit"
+ ],
+ "auto_compact_threshold_percent": [
+  "history",
+  "压缩触发比例",
+  "Compaction threshold",
+  "上下文使用量达到此比例时触发",
+  "Start at this percentage of the context window"
+ ],
+ "session_auto_resume": [
+  "history",
+  "自动继续上次会话",
+  "Resume last session",
+  "",
+  ""
+ ],
+ "max_history": [
+  "history",
+  "历史记录上限",
+  "History limit",
+  "",
+  ""
+ ],
+ "max_input_history": [
+  "history",
+  "输入历史上限",
+  "Input history limit",
+  "",
+  ""
+ ],
+ "effective_auto_compact": [
+  "history",
+  "实际压缩策略",
+  "Effective compaction policy",
+  "",
+  ""
+ ],
+ "chrome_density": [
+  "layout",
+  "界面密度",
+  "Interface density",
+  "",
+  ""
+ ],
+ "context_panel": [
+  "layout",
+  "显示上下文面板",
+  "Show context panel",
+  "",
+  ""
+ ],
+ "sessions_rail": [
+  "layout",
+  "显示会话侧栏",
+  "Show sessions rail",
+  "",
+  ""
+ ],
+ "rail_panel": [
+  "layout",
+  "侧栏默认面板",
+  "Default rail panel",
+  "",
+  ""
+ ],
+ "work_surface_placement": [
+  "layout",
+  "工作面板位置",
+  "Work surface position",
+  "",
+  ""
+ ],
+ "work_surface_side_width": [
+  "layout",
+  "侧面板宽度",
+  "Side panel width",
+  "",
+  ""
+ ],
+ "work_surface_top_height": [
+  "layout",
+  "顶部面板高度",
+  "Top panel height",
+  "",
+  ""
+ ],
+ "notifications.condition": [
+  "alerts",
+  "发送通知的时机",
+  "Notify when",
+  "按终端焦点状态决定是否提醒",
+  "Control notifications based on terminal focus"
+ ],
+ "notifications.method": [
+  "alerts",
+  "通知方式",
+  "Notification method",
+  "",
+  ""
+ ],
+ "notifications.quiet": [
+  "alerts",
+  "静默通知",
+  "Quiet notifications",
+  "",
+  ""
+ ],
+ "notifications.include_summary": [
+  "alerts",
+  "在通知中显示摘要",
+  "Include summary",
+  "可能在系统通知中显示对话内容",
+  "May show conversation content in notifications"
+ ],
+ "notifications.threshold_secs": [
+  "alerts",
+  "通知时间阈值",
+  "Notification threshold",
+  "",
+  ""
+ ],
+ "notifications.events.turn-complete": [
+  "alerts",
+  "回复完成",
+  "Response completed",
+  "",
+  ""
+ ],
+ "notifications.events.approval-needed": [
+  "alerts",
+  "需要审批",
+  "Approval needed",
+  "",
+  ""
+ ],
+ "notifications.events.elevation-needed": [
+  "alerts",
+  "需要提升权限",
+  "Elevation needed",
+  "",
+  ""
+ ],
+ "notifications.events.input-needed": [
+  "alerts",
+  "等待用户输入",
+  "Input requested",
+  "",
+  ""
+ ],
+ "notifications.events.model-notify": [
+  "alerts",
+  "模型主动提醒",
+  "Model notifications",
+  "",
+  ""
+ ],
+ "notifications.events.subagent-terminal": [
+  "alerts",
+  "子智能体运行结束",
+  "Subagent finished",
+  "",
+  ""
+ ],
+ "notifications.subagent_completion": [
+  "alerts",
+  "子智能体完成提醒",
+  "Subagent alerts",
+  "",
+  ""
+ ],
+ "notifications.sound": [
+  "alerts",
+  "通知声音",
+  "Notification sound",
+  "",
+  ""
+ ],
+ "notifications.sound_file": [
+  "alerts",
+  "自定义音频文件",
+  "Custom sound file",
+  "",
+  ""
+ ],
+ "notifications.completion_sound": [
+  "alerts",
+  "完成提示音",
+  "Completion sound",
+  "",
+  ""
+ ],
+ "notifications.event_sound.enabled": [
+  "alerts",
+  "播放事件声音",
+  "Play event sounds",
+  "",
+  ""
+ ],
+ "notifications.event_sound.events": [
+  "alerts",
+  "触发声音的事件",
+  "Audible events",
+  "",
+  ""
+ ],
+ "notifications.event_sound.min_interval_ms": [
+  "alerts",
+  "提示音最短间隔",
+  "Minimum sound interval",
+  "",
+  ""
+ ],
+ "notifications.event_sound.quiet": [
+  "alerts",
+  "静音事件提示",
+  "Mute event sounds",
+  "",
+  ""
+ ],
+ "telemetry": [
+  "network",
+  "使用情况报告",
+  "Usage reporting",
+  "是否向 CodeWhale 发送汇总使用统计",
+  "Share aggregate usage statistics with CodeWhale"
+ ],
+ "stream.connect_timeout_secs": [
+  "network",
+  "连接超时",
+  "Connection timeout",
+  "",
+  ""
+ ],
+ "stream.open_timeout_secs": [
+  "network",
+  "等待响应超时",
+  "Stream open timeout",
+  "",
+  ""
+ ],
+ "stream.chunk_timeout_secs": [
+  "network",
+  "数据块超时",
+  "Chunk timeout",
+  "",
+  ""
+ ],
+ "stream.max_duration_secs": [
+  "network",
+  "最长响应时间",
+  "Maximum stream duration",
+  "",
+  ""
+ ],
+ "stream.max_content_mb": [
+  "network",
+  "最大响应大小",
+  "Maximum response size",
+  "",
+  ""
+ ],
+ "stream.max_resumes": [
+  "network",
+  "恢复连接次数上限",
+  "Maximum resumes",
+  "",
+  ""
+ ],
+ "stream.max_stream_errors": [
+  "network",
+  "流错误次数上限",
+  "Stream error limit",
+  "",
+  ""
+ ],
+ "stream.max_transparent_retries": [
+  "network",
+  "自动重试次数上限",
+  "Automatic retry limit",
+  "",
+  ""
+ ],
+ "stream.open_retries": [
+  "network",
+  "建立连接重试次数",
+  "Open retries",
+  "",
+  ""
+ ],
+ "stream.unknown_outcome_retries": [
+  "network",
+  "结果未知时重试次数",
+  "Retries for unknown outcomes",
+  "",
+  ""
+ ],
+ "stream.force_http1": [
+  "network",
+  "强制使用 HTTP/1",
+  "Force HTTP/1",
+  "",
+  ""
+ ],
+ "stream.http2_keep_alive_interval_secs": [
+  "network",
+  "HTTP/2 保活间隔",
+  "HTTP/2 keepalive interval",
+  "",
+  ""
+ ],
+ "stream.http2_keep_alive_timeout_secs": [
+  "network",
+  "HTTP/2 保活超时",
+  "HTTP/2 keepalive timeout",
+  "",
+  ""
+ ],
+ "stream.tcp_keepalive_secs": [
+  "network",
+  "TCP 保活间隔",
+  "TCP keepalive interval",
+  "",
+  ""
+ ],
+ "stream_chunk_timeout_secs": [
+  "network",
+  "旧版数据块超时",
+  "Legacy chunk timeout",
+  "",
+  ""
+ ],
+ "mcp_config_path": [
+  "extensions",
+  "MCP 配置文件",
+  "MCP configuration file",
+  "",
+  ""
+ ],
+ "mcp_open": [
+  "extensions",
+  "MCP 服务列表",
+  "MCP servers",
+  "",
+  ""
+ ],
+ "mcp_diagnose": [
+  "extensions",
+  "检查 MCP 配置",
+  "Validate MCP configuration",
+  "",
+  ""
+ ],
+ "mcp_reconnect": [
+  "extensions",
+  "重新连接 MCP",
+  "Reconnect MCP",
+  "",
+  ""
+ ],
+ "plugins_open": [
+  "extensions",
+  "已安装插件",
+  "Installed plugins",
+  "",
+  ""
+ ],
+ "agents": [
+  "extensions",
+  "智能体配置",
+  "Agent profiles",
+  "",
+  ""
+ ],
+ "features.apply_patch": [
+  "extensions",
+  "应用补丁",
+  "Apply patches",
+  "",
+  ""
+ ],
+ "features.exec_policy": [
+  "extensions",
+  "执行策略",
+  "Execution policy",
+  "",
+  ""
+ ],
+ "features.mcp": [
+  "extensions",
+  "MCP 服务",
+  "MCP support",
+  "",
+  ""
+ ],
+ "features.subagents": [
+  "extensions",
+  "子智能体",
+  "Subagents",
+  "",
+  ""
+ ],
+ "features.vision_model": [
+  "extensions",
+  "视觉模型",
+  "Vision model",
+  "",
+  ""
+ ],
+ "features.web_search": [
+  "extensions",
+  "联网搜索",
+  "Web search",
+  "",
+  ""
+ ],
+ "account_preferences_notice_shown": [
+  "other",
+  "已显示账户偏好提示",
+  "Account notice shown",
+  "",
+  ""
+ ],
+ "behavioral_tip_impressions": [
+  "other",
+  "使用提示展示记录",
+  "Tip impressions",
+  "",
+  ""
+ ],
+ "feature_intro_shown": [
+  "other",
+  "已显示功能介绍",
+  "Introduction shown",
+  "",
+  ""
+ ],
+ "footer_hint_uses": [
+  "other",
+  "页脚提示使用记录",
+  "Footer hint usage",
+  "",
+  ""
+ ],
+ "goal_command": [
+  "other",
+  "会话目标",
+  "Session goal",
+  "",
+  ""
+ ],
+ "operate_deprecation_shown": [
+  "other",
+  "已显示操作弃用提示",
+  "Operate notice shown",
+  "",
+  ""
+ ],
+ "work_surface_bottom_migrated": [
+  "other",
+  "已迁移底部面板",
+  "Bottom panel migrated",
+  "",
+  ""
+ ],
+ "workflow": [
+  "other",
+  "工作流状态",
+  "Workflow status",
+  "",
+  ""
+ ],
+ "yolo_deprecation_shown": [
+  "other",
+  "已显示旧权限模式提示",
+  "Legacy access notice shown",
+  "",
+  ""
+ ]
+}

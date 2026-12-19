@@ -1,0 +1,818 @@
+//! Read CodeWhale snapshots. Tool details stay in memory and are never serialized.
+use super::state::{Chat, Deck, Turn, short};
+use crate::activity::{Activity, Status, Tool, pretty};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::UNIX_EPOCH,
+};
+#[derive(Deserialize)]
+struct Snapshot {
+    metadata: Metadata,
+    messages: Vec<Message>,
+}
+#[derive(Deserialize)]
+struct Metadata {
+    id: String,
+    workspace: PathBuf,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    model_provider_id: String,
+    #[serde(default)]
+    spawn_depth: u32,
+    #[serde(default)]
+    archived: bool,
+}
+#[derive(Deserialize)]
+struct Message {
+    role: String,
+    #[serde(default)]
+    content: Vec<Part>,
+}
+#[derive(Deserialize)]
+struct Part {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    tool_use_id: Option<String>,
+    #[serde(default)]
+    execution_id: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    input: serde_json::Value,
+    #[serde(default)]
+    content: serde_json::Value,
+    #[serde(default)]
+    is_error: bool,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    visibility: Option<String>,
+    #[serde(default)]
+    redacted: bool,
+}
+fn visible(text: &str) -> bool {
+    let t = text.trim_start();
+    !t.is_empty()
+        && ![
+            "<turn_meta>",
+            "<codewhale:",
+            "<system-reminder>",
+            "<environment_context>",
+            "<permissions instructions>",
+            "<runtime_context>",
+        ]
+        .iter()
+        .any(|tag| t.starts_with(tag))
+}
+fn parse(path: &Path) -> Option<Chat> {
+    let stat = fs::symlink_metadata(path).ok()?;
+    if !stat.is_file() {
+        return None;
+    }
+    let snap: Snapshot =
+        serde_json::from_reader(std::io::BufReader::new(fs::File::open(path).ok()?)).ok()?;
+    let m = snap.metadata;
+    if m.archived
+        || m.spawn_depth > 0
+        || m.id.len() < 8
+        || !m.id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        || path.file_stem()?.to_str()? != m.id
+        || !m.workspace.is_absolute()
+    {
+        return None;
+    }
+    let mut turns: Vec<Turn> = Vec::new();
+    for mut msg in snap.messages {
+        msg.content.retain(|b| {
+            !b.redacted
+                && !matches!(
+                    b.visibility.as_deref(),
+                    Some("internal" | "hidden" | "private")
+                )
+        });
+        if !matches!(msg.role.as_str(), "assistant" | "user") {
+            continue;
+        }
+        let text = msg
+            .content
+            .iter()
+            .filter(|b| b.kind == "text")
+            .filter_map(|b| b.text.as_deref())
+            .filter(|t| visible(t))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if msg.role == "user" {
+            if let Some(turn) = turns.last_mut() {
+                for b in msg.content.into_iter().filter(|b| b.kind == "tool_result") {
+                    let Some(id) = b
+                        .execution_id
+                        .into_iter()
+                        .chain(b.tool_use_id)
+                        .filter(|id| !id.is_empty())
+                        .find(|id| turn.activity.tools.iter().any(|t| &t.id == id))
+                    else {
+                        continue;
+                    };
+                    turn.activity.append(Tool {
+                        id,
+                        output: pretty(b.content),
+                        ms: b.duration_ms,
+                        status: if b.is_error {
+                            Status::Failed
+                        } else {
+                            Status::Success
+                        },
+                        ..Default::default()
+                    });
+                }
+            }
+            if !text.is_empty() {
+                turns.push(Turn {
+                    prompt: text,
+                    model: m.model.clone(),
+                    imported: true,
+                    ..Default::default()
+                });
+            }
+        } else if let Some(turn) = turns.last_mut() {
+            for b in msg.content {
+                match b.kind.as_str() {
+                    "tool_use" => {
+                        if let Some(name) = b.name {
+                            turn.tools.push(name.clone());
+                            turn.activity.append(Tool::start(
+                                b.execution_id.or(b.id).unwrap_or_default(),
+                                name,
+                                b.input,
+                            ));
+                        }
+                    }
+                    "thinking" => {
+                        if let Some(thought) = b.thinking.filter(|s| visible(s)) {
+                            if !turn.activity.thinking.is_empty() {
+                                turn.activity.thinking.push_str("\n\n");
+                            }
+                            turn.activity.thinking.push_str(&thought);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !text.is_empty() {
+                if !turn.answer.is_empty() {
+                    turn.answer.push_str("\n\n");
+                }
+                turn.answer.push_str(&text);
+            }
+        }
+    }
+    for turn in &mut turns {
+        turn.activity.finish(false);
+    }
+    let first = turns.first()?;
+    let title = m
+        .title
+        .filter(|s| visible(s) && s != "(unnamed)")
+        .unwrap_or_else(|| short(first.prompt.lines().next().unwrap_or_default(), 70));
+    let stamp = stat
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis() as u64;
+    Some(Chat {
+        title,
+        cwd: m.workspace,
+        session: Some(m.id),
+        turns,
+        provider: m.model_provider_id,
+        stamp,
+        external: true,
+    })
+}
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("CODEWHALE_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".codewhale")))
+}
+pub fn latest(root: &Path, id: &str, prompt: &str) -> Option<Activity> {
+    if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return None;
+    }
+    let turn = parse(&root.join("sessions").join(format!("{id}.json")))?
+        .turns
+        .pop()?;
+    (turn.prompt.trim() == prompt.trim()).then_some(turn.activity)
+}
+// The stream reports its session ID at completion, but CodeWhale can
+// already have persisted a prompt before a cancelled request got that far.
+pub fn snapshot_count(home: &Path, id: &str) -> usize {
+    if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return 0;
+    }
+    parse(&home.join("sessions").join(format!("{id}.json"))).map_or(0, |c| c.turns.len())
+}
+pub fn interrupted(
+    home: &Path,
+    cwd: &Path,
+    resumed: Option<&str>,
+    before: usize,
+    start: u64,
+    prompt: &str,
+) -> Option<(String, usize)> {
+    let mut found = None;
+    let dir = home.join("sessions");
+    for file in fs::read_dir(dir).ok()?.flatten() {
+        let path = file.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json")
+            || resumed.is_some_and(|id| path.file_stem().and_then(|s| s.to_str()) != Some(id))
+        {
+            continue;
+        }
+        let Some(stamp) = file
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        else {
+            continue;
+        };
+        if stamp.as_millis() < u128::from(start) {
+            continue;
+        }
+        let Some(chat) = parse(&path) else {
+            continue;
+        };
+        if identity(&chat.cwd) != identity(cwd)
+            || chat.turns.len() != before + 1
+            || chat.turns[before].prompt.trim() != prompt.trim()
+        {
+            continue;
+        }
+        // Never guess between concurrent identical launches.
+        if found.is_some() {
+            return None;
+        }
+        found = Some((chat.session?, before));
+    }
+    found
+}
+pub fn fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text.trim().as_bytes()))
+}
+pub fn scan(dir: &Path) -> Vec<Chat> {
+    let mut chats = Vec::new();
+    if let Ok(files) = fs::read_dir(dir) {
+        for f in files.flatten() {
+            let path = f.path();
+            if path.extension().and_then(|p| p.to_str()) == Some("json")
+                && let Some(chat) = parse(&path)
+            {
+                chats.push(chat);
+            }
+        }
+    }
+    chats
+}
+pub fn now() -> u64 {
+    UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
+}
+impl Deck {
+    pub fn sync_history(&mut self) {
+        if self.syncing.is_some() || self.job.is_some() {
+            return;
+        }
+        let Some(home) = home() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.syncing = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(scan(&home.join("sessions")));
+        });
+    }
+    pub fn merge_history(&mut self, mut native: Vec<Chat>) {
+        native.retain_mut(|chat| {
+            if let Some(marks) = chat
+                .session
+                .as_ref()
+                .and_then(|s| self.data.withdrawn.get(s))
+            {
+                for (&index, digest) in marks.iter().rev() {
+                    if chat
+                        .turns
+                        .get(index)
+                        .is_some_and(|t| fingerprint(&t.prompt) == *digest)
+                    {
+                        chat.turns.remove(index);
+                    }
+                }
+                return !chat.turns.is_empty();
+            }
+            true
+        });
+        let id = self
+            .selected
+            .and_then(|i| self.data.chats[i].session.clone());
+        let current = self
+            .selected
+            .filter(|_| id.is_none())
+            .map(|i| self.data.chats[i].stamp);
+        let mut positions = HashMap::new();
+        let mut merged = Vec::<Chat>::new();
+        for chat in self
+            .data
+            .chats
+            .drain(..)
+            .filter(|x| !x.external)
+            .chain(native)
+        {
+            if let Some(sid) = &chat.session {
+                if self.data.hidden.contains(sid) {
+                    continue;
+                }
+                if let Some(&idx) = positions.get(sid) {
+                    let old: &mut Chat = &mut merged[idx];
+                    let newer = chat.stamp > old.stamp || chat.turns.len() > old.turns.len();
+                    if newer && chat.turns.len() >= old.turns.len() {
+                        let mut updated = chat;
+                        for (a, b) in updated.turns.iter_mut().zip(&mut old.turns) {
+                            if a.prompt == b.prompt && a.answer == b.answer {
+                                a.usage = b.usage;
+                                a.mode = b.mode;
+                                a.imported = b.imported;
+                                std::mem::swap(&mut a.activity, &mut b.activity);
+                                a.activity.supplement(std::mem::take(&mut b.activity));
+                            }
+                        }
+                        updated.external = old.external;
+                        *old = updated;
+                    } else {
+                        if old.provider.is_empty() {
+                            old.provider = chat.provider;
+                        }
+                        for (a, b) in old.turns.iter_mut().zip(chat.turns) {
+                            if a.prompt == b.prompt {
+                                a.activity.supplement(b.activity);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                positions.insert(sid.clone(), merged.len());
+            }
+            merged.push(chat);
+        }
+        for chat in &mut merged {
+            if let Some(title) = chat.session.as_ref().and_then(|id| self.titles.get(id)) {
+                chat.title.clone_from(title);
+            }
+        }
+        merged.sort_by_key(|c| std::cmp::Reverse(c.stamp));
+        self.selected = merged.iter().position(|chat| match &id {
+            Some(id) => chat.session.as_ref() == Some(id),
+            None => current == Some(chat.stamp) && chat.session.is_none(),
+        });
+        if (id.is_some() || current.is_some()) && self.selected.is_none() {
+            self.mode_override = None;
+            self.effort = None;
+        }
+        self.data.chats = merged;
+    }
+}
+#[test]
+fn import_filters_and_merges() {
+    let root = std::env::temp_dir().join(format!("pilot-history-{}-{}", std::process::id(), now()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("12345678-aaaa.json");
+    let v = serde_json::json!({"metadata":{"workspace":root,"id":"12345678-aaaa","model":"m","model_provider_id":"p"},
+        "messages":[{"role":"user","content":[{"type":"text","text":"hello"},{"type":"text","text":"<turn_meta>hidden"}]},
+        {"role":"user","content":[{"type":"text","text":"<codewhale:runtime_event internal>"}]},
+        {"role":"assistant","content":[{"type":"tool_use","id":"read-1","name":"read","input":{"path":"demo"}},
+          {"type":"thinking","thinking":"hidden","visibility":"internal"},
+          {"type":"thinking","thinking":"checking"},
+          {"type":"text","text":"hidden","redacted":true}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"read-1","content":"demo data"},
+          {"type":"tool_result","tool_use_id":"read-1","content":"hidden","visibility":"hidden"}]},
+        {"role":"assistant","content":[{"type":"text","text":"answer"}]}]});
+    fs::write(&path, v.to_string()).unwrap();
+    let mut app = Deck::new();
+    app.merge_history(scan(&root));
+    app.switch(Some(0));
+    app.merge_history(scan(&root));
+    assert_eq!(app.data.chats.len(), 1);
+    assert_eq!(app.selected, Some(0));
+    let turns = &app.data.chats[0].turns;
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].prompt, "hello");
+    assert_eq!(turns[0].answer, "answer");
+    assert_eq!(turns[0].tools, ["read"]);
+    assert_eq!(turns[0].activity.thinking, "checking");
+    assert_eq!(turns[0].activity.tools[0].output, "demo data");
+    assert_eq!(turns[0].activity.tools[0].status, Status::Success);
+    assert_eq!(app.data.cwd, root);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+use crate::{I, hit, state::name};
+use cpui::Ui;
+
+fn identity(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if cfg!(windows) {
+        raw.trim_start_matches(r"\\?\")
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    } else {
+        raw.to_string()
+    }
+}
+struct Group {
+    path: PathBuf,
+    key: String,
+    label: String,
+    indices: Vec<usize>,
+}
+fn groups(chats: &[Chat]) -> Vec<Group> {
+    let mut by_path: HashMap<String, usize> = HashMap::new();
+    let mut counts = HashMap::<String, usize>::new();
+    let mut list = vec![];
+    for (idx, ch) in chats.iter().enumerate() {
+        let key = identity(&ch.cwd);
+        let i = *by_path.entry(key.clone()).or_insert_with(|| {
+            let label = name(&ch.cwd);
+            *counts.entry(label.to_lowercase()).or_default() += 1;
+            list.push(Group {
+                path: ch.cwd.clone(),
+                key,
+                label,
+                indices: vec![],
+            });
+            list.len() - 1
+        });
+        list[i].indices.push(idx);
+    }
+    for g in &mut list {
+        if counts[&g.label.to_lowercase()] > 1
+            && let Some(parent) = g.path.parent()
+        {
+            g.label = format!("{}  ·  {}", g.label, name(parent));
+        }
+    }
+    list
+}
+impl Deck {
+    pub fn history_tree(&mut self, ui: &mut Ui<'_>) {
+        let l = self.data.lang;
+        let t = ui.theme();
+        let bg = t.background;
+        let active = t.ring;
+        let list = groups(&self.data.chats);
+        let mut pick = None;
+        let mut action = None;
+        let busy = self.job.is_some();
+        ui.scroll().fill().gap(4).children(|ui| {
+            for group in &list {
+                ui.key(&group.key, |ui| {
+                    let open = !self.data.closed_folders.contains(&group.key);
+                    let folder = ui
+                        .row()
+                        .h(33)
+                        .px(6)
+                        .gap(6)
+                        .rounded(7)
+                        .w_fill()
+                        .hover(|s| s.bg(t.muted))
+                        .children_with_response(|ui| {
+                            ui.icon(if open {
+                                I::ChevronDown
+                            } else {
+                                I::ChevronRight
+                            })
+                            .size(13)
+                            .text_color(t.muted_foreground);
+                            ui.icon(if open { I::FolderOpen } else { I::Folder })
+                                .size(16)
+                                .text_color(t.muted_foreground);
+                            ui.text(&group.label)
+                                .w_fill()
+                                .font_semibold()
+                                .text_size(13)
+                                .truncate();
+                            ui.text(group.indices.len()).text_size(11).muted();
+                        })
+                        .1;
+                    ui.tooltip(&folder, group.path.display());
+                    ui.context_menu(&folder).children(|ui| {
+                        if ui
+                            .menu_item(l.t("delete_now"))
+                            .icon(I::Trash)
+                            .danger()
+                            .disabled(busy)
+                            .clicked()
+                        {
+                            action = Some(HistoryAction::Folder {
+                                path: group.path.clone(),
+                                indices: group.indices.clone(),
+                            });
+                        }
+                    });
+                    if hit(ui, folder) {
+                        if open {
+                            self.data.closed_folders.insert(group.key.clone());
+                        } else {
+                            self.data.closed_folders.remove(&group.key);
+                        }
+                        self.save();
+                        ui.request_repaint();
+                    }
+                    let shown = ui.animate("folder-open", if open { 1. } else { 0. });
+                    if shown > 0.001 {
+                        ui.row()
+                            .w_fill()
+                            .h(32. * group.indices.len() as f32 * shown)
+                            .overflow_hidden()
+                            .items_start()
+                            .pl(18)
+                            .gap(8)
+                            .children(|ui| {
+                                ui.column().w(1).h_fill().bg(t.border);
+                                ui.column().w_fill().opacity(shown).children(|ui| {
+                                    for &i in &group.indices {
+                                        let chat = &self.data.chats[i];
+                                        let selected =
+                                            self.hub.page.is_empty() && self.selected == Some(i);
+                                        let resp = ui
+                                            .row()
+                                            .w_fill()
+                                            .h(32)
+                                            .gap(7)
+                                            .px(8)
+                                            .rounded(6)
+                                            .bg(if selected {
+                                                crate::chrome::selected(t)
+                                            } else {
+                                                bg
+                                            })
+                                            .hover(|s| s.bg(t.muted))
+                                            .children_with_response(|ui| {
+                                                if selected && self.job.is_some() {
+                                                    ui.spinner().size(12);
+                                                }
+                                                ui.text(&chat.title)
+                                                    .text_size(13)
+                                                    .text_color(if selected {
+                                                        active
+                                                    } else {
+                                                        t.foreground
+                                                    })
+                                                    .w_fill()
+                                                    .truncate();
+                                            })
+                                            .1;
+                                        ui.tooltip(
+                                            &resp,
+                                            format!("{}\n{}", chat.title, chat.cwd.display()),
+                                        );
+                                        ui.context_menu(&resp).children(|ui| {
+                                            if ui
+                                                .menu_item(l.t("rename_chat"))
+                                                .icon(I::Edit)
+                                                .disabled(busy)
+                                                .clicked()
+                                            {
+                                                action = Some(HistoryAction::Rename {
+                                                    index: i,
+                                                    title: chat.title.clone(),
+                                                    focus: true,
+                                                });
+                                            }
+                                            ui.menu_separator();
+                                            if ui
+                                                .menu_item(l.t("delete_now"))
+                                                .icon(I::Trash)
+                                                .danger()
+                                                .disabled(busy)
+                                                .clicked()
+                                            {
+                                                action = Some(HistoryAction::Delete(i));
+                                            }
+                                        });
+                                        if hit(ui, resp) && !selected {
+                                            pick = Some(i);
+                                        }
+                                    }
+                                });
+                            });
+                    }
+                });
+            }
+        });
+        if let Some(action) = action {
+            self.begin_history_action(ui, action);
+        } else if let Some(i) = pick {
+            if self.job.is_some() {
+                ui.toast(l.t("wait"));
+            } else {
+                self.switch(Some(i));
+            }
+        }
+    }
+    pub fn open_group(&mut self, i: usize) {
+        self.data
+            .closed_folders
+            .remove(&identity(&self.data.chats[i].cwd));
+    }
+}
+#[test]
+fn group_paths_not_basenames() {
+    let root = std::env::temp_dir();
+    let list = vec!["a/project", "b/project", "a/project"]
+        .into_iter()
+        .map(|s| Chat {
+            cwd: root.join(s),
+            session: None,
+            external: false,
+            title: String::new(),
+            provider: String::new(),
+            turns: vec![],
+            stamp: 1,
+        })
+        .collect::<Vec<_>>();
+    let g = groups(&list);
+    assert_eq!(g.len(), 2);
+    assert_eq!(g[0].indices, [0, 2]);
+    assert_ne!(g[0].label, g[1].label);
+}
+
+// While the modal is open, poll defers history refresh so these row indices
+// always point to the same records the user saw when the menu was opened.
+pub enum HistoryAction {
+    Rename {
+        index: usize,
+        title: String,
+        focus: bool,
+    },
+    Delete(usize),
+    Folder {
+        path: PathBuf,
+        indices: Vec<usize>,
+    },
+}
+
+impl Deck {
+    pub fn begin_history_action(&mut self, ui: &mut Ui<'_>, action: HistoryAction) {
+        if self.job.is_some() {
+            return;
+        }
+        ui.open_dialog(if matches!(action, HistoryAction::Rename { .. }) {
+            "rename-chat"
+        } else {
+            "delete"
+        });
+        self.history_action = Some(action);
+    }
+    fn rename_chat(&mut self, index: usize, title: &str) {
+        let title = title.trim();
+        if title.is_empty() {
+            return;
+        }
+        let Some(chat) = self.data.chats.get_mut(index) else {
+            return;
+        };
+        chat.title = title.to_owned();
+        if let Some(sid) = &chat.session {
+            self.titles.insert(sid.clone(), chat.title.clone());
+        }
+        self.save();
+    }
+    fn remove_recent(&mut self, indices: &[usize]) {
+        if self.job.is_some() || indices.is_empty() {
+            return;
+        }
+        let removed = indices
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        let active = self.selected.is_some_and(|i| removed.contains(&i));
+        let mut row = 0;
+        self.data.chats.retain(|chat| {
+            let keep = !removed.contains(&row);
+            row += 1;
+            if !keep && let Some(sid) = &chat.session {
+                self.titles.remove(sid);
+                self.data.withdrawn.remove(sid);
+                if !self.data.hidden.contains(sid) {
+                    self.data.hidden.push(sid.clone());
+                }
+            }
+            keep
+        });
+        if active {
+            self.switch(None);
+        } else if let Some(i) = self.selected {
+            self.selected = Some(i - removed.range(..i).count());
+        }
+        self.save();
+    }
+    pub fn history_dialogs(&mut self, ui: &mut Ui<'_>) {
+        let l = self.data.lang;
+        let Some(mut action) = self.history_action.take() else {
+            return;
+        };
+        match &mut action {
+            HistoryAction::Rename {
+                index,
+                title,
+                focus,
+            } => {
+                let mut apply = false;
+                ui.dialog("rename-chat")
+                    .title(l.t("rename_chat"))
+                    .children(|ui| {
+                        let field = ui
+                            .text_input(title)
+                            .w_fill()
+                            .aria_label(l.t("chat_title"))
+                            .response();
+                        if std::mem::take(focus) {
+                            ui.focus(&field);
+                            ui.select_text(&field, 0..title.len());
+                        }
+                        ui.row().w_fill().gap(8).children(|ui| {
+                            ui.spacer();
+                            if ui.button(l.t("cancel")).ghost().clicked() {
+                                ui.close_dialog("rename-chat");
+                            }
+                            let valid = !title.trim().is_empty();
+                            let ok = ui.button(l.t("save")).primary().disabled(!valid).clicked();
+                            apply = valid && (field.submitted() || ok);
+                        });
+                    });
+                if apply {
+                    self.rename_chat(*index, title);
+                    ui.close_dialog("rename-chat");
+                }
+                if ui.is_dialog_open("rename-chat") {
+                    self.history_action = Some(action);
+                }
+            }
+            target => {
+                let (heading, body, indices) = match target {
+                    HistoryAction::Delete(i) => {
+                        let Some(chat) = self.data.chats.get(*i) else {
+                            return;
+                        };
+                        (
+                            l.t("delete"),
+                            format!("{}\n\n{}", short(&chat.title, 90), l.t("confirm_delete")),
+                            vec![*i],
+                        )
+                    }
+                    HistoryAction::Folder { path, indices } => {
+                        let detail = l
+                            .t("remove_folder_note")
+                            .replace("{count}", &indices.len().to_string());
+                        (
+                            l.t("remove_folder"),
+                            format!("{}\n\n{detail}", path.display()),
+                            indices.clone(),
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                if ui
+                    .alert_dialog("delete", heading)
+                    .description(body)
+                    .cancel(l.t("cancel"))
+                    .confirm(l.t("delete_now"))
+                    .danger()
+                    .confirmed()
+                {
+                    self.remove_recent(&indices);
+                } else if ui.is_dialog_open("delete") {
+                    self.history_action = Some(action);
+                }
+            }
+        }
+    }
+}

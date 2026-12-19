@@ -1,0 +1,607 @@
+use super::*;
+use cpui::{Place, Scrollbar};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Page {
+    #[default]
+    General,
+    Appearance,
+    Engine,
+    Shortcuts,
+    About,
+}
+
+impl Page {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Appearance,
+        Self::Engine,
+        Self::Shortcuts,
+        Self::About,
+    ];
+    fn label(self, l: Lang) -> &'static str {
+        match self {
+            Self::General => l.t("general"),
+            Self::Appearance => l.t("appearance"),
+            Self::Engine => "CodeWhale",
+            Self::Shortcuts => l.t("shortcuts"),
+            Self::About => l.t("prefs_about"),
+        }
+    }
+    fn icon(self) -> I {
+        match self {
+            Self::General => I::Settings,
+            Self::Appearance => I::Palette,
+            Self::Engine => I::Terminal,
+            Self::Shortcuts => I::Keyboard,
+            Self::About => I::Info,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Preferences {
+    page: Page,
+    pub(crate) query: String,
+}
+
+fn tint(t: Theme, light: f32, dark: f32) -> Color {
+    if t.is_dark() {
+        t.background.mix(c(0xffffff), dark)
+    } else {
+        t.background.mix(c(0), light)
+    }
+}
+fn group(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) {
+    let bg = tint(ui.theme(), 0.03, 0.035);
+    ui.column().w_fill().children(|ui| {
+        ui.row().w_fill().h(26).children(|ui| {
+            ui.text(name).font_medium().text_size(13).muted();
+        });
+        ui.column()
+            .w_fill()
+            .px(14)
+            .py(3)
+            .rounded(9)
+            .bg(bg)
+            .children(body);
+    });
+}
+
+fn field(ui: &mut Ui<'_>, label: &str, help: &str, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.row()
+        .w_fill()
+        .min_h(if help.is_empty() { 40 } else { 54 })
+        .gap(14)
+        .py(6)
+        .children(|ui| {
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text(label).w_fill().font_medium();
+                if !help.is_empty() {
+                    ui.text(help).text_size(12).muted().line_height(18).w_fill();
+                }
+            });
+            control(ui);
+        });
+}
+
+fn matches(query: &str, keys: &[&'static str]) -> bool {
+    query.is_empty()
+        || keys.iter().any(|key| {
+            [Lang::Zh, Lang::En]
+                .iter()
+                .any(|l| l.t(key).to_lowercase().contains(query))
+        })
+}
+
+impl Deck {
+    pub fn engine_settings(&mut self, ui: &mut Ui<'_>) {
+        self.action(ui, "prefs");
+        if ui.is_dialog_open("prefs") {
+            self.prefs.page = Page::Engine;
+        }
+    }
+    // Keep CPUI's native modal focus, dismissal and scrim. The inner panel has its
+    // own bounds because the built-in dialog body is limited to 512 logical pixels.
+    pub fn preferences_dialog(&mut self, ui: &mut Ui<'_>) {
+        let l = self.data.lang;
+        let (ww, wh) = ui.window_size();
+        let (w, h) = ((ww - 64.).min(800.), (wh - 64.).min(560.));
+        let mut t = ui.theme();
+        let mut shell = t;
+        shell.surface = shell.surface.alpha(0.);
+        shell.border = shell.border.alpha(0.);
+        shell.shadow = shell.shadow.alpha(0.);
+        shell.spacing = 0.;
+        t.control_height = 28.;
+        t.control_height_sm = 26.;
+        t.radius = 6.;
+        t.radius_lg = 10.;
+        let open = ui.is_dialog_open("prefs");
+        let fade = ui.animate("prefs-opacity", if open { 1. } else { 0. });
+        ui.with_theme(shell, |ui| {
+            ui.dialog("prefs").children(|ui| {
+                ui.with_theme(t, |ui| {
+                    ui.overlay(Place::Center)
+                        .size(w, h)
+                        .rounded(12)
+                        .overflow_hidden()
+                        .shadow(36, 12, t.shadow)
+                        .bg(t.background)
+                        .border(1, t.border)
+                        .opacity(fade)
+                        .offset(0., (1. - fade) * 6.)
+                        .children(|ui| {
+                            ui.row().fill().items_stretch().children(|ui| {
+                                self.preferences_nav(ui, l, w);
+                                let page = self.prefs.page;
+                                let search = self.prefs.query.trim().to_lowercase();
+                                ui.column().fill().children(|ui| {
+                                    ui.row().w_fill().h(52).pl(20).pr(12).gap(5).children(|ui| {
+                                        ui.text(l.t("settings")).muted();
+                                        ui.icon(I::ChevronRight)
+                                            .size(12)
+                                            .text_color(t.muted_foreground);
+                                        ui.text(if search.is_empty() {
+                                            page.label(l)
+                                        } else {
+                                            l.t("prefs_results")
+                                        })
+                                        .font_semibold();
+                                        ui.spacer();
+                                        if icon(ui, I::Close, l.t("close")) {
+                                            ui.close_dialog("prefs");
+                                        }
+                                    });
+                                    ui.key((page, &search), |ui| {
+                                        ui.scroll()
+                                            .fill()
+                                            .px(20)
+                                            .pb(24)
+                                            .gap(16)
+                                            .scrollbar(Scrollbar::Scroll)
+                                            .children(|ui| {
+                                                let mut found = false;
+                                                for p in Page::ALL {
+                                                    if !search.is_empty() || page == p {
+                                                        let query = if [Lang::Zh, Lang::En]
+                                                            .iter()
+                                                            .any(|l| {
+                                                                p.label(*l)
+                                                                    .to_lowercase()
+                                                                    .contains(&search)
+                                                            }) {
+                                                            ""
+                                                        } else {
+                                                            &search
+                                                        };
+                                                        ui.key(p, |ui| {
+                                                            found |= self
+                                                                .preferences_page(ui, l, p, query);
+                                                        });
+                                                    }
+                                                }
+                                                if !found {
+                                                    ui.text(l.t("prefs_empty")).muted();
+                                                }
+                                            });
+                                    });
+                                });
+                            });
+                        });
+                });
+            });
+        });
+    }
+
+    fn preferences_nav(&mut self, ui: &mut Ui<'_>, l: Lang, w: f32) {
+        let t = ui.theme();
+        let bg = tint(t, 0.03, 0.035);
+        let selected = tint(t, 0.07, 0.12);
+        ui.column()
+            .w(if w < 740. { 174 } else { 200 })
+            .h_fill()
+            .bg(bg)
+            .rounded_l(12)
+            .px(8)
+            .pt(12)
+            .gap(8)
+            .children(|ui| {
+                ui.text_input(&mut self.prefs.query)
+                    .icon(I::Search)
+                    .placeholder(l.t("prefs_search"))
+                    .aria_label(l.t("prefs_search"))
+                    .clearable()
+                    .h(28)
+                    .w_fill();
+                ui.scroll()
+                    .fill()
+                    .gap(3)
+                    .scrollbar(Scrollbar::Scroll)
+                    .children(|ui| {
+                        for page in Page::ALL {
+                            let active =
+                                page == self.prefs.page && self.prefs.query.trim().is_empty();
+                            let r = ui
+                                .row()
+                                .h(28)
+                                .w_fill()
+                                .rounded(6)
+                                .px(8)
+                                .gap(8)
+                                .bg(if active { selected } else { bg })
+                                .hover(|s| {
+                                    s.bg(if active {
+                                        selected
+                                    } else {
+                                        bg.mix(t.foreground, 0.055)
+                                    })
+                                })
+                                .children_with_response(|ui| {
+                                    ui.icon(page.icon()).size(16);
+                                    ui.text(page.label(l)).w_fill().truncate();
+                                })
+                                .1;
+                            if hit(ui, r) {
+                                self.prefs.page = page;
+                                self.prefs.query.clear();
+                                ui.request_repaint();
+                            }
+                        }
+                    });
+            });
+    }
+
+    fn preferences_page(&mut self, ui: &mut Ui<'_>, l: Lang, page: Page, q: &str) -> bool {
+        let mut found = false;
+        match page {
+            Page::General => {
+                let lang = matches(
+                    q,
+                    &["prefs_interface", "language", "locale_en", "locale_zh"],
+                );
+                let appearance = matches(q, &["prefs_interface", "appearance"]);
+                if lang || appearance {
+                    found = true;
+                    group(ui, l.t("prefs_interface"), |ui| {
+                        if lang {
+                            field(ui, l.t("language"), "", |ui| {
+                                if ui
+                                    .select(
+                                        &mut self.data.lang,
+                                        &[
+                                            (Lang::Zh, l.t("locale_zh")),
+                                            (Lang::En, l.t("locale_en")),
+                                        ],
+                                    )
+                                    .w(190)
+                                    .changed()
+                                {
+                                    ui.set_locale(self.data.lang.native());
+                                    self.save_preferences();
+                                }
+                            });
+                        }
+                        if appearance {
+                            if lang {
+                                line(ui);
+                            }
+                            field(ui, l.t("appearance"), "", |ui| {
+                                if ui
+                                    .button(chrome::chosen(&self.data, self.data.dark).name(l))
+                                    .icon(I::Palette)
+                                    .icon_end(I::ChevronRight)
+                                    .ghost()
+                                    .clicked()
+                                {
+                                    self.prefs.page = Page::Appearance;
+                                    self.prefs.query.clear();
+                                    ui.request_repaint();
+                                }
+                            });
+                        }
+                    });
+                }
+                let permissions = matches(
+                    q,
+                    &[
+                        "prefs_chats",
+                        "default_permission",
+                        "mode_edit",
+                        "mode_yolo",
+                        "mode_read",
+                        "mode_chat",
+                    ],
+                );
+                let routes = matches(q, &["prefs_chats", "routes", "providers", "model"]);
+                if permissions || routes {
+                    found = true;
+                    group(ui, l.t("prefs_chats"), |ui| {
+                        if permissions {
+                            field(
+                                ui,
+                                l.t("default_permission"),
+                                l.t("default_permission_help"),
+                                |ui| self.permission_picker(ui, permissions::Scope::Default),
+                            );
+                        }
+                        if routes {
+                            if permissions {
+                                line(ui);
+                            }
+                            self.routes_link(ui, l);
+                        }
+                    });
+                }
+                if matches(
+                    q,
+                    &[
+                        "prefs_window",
+                        "close_behavior",
+                        "close_ask",
+                        "close_tray",
+                        "close_exit",
+                    ],
+                ) {
+                    found = true;
+                    group(ui, l.t("prefs_window"), |ui| {
+                        field(ui, l.t("close_behavior"), "", |ui| {
+                            use crate::tray::CloseAction::*;
+                            let mut next = self.data.close_action;
+                            if ui
+                                .select(
+                                    &mut next,
+                                    &[
+                                        (Ask, l.t("close_ask")),
+                                        (Tray, l.t("close_tray")),
+                                        (Exit, l.t("close_exit")),
+                                    ],
+                                )
+                                .w(190)
+                                .changed()
+                            {
+                                self.set_close_action(next);
+                            }
+                        });
+                    });
+                }
+                if matches(q, &["prefs_storage", "prefs_dir", "privacy"])
+                    || ".pilot-deck".contains(q)
+                {
+                    found = true;
+                    group(ui, l.t("prefs_storage"), |ui| {
+                        field(ui, l.t("prefs_dir"), l.t("privacy"), |ui| {
+                            ui.text("~/.pilot-deck/")
+                                .mono()
+                                .muted()
+                                .text_size(12)
+                                .selectable();
+                            if icon(ui, I::FolderOpen, l.t("open"))
+                                && let Some(path) = &self.file
+                                && open_folder(path).is_err()
+                            {
+                                ui.toast(l.t("file_open_error"));
+                            }
+                        });
+                    });
+                }
+            }
+            Page::Appearance => {
+                if matches(
+                    q,
+                    &[
+                        "prefs_window",
+                        "title_style",
+                        "title_integrated",
+                        "title_native",
+                    ],
+                ) {
+                    found = true;
+                    group(ui, l.t("prefs_window"), |ui| self.title_style(ui));
+                }
+                if matches(q, &["prefs_themes", "theme", "light", "dark"])
+                    || chrome::THEMES.iter().any(|p| {
+                        p.id.contains(q)
+                            || [Lang::Zh, Lang::En]
+                                .iter()
+                                .any(|&l| p.name(l).to_lowercase().contains(q))
+                    })
+                {
+                    found = true;
+                    ui.column().w_fill().gap(8).children(|ui| self.palette(ui));
+                }
+            }
+            Page::Engine => {
+                if matches(
+                    q,
+                    &[
+                        "prefs_executable",
+                        "binary",
+                        "prefs_version",
+                        "check_version",
+                        "latest_stable",
+                        "download_cli",
+                        "install_help",
+                    ],
+                ) {
+                    found = true;
+                    group(ui, l.t("prefs_executable"), |ui| {
+                        self.release_controls(ui);
+                        line(ui);
+                        ui.column().w_fill().py(12).gap(8).children(|ui| {
+                            ui.text(l.t("binary")).font_medium();
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                ui.text_input(&mut self.edit_exe)
+                                    .w_fill()
+                                    .aria_label(l.t("binary"));
+                                if ui.button(l.t("browse")).icon(I::FolderOpen).clicked() {
+                                    ui.show_file_dialog(
+                                        "binary",
+                                        FileDialog::open_file().title(l.t("binary")),
+                                    );
+                                }
+                                let path = PathBuf::from(self.edit_exe.trim().trim_matches('"'));
+                                if ui
+                                    .button(l.t("save"))
+                                    .primary()
+                                    .disabled(path == self.data.exe)
+                                    .clicked()
+                                {
+                                    if !path.is_absolute() || !path.is_file() {
+                                        ui.toast(l.t("missing_exe"));
+                                    } else {
+                                        let old = std::mem::replace(&mut self.data.exe, path);
+                                        if self.save_preferences() {
+                                            self.hub = Default::default();
+                                            self.mode_override = None;
+                                            self.effort = None;
+                                            self.data.model.clear();
+                                            self.probe();
+                                            ui.toast(l.t("prefs_applied"));
+                                        } else {
+                                            self.data.exe = old;
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+                if matches(
+                    q,
+                    &["prefs_config", "prefs_config_help", "reasoning_effort"],
+                ) {
+                    found = true;
+                    group(ui, l.t("config"), |ui| {
+                        if self.prefs.query.is_empty() {
+                            self.routes_link(ui, l);
+                            line(ui);
+                        }
+                        field(ui, l.t("prefs_config"), l.t("prefs_config_help"), |ui| {
+                            if ui
+                                .button(l.t("prefs_open"))
+                                .ghost()
+                                .icon_end(I::ChevronRight)
+                                .clicked()
+                            {
+                                ui.close_dialog("prefs");
+                                self.action(ui, "config");
+                            }
+                        });
+                    });
+                }
+            }
+            Page::Shortcuts => {
+                let cmd = if cfg!(target_os = "macos") {
+                    "⌘"
+                } else {
+                    "Ctrl"
+                };
+                for (key, items) in [
+                    (
+                        "prefs_app",
+                        vec![
+                            ("new", format!("{cmd} + N")),
+                            ("find", format!("{cmd} + K")),
+                            ("workspace", format!("{cmd} + O")),
+                            ("settings", format!("{cmd} + ,")),
+                        ],
+                    ),
+                    (
+                        "prefs_input",
+                        vec![
+                            ("send", l.t("prefs_enter").into()),
+                            ("prefs_newline", l.t("prefs_shift_enter").into()),
+                        ],
+                    ),
+                ] {
+                    let visible = items
+                        .into_iter()
+                        .filter(|(name, combo)| {
+                            matches(q, &[key, name]) || combo.to_lowercase().contains(q)
+                        })
+                        .collect::<Vec<_>>();
+                    if !visible.is_empty() {
+                        found = true;
+                        group(ui, l.t(key), |ui| {
+                            for (i, (name, combo)) in visible.iter().enumerate() {
+                                if i != 0 {
+                                    line(ui);
+                                }
+                                field(ui, l.t(name), "", |ui| {
+                                    let t = ui.theme();
+                                    ui.row()
+                                        .px(8)
+                                        .h(23)
+                                        .bg(t.background)
+                                        .rounded(5)
+                                        .border(1, t.border)
+                                        .children(|ui| {
+                                            ui.text(combo).mono().text_size(12);
+                                        });
+                                });
+                            }
+                        });
+                    }
+                }
+            }
+            Page::About => {
+                if matches(q, &["prefs_version", "licenses"]) || "pilotdeck".contains(q) {
+                    found = true;
+                    ui.column()
+                        .w_fill()
+                        .items_center()
+                        .pt(20)
+                        .gap(8)
+                        .children(|ui| {
+                            ui.image(&self.logo).size(64, 64);
+                            ui.text("PilotDeck").font_bold().text_size(21);
+                            ui.text(format!(
+                                "v{}  ·  {}",
+                                env!("CARGO_PKG_VERSION"),
+                                env!("CARGO_PKG_LICENSE")
+                            ))
+                            .muted();
+                        });
+                    group(ui, l.t("prefs_app"), |ui| {
+                        field(ui, l.t("licenses"), "", |ui| {
+                            if ui
+                                .button(l.t("prefs_open"))
+                                .ghost()
+                                .icon_end(I::ChevronRight)
+                                .clicked()
+                            {
+                                ui.open_dialog("licenses");
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    fn routes_link(&mut self, ui: &mut Ui<'_>, l: Lang) {
+        let route = [self.routes.active.as_str(), self.routes.model.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        let current = if route.is_empty() {
+            l.t("prefs_provider_empty")
+        } else {
+            &route
+        };
+        field(ui, l.t("routes"), current, |ui| {
+            if ui
+                .button(l.t("manage"))
+                .icon_end(I::ChevronRight)
+                .ghost()
+                .clicked()
+            {
+                ui.close_dialog("prefs");
+                self.open_routes(ui);
+            }
+        });
+    }
+}

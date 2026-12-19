@@ -1,0 +1,39 @@
+{
+  "theme": {
+    "system": "System",
+    "terminal": "Terminal",
+    "shoreline": "Shoreline",
+    "shoreline-light": "Shoreline Light",
+    "underwater": "Underwater",
+    "underwater-retro": "Underwater Retro",
+    "dark": "Blue Stage",
+    "light": "Blue Stage Light",
+    "grayscale": "Grayscale",
+    "catppuccin-mocha": "Catppuccin Mocha",
+    "tokyo-night": "Tokyo Night",
+    "dracula": "Dracula",
+    "gruvbox-dark": "Gruvbox Dark",
+    "claude": "Claude",
+    "matrix": "Matrix",
+    "solarized-light": "Solarized Light",
+    "uwu": "Uwu"
+  },
+  "locale": {
+    "auto": "Auto",
+    "zh-Hans": "简体中文",
+    "zh-Hant": "繁體中文",
+    "en": "English",
+    "ja": "日本語",
+    "pt-BR": "Português (Brasil)",
+    "es-419": "Español (Latinoamérica)",
+    "vi": "Tiếng Việt",
+    "ko": "한국어",
+    "ca": "Català",
+    "de": "Deutsch",
+    "fr": "Français",
+    "id": "Bahasa Indonesia",
+    "hi": "हिन्दी",
+    "ru": "Русский",
+    "uk": "Українська"
+  }
+}

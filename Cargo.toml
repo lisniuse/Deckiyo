@@ -1,0 +1,44 @@
+[package]
+name = "pilotdeck"
+version = "0.1.0"
+edition = "2024"
+description = "Native desktop client for the CodeWhale coding agent"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/lisniuse/PilotDeck"
+readme = "README.md"
+publish = false
+
+[dependencies]
+cpui = { git = "https://github.com/DEEIX-AI/cpui.git", rev = "94b8bceba0b63baa50e8d17d9b64105c73dea143" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+vt100 = "0.18"
+toml_edit = "0.25"
+tempfile = "3.27"
+open = "5.4"
+semver = "1.0"
+markdown = "1.0"
+sha2 = "0.10"
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_Foundation"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
+
+[build-dependencies]
+winresource = "0.1"

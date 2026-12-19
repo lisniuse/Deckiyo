@@ -1,0 +1,1553 @@
+use super::*;
+use cpui::{Context, Offscreen};
+#[test]
+fn layouts() {
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    for (w, h, dark, lang, id) in [
+        (1180, 790, false, Lang::Zh, "home"),
+        (980, 675, true, Lang::En, "dark"),
+        (740, 550, false, Lang::En, "small"),
+    ] {
+        app.data.dark = dark;
+        app.data.lang = lang;
+        let mut ctx = Context::new(theme(dark));
+        let mut canvas = Offscreen::new(w as f32, h as f32, 1.).unwrap();
+        for _ in 0..3 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        let pixels = &canvas.snapshot().pixels;
+        assert_eq!(pixels.len(), w * h);
+        if let Some(dir) = std::env::var_os("PILOTDECK_PREVIEWS") {
+            std::fs::write(
+                PathBuf::from(dir).join(format!("{id}_{w}_{h}.raw")),
+                pixels
+                    .iter()
+                    .flat_map(|p| p.to_le_bytes())
+                    .collect::<Vec<u8>>(),
+            )
+            .unwrap();
+        }
+    }
+}
+fn click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x: f32, y: f32) {
+    for phase in 0..4 {
+        ctx.input.pointer = Some((x, y));
+        ctx.input.down = phase == 1;
+        ctx.input.pressed = phase == 1;
+        ctx.input.released = phase == 2;
+        ctx.frame(canvas, app);
+    }
+}
+#[test]
+fn freeform_input_and_settings() {
+    let mut app = Deck::new();
+    assert_eq!(app.data.lang, Lang::En);
+    app.data.lang = Lang::Zh;
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    click(&mut ctx, &mut canvas, &mut app, 493., 445.);
+    assert!(app.draft.is_empty());
+    ctx.input.text = "hello".into();
+    ctx.frame(&mut canvas, &mut app);
+    assert_eq!(app.draft, "hello");
+    ctx.input.shift = true;
+    ctx.input
+        .push_shortcut(Shortcut::new(cpui::Key::Enter).shift());
+    ctx.frame(&mut canvas, &mut app);
+    assert!(app.draft.contains('\n'));
+    ctx.input.shift = false;
+    ctx.input.push_shortcut(Shortcut::command('n'));
+    ctx.frame(&mut canvas, &mut app);
+    assert!(app.draft.is_empty());
+    ctx.input.push_shortcut(Shortcut::command(','));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "prefs");
+    click(&mut ctx, &mut canvas, &mut app, 889., 216.);
+    click(&mut ctx, &mut canvas, &mut app, 863., 280.);
+    preview(&canvas, "langchanged");
+    assert_eq!(app.data.lang, Lang::En);
+}
+pub(crate) fn preview(canvas: &Offscreen, id: &str) {
+    let s = canvas.snapshot();
+    if let Some(dir) = std::env::var_os("PILOTDECK_PREVIEWS") {
+        std::fs::write(
+            PathBuf::from(dir).join(format!("{id}_{}_{}.raw", s.width, s.height)),
+            s.pixels
+                .iter()
+                .flat_map(|p| p.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        )
+        .unwrap();
+    }
+}
+#[test]
+fn storage_is_separate() {
+    let mut app = Deck::new();
+    let dir = std::env::temp_dir().join(format!(
+        "pilotdeck-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    app.file = Some(dir.clone());
+    app.data.lang = Lang::En;
+    app.data.chats.push(state::Chat {
+        stamp: 0,
+        provider: String::new(),
+        external: false,
+        cwd: ".".into(),
+        title: "sample message".into(),
+        session: None,
+        turns: vec![],
+    });
+    app.save();
+    app.save();
+    let config = std::fs::read_to_string(dir.join("config.json")).unwrap();
+    assert!(!config.contains("sample message"));
+    assert!(config.contains("En"));
+    assert!(
+        std::fs::read_to_string(dir.join("history.json"))
+            .unwrap()
+            .contains("sample message")
+    );
+    std::fs::remove_file(dir.join("config.json")).unwrap();
+    std::fs::remove_file(dir.join("history.json")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires the local stub server and a CodeWhale binary"]
+fn cli_roundtrip() {
+    assert!(
+        std::env::var("PILOTDECK_STUB")
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    let mut app = Deck::new();
+    app.data.exe = std::env::var_os("PILOTDECK_CLI").unwrap().into();
+    app.data.cwd = std::env::var_os("PILOTDECK_WORK").unwrap().into();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    let mut ctx = Context::new(theme(false));
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    app.effort = Some(effort::Effort::High);
+    let mut last_id = None;
+    for n in 0..2 {
+        if n == 1 {
+            let dir = app.data.cwd.join("state/sessions");
+            app.data.chats.clear();
+            app.selected = None;
+            app.merge_history(history::scan(&dir));
+            let found = app
+                .data
+                .chats
+                .iter()
+                .position(|c| c.session == last_id)
+                .unwrap();
+            app.switch(Some(found));
+            assert_eq!(app.effort, None);
+            app.effort = Some(effort::Effort::Max);
+            assert_eq!(app.data.chats[found].turns.len(), 1);
+            assert!(app.data.chats[found].external);
+            ctx.frame(&mut canvas, &mut app);
+        }
+        click(
+            &mut ctx,
+            &mut canvas,
+            &mut app,
+            493.,
+            if n == 0 { 445. } else { 663. },
+        );
+        ctx.input.text = if n == 0 {
+            "检查工作区目录".into()
+        } else {
+            "再检查一次".into()
+        };
+        ctx.frame(&mut canvas, &mut app);
+        ctx.frame(&mut canvas, &mut app);
+        assert!(!app.draft.is_empty(), "input {n}");
+        if n == 0 {
+            click(&mut ctx, &mut canvas, &mut app, 1050., 511.);
+        } else {
+            ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
+            ctx.frame(&mut canvas, &mut app);
+        }
+        assert!(app.job.is_some(), "send {n}");
+        for _ in 0..600 {
+            std::thread::sleep(Duration::from_millis(50));
+            ctx.frame(&mut canvas, &mut app);
+            if app.job.is_none() {
+                break;
+            }
+        }
+        assert!(app.job.is_none());
+        let chat = &app.data.chats[0];
+        assert_eq!(chat.turns.len(), n + 1);
+        let turn = &chat.turns[n];
+        assert!(turn.error.is_empty(), "{}", turn.error);
+        assert_eq!(turn.answer, "PilotDeck test OK");
+        assert!(chat.session.is_some());
+        if std::env::var_os("PILOTDECK_TEST_THINKING").is_some() {
+            let first = &chat.turns[0].activity;
+            assert_eq!(first.thinking, "Inspecting a sample file.");
+            assert_eq!(first.tools.len(), 1);
+            assert_eq!(first.tools[0].name, "list_dir");
+            assert_eq!(first.tools[0].status, activity::Status::Success);
+            assert!(!first.tools[0].output.is_empty());
+        }
+        if n > 0 {
+            assert_eq!(chat.session, last_id);
+        }
+        last_id = chat.session.clone();
+        preview(&canvas, "chat");
+    }
+}
+
+#[test]
+fn theme_picker() {
+    let mut app = Deck::new();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    ctx.input.push_shortcut(Shortcut::command(','));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 258., 208.);
+    preview(&canvas, "themes");
+    click(&mut ctx, &mut canvas, &mut app, 615., 305.);
+    assert_eq!(app.data.day_theme, "winc-paper");
+    click(&mut ctx, &mut canvas, &mut app, 898., 590.);
+    assert!(app.data.dark);
+    assert_eq!(app.data.night_theme, "veil-umber");
+    assert_eq!(app.data.day_theme, "winc-paper");
+    app.data.lang = Lang::En;
+    let start = std::time::Instant::now();
+    ctx.input.pointer = None;
+    for i in 0..30 {
+        ctx.input.time = Some(start + Duration::from_millis(40 * i));
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(
+        ctx.theme().background,
+        chrome::chosen(&app.data, true).skin().background
+    );
+    preview(&canvas, "nightthemes");
+}
+#[test]
+#[ignore = "requires isolated CODEWHALE_HOME and PILOTDECK_CLI"]
+fn native_pages() {
+    let mut app = Deck::new();
+    app.data.exe = std::env::var_os("PILOTDECK_CLI").unwrap().into();
+    app.data.cwd = std::env::var_os("PILOTDECK_WORK").unwrap().into();
+    assert_eq!(
+        std::env::var_os("CODEWHALE_HOME").unwrap(),
+        app.data.cwd.join("state").as_os_str()
+    );
+    app.version = "0.10.5".into();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for id in ["config", "commands", "terminal"] {
+        app.hub.show(id, &app.data.exe, &app.data.cwd);
+        for _ in 0..200 {
+            ctx.frame(&mut canvas, &mut app);
+            if app.hub.ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+        assert!(app.hub.ready());
+        for _ in 0..3 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        if id == "config" {
+            click(&mut ctx, &mut canvas, &mut app, 345., 211.);
+        }
+        preview(&canvas, id);
+        if id == "config" {
+            click(&mut ctx, &mut canvas, &mut app, 346., 175.);
+            preview(&canvas, "modelsettings");
+            click(&mut ctx, &mut canvas, &mut app, 336., 326.);
+            preview(&canvas, "sliders");
+            click(&mut ctx, &mut canvas, &mut app, 332., 247.);
+            preview(&canvas, "display");
+            click(&mut ctx, &mut canvas, &mut app, 340., 207.);
+            click(&mut ctx, &mut canvas, &mut app, 1085., 226.);
+            preview(&canvas, "change");
+            click(&mut ctx, &mut canvas, &mut app, 1130., 272.);
+            preview(&canvas, "configapply");
+            if std::env::var_os("PILOTDECK_ISOLATED_TEST").is_some() {
+                let base = app.data.cwd.join("state");
+                assert!(base.join("pilotdeck-test-marker").is_file());
+                let read = || {
+                    std::process::Command::new(&app.data.exe)
+                        .current_dir(&app.data.cwd)
+                        .args(["config", "get", "allow_shell"])
+                        .output()
+                        .unwrap()
+                        .stdout
+                };
+                let before = read();
+                click(&mut ctx, &mut canvas, &mut app, 750., 447.);
+                for _ in 0..170 {
+                    ctx.frame(&mut canvas, &mut app);
+                    if app.hub.ready() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                assert!(app.hub.ready());
+                let after = std::process::Command::new(&app.data.exe)
+                    .current_dir(&app.data.cwd)
+                    .args(["config", "get", "allow_shell"])
+                    .output()
+                    .unwrap()
+                    .stdout;
+                assert_ne!(before, after);
+            } else {
+                ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+                ctx.frame(&mut canvas, &mut app);
+            }
+        }
+    }
+    let mut term = console::Terminal::spawn(
+        &app.data.exe,
+        &app.data.cwd,
+        &["--version".into()],
+        "version".into(),
+        false,
+    )
+    .unwrap();
+    for _ in 0..120 {
+        term.poll();
+        if term.exit.is_some() && term.text().contains("codewhale") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(term.text().contains("codewhale"), "{}", term.text());
+    drop(term);
+    app.hub.term = Some(
+        console::Terminal::spawn(
+            &app.data.exe,
+            &app.data.cwd,
+            &["--no-project-config".into(), "--fresh".into()],
+            "codewhale".into(),
+            true,
+        )
+        .unwrap(),
+    );
+    for _ in 0..85 {
+        ctx.frame(&mut canvas, &mut app);
+        std::thread::sleep(Duration::from_millis(45));
+    }
+    preview(&canvas, "tui");
+    ctx.input.text = "/theme".into();
+    for _ in 0..16 {
+        ctx.frame(&mut canvas, &mut app);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    preview(&canvas, "tuikeys");
+    assert!(app.hub.term.as_ref().unwrap().text().contains("/theme"));
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
+    for _ in 0..15 {
+        ctx.frame(&mut canvas, &mut app);
+        std::thread::sleep(Duration::from_millis(45));
+    }
+    preview(&canvas, "nativepalette");
+    assert!(!app.hub.term.as_ref().unwrap().text().trim().is_empty());
+}
+
+#[test]
+fn sidebar_transition() {
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    let base = std::env::temp_dir();
+    for (path, prompt) in [
+        ("PilotDeck", "检查模型配置"),
+        ("PilotDeck", "梳理工作区目录"),
+        ("CodeWhale", "调试会话恢复"),
+        ("CodeWhale", "检查构建日志"),
+    ] {
+        app.data.chats.push(state::Chat {
+            title: prompt.into(),
+            cwd: base.join(path),
+            session: None,
+            stamp: 0,
+            external: false,
+            provider: String::new(),
+            turns: vec![state::Turn {
+                prompt: prompt.into(),
+                ..Default::default()
+            }],
+        });
+    }
+    let mut ctx = Context::new(theme(false));
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let epoch = std::time::Instant::now();
+    let mut frames = Vec::new();
+    for (id, ms, closed) in [
+        ("tree", 0, false),
+        ("start", 30, true),
+        ("slide", 85, true),
+        ("closed", 320, true),
+        ("opening", 350, false),
+        ("opened", 660, false),
+    ] {
+        app.collapsed = closed;
+        ctx.input.time = Some(epoch + Duration::from_millis(ms));
+        ctx.frame(&mut canvas, &mut app);
+        preview(&canvas, id);
+        frames.push(canvas.snapshot().pixels.clone());
+    }
+    assert_ne!(frames[0], frames[2]);
+    assert_ne!(frames[2], frames[3]);
+    assert_ne!(frames[3], frames[5]);
+    if std::env::var_os("PILOTDECK_PREVIEWS").is_some() {
+        for i in 0..42 {
+            app.collapsed = (5..24).contains(&i);
+            ctx.input.time = Some(epoch + Duration::from_millis(900 + i * 20));
+            ctx.frame(&mut canvas, &mut app);
+            preview(&canvas, &format!("anim{i:02}"));
+        }
+    }
+}
+
+#[test]
+fn session_yolo_resets_on_switch() {
+    let mut app = Deck::new();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    app.models.push("deepseek-flash".into());
+    app.version = "0.10.5".into();
+    ctx.frame(&mut canvas, &mut app);
+    click(&mut ctx, &mut canvas, &mut app, 460., 511.);
+    preview(&canvas, "modes");
+    click(&mut ctx, &mut canvas, &mut app, 460., 642.);
+    assert_eq!(app.mode(), Mode::Read);
+    preview(&canvas, "yoloconfirm");
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    ctx.frame(&mut canvas, &mut app);
+    assert_eq!(app.mode(), Mode::Read);
+    ctx.frame(&mut canvas, &mut app);
+    preview(&canvas, "cancelafter");
+    click(&mut ctx, &mut canvas, &mut app, 460., 511.);
+    click(&mut ctx, &mut canvas, &mut app, 460., 642.);
+    preview(&canvas, "askagain");
+    click(&mut ctx, &mut canvas, &mut app, 731., 456.);
+    preview(&canvas, "afteryes");
+    assert_eq!(app.mode(), Mode::Yolo);
+    ctx.input.pointer = None;
+    ctx.frame(&mut canvas, &mut app);
+    preview(&canvas, "yoloactive");
+    click(&mut ctx, &mut canvas, &mut app, 460., 511.);
+    preview(&canvas, "yolomenu");
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    ctx.frame(&mut canvas, &mut app);
+    app.data.dark = true;
+    let mut night = theme(true);
+    night.motion = 0.;
+    ctx.set_theme(night);
+    ctx.input.pointer = None;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "yolonight");
+    app.switch(None);
+    assert_eq!(app.mode(), Mode::Read);
+}
+
+#[test]
+fn builtin_themes() {
+    let mut store: state::Store =
+        serde_json::from_str(r#"{"day_alt":true,"night_alt":true}"#).unwrap();
+    chrome::migrate(&mut store);
+    assert_eq!(store.day_theme, "winc-paper");
+    assert_eq!(store.night_theme, "winc-slate");
+    let ids = [
+        "winc-day",
+        "winc-paper",
+        "sky",
+        "paper",
+        "vermilion",
+        "mist",
+        "veil-snow",
+        "veil-linen",
+        "winc-night",
+        "winc-slate",
+        "ink",
+        "ember",
+        "midnight",
+        "dusk",
+        "veil-night",
+        "veil-umber",
+    ];
+    assert_eq!(chrome::THEMES.len(), ids.len());
+    for (i, id) in ids.into_iter().enumerate() {
+        let dark = i >= 8;
+        if dark {
+            store.night_theme = id.into();
+        } else {
+            store.day_theme = id.into();
+        }
+        let saved = serde_json::to_string(&store).unwrap();
+        assert!(!saved.contains("_alt"));
+        let loaded: state::Store = serde_json::from_str(&saved).unwrap();
+        let p = chrome::chosen(&loaded, dark);
+        assert_eq!(p.id, id);
+        assert_eq!(chrome::THEMES[i].id, id);
+        assert!(!p.name(Lang::Zh).is_empty() && !p.name(Lang::En).is_empty());
+        let skin = p.skin();
+        assert_ne!(skin.foreground, skin.background);
+    }
+}
+#[test]
+fn activity_panels() {
+    use activity::{Activity, Status, Tool};
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    let prompt = "这个项目使用了哪些界面框架？";
+    let activity = Activity {
+        thinking: "正在核对项目依赖和界面入口。".into(),
+        tools: vec![
+            Tool {
+                name: "read".into(),
+                input: r#"{ "path": "Cargo.toml" }"#.into(),
+                target: "Cargo.toml".into(),
+                output: "[dependencies]\ncpui = { workspace = true }".into(),
+                ms: Some(18),
+                status: Status::Success,
+                ..Default::default()
+            },
+            Tool {
+                name: "grep_files".into(),
+                input: "cpui".into(),
+                target: "cpui".into(),
+                output: "src/main.rs".into(),
+                ms: Some(32),
+                status: Status::Success,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    app.data.chats.push(state::Chat {
+        title: prompt.into(),
+        stamp: 1,
+        external: false,
+        session: None,
+        cwd: app.data.cwd.clone(),
+        provider: String::new(),
+        turns: vec![state::Turn {
+            prompt: prompt.into(),
+            answer: "项目使用 **CPUI** 构建原生桌面界面，入口位于 \x60src/main.rs\x60。".into(),
+            model: "deepseek-flash".into(),
+            activity,
+            ..Default::default()
+        }],
+    });
+    app.selected = Some(0);
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 840., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "collapsed");
+    click(&mut ctx, &mut canvas, &mut app, 400., 184.);
+    let a = &app.data.chats[0].turns[0].activity;
+    assert!(a.thinking_open && !a.tools_open);
+    click(&mut ctx, &mut canvas, &mut app, 400., 239.);
+    click(&mut ctx, &mut canvas, &mut app, 460., 272.);
+    let a = &app.data.chats[0].turns[0].activity;
+    assert!(a.thinking_open && a.tools_open && a.tools[0].open && !a.tools[1].open);
+    ctx.input.pointer = None;
+    ctx.frame(&mut canvas, &mut app);
+    preview(&canvas, "activity");
+    click(&mut ctx, &mut canvas, &mut app, 400., 184.);
+    let a = &app.data.chats[0].turns[0].activity;
+    assert!(!a.thinking_open && a.tools_open && a.tools[0].open);
+    click(&mut ctx, &mut canvas, &mut app, 460., 250.);
+    assert!(!app.data.chats[0].turns[0].activity.tools[0].open);
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    let mut ink = chrome::chosen(&app.data, true).skin();
+    ink.motion = 0.;
+    ctx.set_theme(ink);
+    ctx.input.pointer = Some((440., 214.));
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "toolhover");
+    let a = &mut app.data.chats[0].turns[0].activity;
+    a.tools.clear();
+    for (idx,cmd) in ["rtk git status --short", "rtk pwsh -NoProfile -Command 'Get-Content src/conversation.rs | Select-Object -Skip 232 -First 49'", "rtk cargo fmt --all", "rtk cargo check --release --target x86_64-unknown-linux-gnu --locked --offline --message-format short", "rtk cargo test --release", "rtk cargo build --release --locked"].iter().enumerate(){
+        let mut tool=Tool::start(idx.to_string(),"bash".into(),serde_json::json!({"command":cmd}));
+        tool.ms=Some([32,54,120,2220,3100,9200][idx]);
+        tool.status=Status::Success;
+        a.append(tool);
+    }
+    ctx.input.pointer = None;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "commandsview");
+    let a = &mut app.data.chats[0].turns[0].activity;
+    a.tools.truncate(2);
+    a.tools[0].status = Status::Failed;
+    a.tools[1].status = Status::Denied;
+    a.tools[1].output = "Tool is not in the allowed-tools list".into();
+    app.data.lang = Lang::En;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "commandsfailed");
+    click(&mut ctx, &mut canvas, &mut app, 400., 214.);
+    assert!(!app.data.chats[0].turns[0].activity.tools_open);
+    let json = serde_json::to_string(&app.data.chats[0]).unwrap();
+    assert!(!json.contains("Cargo.toml") && !json.contains("正在核对"));
+}
+
+#[test]
+fn default_permission_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut app = Deck::new();
+    app.file = Some(dir.path().to_owned());
+    app.data = serde_json::from_str(r#"{"lang":"Zh","day_alt":true}"#).unwrap();
+    assert_eq!(app.mode(), Mode::Read);
+    assert_eq!(app.data.lang, Lang::Zh);
+    for mode in [Mode::Edit, Mode::Yolo, Mode::Chat, Mode::Read] {
+        app.mode_override = Some(Mode::Chat);
+        app.set_default_mode(mode);
+        assert_eq!(app.mode(), mode);
+        assert_eq!(app.mode_override, None);
+        let mut restarted = Deck::new();
+        restarted.data = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(restarted.mode(), mode);
+        restarted.data.chats.push(state::Chat {
+            stamp: 1,
+            provider: String::new(),
+            external: true,
+            title: "archived turn".into(),
+            cwd: dir.path().to_owned(),
+            session: Some("12345678".into()),
+            turns: vec![state::Turn {
+                mode: Mode::Read,
+                ..Default::default()
+            }],
+        });
+        restarted.mode_override = Some(Mode::Chat);
+        restarted.switch(Some(0));
+        assert_eq!(restarted.mode(), mode);
+        assert_eq!(restarted.data.chats[0].turns[0].mode, Mode::Read);
+        restarted.mode_override = Some(Mode::Edit);
+        restarted.switch(None);
+        assert_eq!(restarted.mode(), mode);
+        app.mode_override = Some(Mode::Yolo);
+        app.save();
+        let saved: state::Store = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.default_mode, mode);
+    }
+    app.file = Some(path);
+    app.mode_override = Some(Mode::Chat);
+    app.set_default_mode(Mode::Yolo);
+    assert!(!app.notice.is_empty());
+    assert_eq!(app.data.default_mode, Mode::Read);
+    assert_eq!(app.mode(), Mode::Chat);
+}
+
+#[test]
+fn default_permission_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.file = Some(dir.path().to_owned());
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    app.version = "0.10.5".into();
+    app.data.exe = PathBuf::from(r"C:\Tools\CodeWhale\codewhale.exe");
+    app.routes.active = "deepseek".into();
+    app.routes.model = "deepseek-flash".into();
+    let mut t = chrome::chosen(&app.data, true).skin();
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    ctx.input.push_shortcut(Shortcut::command(','));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "general");
+    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
+    preview(&canvas, "defaultmenu");
+    click(&mut ctx, &mut canvas, &mut app, 859., 480.);
+    preview(&canvas, "defaultask");
+    assert_eq!(app.mode(), Mode::Read);
+    assert!(!dir.path().join("config.json").exists());
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(app.data.default_mode, Mode::Read);
+    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
+    click(&mut ctx, &mut canvas, &mut app, 859., 480.);
+    click(&mut ctx, &mut canvas, &mut app, 730., 451.);
+    ctx.input.pointer = None;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "defaultactive");
+    assert_eq!(app.data.default_mode, Mode::Yolo);
+    assert_eq!(app.mode(), Mode::Yolo);
+    app.data.lang = Lang::En;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "defaultenglish");
+    app.data.lang = Lang::Zh;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
+    click(&mut ctx, &mut canvas, &mut app, 859., 442.);
+    assert_eq!(app.mode(), Mode::Chat);
+    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
+    click(&mut ctx, &mut canvas, &mut app, 859., 414.);
+    assert_eq!(app.mode(), Mode::Chat);
+    click(&mut ctx, &mut canvas, &mut app, 730., 450.);
+    assert_eq!(app.mode(), Mode::Edit);
+}
+
+#[test]
+fn chat_outline() {
+    let mut app = Deck::new();
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    let topics = [
+        (
+            "默认权限保存在哪里？",
+            "默认权限保存在本机的 \x60~/.pilot-deck/config.json\x60 中。下次启动 PilotDeck、切换工作区或打开历史会话时，都会读取你选定的权限。",
+        ),
+        (
+            "我可以只给这一轮会话开启编辑吗？",
+            "可以。点击输入框左下角的权限菜单，选择「允许编辑」。修改仅作用于当前对话，再次切换会话时恢复通用设置。",
+        ),
+        (
+            "在哪里查看工具调用？",
+            "点击回复上方的「工具调用」即可展开列表。每条记录会显示调用状态，点击记录可以查看调用参数、执行结果和耗时。",
+        ),
+        (
+            "如何快速定位到之前的提问？",
+            "将鼠标移到聊天区左侧的短横线上，就能预览对应的提问和回复。点击短横线，可以跳转到那轮对话。",
+        ),
+    ];
+    app.data.chats.push(state::Chat {
+        stamp: 1,
+        provider: String::new(),
+        external: false,
+        session: Some("test".into()),
+        cwd: app.data.cwd.clone(),
+        title: "会话与工作区设置".into(),
+        turns: (0..28)
+            .map(|i| {
+                let (q, a) = topics[i % topics.len()];
+                state::Turn {
+                    prompt: q.into(),
+                    answer: a.into(),
+                    model: "deepseek-flash".into(),
+                    ..Default::default()
+                }
+            })
+            .collect(),
+    });
+    app.switch(Some(0));
+    let mut t = chrome::chosen(&app.data, true).skin();
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..5 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "outline");
+    let bottom = canvas.snapshot().pixels.clone();
+    ctx.input.pointer = Some((269., 149.));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "outlinehover");
+    click(&mut ctx, &mut canvas, &mut app, 269., 149.);
+    ctx.input.pointer = None;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "outlinejump");
+    let mid = canvas.snapshot().pixels.clone();
+    // The selected mark widens beyond x=274. Check the scroll target and active mark.
+    let mark = |pixels: &[u32], i: usize| pixels[(69 + 10 * i) * 1180 + 274];
+    assert_ne!(mark(&bottom, 27), mark(&bottom, 8));
+    assert_eq!(mark(&bottom, 27), mark(&mid, 8));
+    assert_ne!(
+        bottom[100 * 1180 + 600..163 * 1180],
+        mid[100 * 1180 + 600..163 * 1180]
+    );
+    click(&mut ctx, &mut canvas, &mut app, 269., 69.);
+    ctx.input.pointer = None;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "outlinefirst");
+    assert_eq!(mark(&bottom, 27), mark(&canvas.snapshot().pixels, 0));
+    ctx.input.pointer = Some((610., 305.));
+    ctx.input.scroll = 475.;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "outlinewheel");
+    assert_ne!(mark(&bottom, 27), mark(&canvas.snapshot().pixels, 0));
+    app.data.dark = false;
+    app.data.lang = Lang::En;
+    let mut light = theme(false);
+    light.motion = 0.;
+    ctx.set_theme(light);
+    let mut small = Offscreen::new(740., 550., 1.).unwrap();
+    app.data.chats[0].turns.extend((0..55).map(|i| state::Turn {
+        prompt: format!("Question {i}"),
+        answer: "A short reply".into(),
+        ..Default::default()
+    }));
+    app.end = true;
+    ctx.input.pointer = None;
+    for _ in 0..6 {
+        ctx.frame(&mut small, &mut app);
+    }
+    preview(&small, "outlinesmall");
+}
+
+fn drag(
+    ctx: &mut Context,
+    canvas: &mut Offscreen,
+    app: &mut Deck,
+    start: (f32, f32),
+    end: (f32, f32),
+) {
+    for phase in 0..6 {
+        ctx.input.pointer = Some(if phase < 2 { start } else { end });
+        ctx.input.down = (1..4).contains(&phase);
+        ctx.input.pressed = phase == 1;
+        ctx.input.released = phase == 4;
+        ctx.frame(canvas, app);
+    }
+}
+
+#[test]
+fn sidebar_resize() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.file = Some(dir.path().to_owned());
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let pixel = |canvas: &Offscreen, x: usize| canvas.snapshot().pixels[373 * 1180 + x];
+    let idle = pixel(&canvas, 250);
+    assert_eq!(idle, pixel(&canvas, 247));
+    ctx.input.pointer = Some((250., 373.));
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_ne!(pixel(&canvas, 250), idle);
+    drag(&mut ctx, &mut canvas, &mut app, (250., 373.), (330., 373.));
+    preview(&canvas, "resized");
+    ctx.input.pointer = Some((500., 373.));
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(pixel(&canvas, 330), idle);
+    preview(&canvas, "resizedidle");
+    assert_eq!(app.data.sidebar_width, Some(321));
+    let stored: state::Store =
+        serde_json::from_slice(&std::fs::read(dir.path().join("config.json")).unwrap()).unwrap();
+    assert_eq!(stored.sidebar_width, Some(321));
+    assert_eq!(app.sidebar_size(890.), 238.);
+    assert_eq!(app.sidebar_size(1180.), 321.);
+    app.collapsed = true;
+    ctx.frame(&mut canvas, &mut app);
+    app.collapsed = false;
+    ctx.frame(&mut canvas, &mut app);
+    assert_eq!(app.sidebar_size(1180.), 321.);
+    drag(&mut ctx, &mut canvas, &mut app, (330., 373.), (40., 373.));
+    assert_eq!(app.data.sidebar_width, Some(210));
+}
+
+#[test]
+fn effort_picker() {
+    use effort::Effort;
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    app.configured_effort = Some(Effort::Auto);
+    let mut t = chrome::chosen(&app.data, true).skin();
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 984., 512.);
+    preview(&canvas, "effortmenu");
+    assert_eq!(app.effort, None);
+    drag(&mut ctx, &mut canvas, &mut app, (794., 458.), (920., 458.));
+    assert_eq!(app.effort, Some(Effort::High));
+    ctx.input.pointer = None;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "efforthigh");
+    click(&mut ctx, &mut canvas, &mut app, 795., 466.);
+    assert_eq!(app.effort, Some(Effort::Off));
+    click(&mut ctx, &mut canvas, &mut app, 1000., 466.);
+    assert_eq!(app.effort, Some(Effort::Auto));
+    click(&mut ctx, &mut canvas, &mut app, 964., 466.);
+    assert_eq!(app.effort, Some(Effort::Max));
+    app.models.push("deepseek-pro".into());
+    click(&mut ctx, &mut canvas, &mut app, 885., 429.);
+    preview(&canvas, "modelmenu");
+    click(&mut ctx, &mut canvas, &mut app, 855., 329.);
+    assert_eq!(app.data.model, "deepseek-pro");
+    assert_eq!(app.effort, Some(Effort::Max));
+    app.switch(None);
+    assert_eq!(app.effort, None);
+    assert_eq!(app.configured_effort, Some(Effort::Auto));
+}
+
+#[test]
+fn native_toolbar_has_no_duplicate_title() {
+    let mut app = Deck::new();
+    let mut theme = theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    assert!(!app.data.system_chrome);
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let custom = canvas.snapshot().pixels.clone();
+    app.native_bar = true;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "nativetoolbar");
+    let toolbar = &canvas.snapshot().pixels;
+    let logo_pixels = |pixels: &[u32]| {
+        (10..35)
+            .flat_map(|y| (48..80).map(move |x| pixels[y * 1180 + x]))
+            .filter(|p| (p & 255) > ((p >> 16) & 255) + 75)
+            .count()
+    };
+    assert!(logo_pixels(&custom) > 80);
+    assert_eq!(logo_pixels(toolbar), 0);
+}
+
+#[test]
+fn preference_pages() {
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.data.exe = PathBuf::from(r"C:\Tools\CodeWhale\codewhale.exe");
+    app.routes.active = "deepseek".into();
+    app.routes.model = "deepseek-flash".into();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    ctx.frame(&mut canvas, &mut app);
+    preview(&canvas, "gearidle");
+    click(&mut ctx, &mut canvas, &mut app, 34., 754.);
+    assert_eq!(app.edit_exe, app.data.exe.to_string_lossy());
+    for (page, y) in [
+        ("generalview", 177.),
+        ("lookview", 208.),
+        ("engineview", 239.),
+        ("keysview", 270.),
+        ("aboutview", 301.),
+    ] {
+        click(&mut ctx, &mut canvas, &mut app, 259., y);
+        ctx.input.pointer = None;
+        ctx.frame(&mut canvas, &mut app);
+        preview(&canvas, page);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 264., 139.);
+    ctx.input.text = "YOLO".into();
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "searchsettings");
+    assert_eq!(app.prefs.query, "YOLO");
+    click(&mut ctx, &mut canvas, &mut app, 965., 142.);
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "settingsclosed");
+    click(&mut ctx, &mut canvas, &mut app, 34., 754.);
+    assert!(app.prefs.query.is_empty());
+    let mut small = Offscreen::new(740., 550., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut small, &mut app);
+    }
+    click(&mut ctx, &mut small, &mut app, 100., 125.);
+    preview(&small, "smallprefs");
+}
+
+fn secondary_click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x: f32, y: f32) {
+    ctx.input.pointer = Some((x, y));
+    ctx.frame(canvas, app);
+    ctx.input.secondary = true;
+    for _ in 0..4 {
+        ctx.frame(canvas, app);
+    }
+}
+#[test]
+fn recent_menus() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.file = Some(temp.path().into());
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    for (n, (folder, title)) in [
+        ("PilotDeck", "检查模型配置"),
+        ("PilotDeck", "梳理工作区目录"),
+        ("CodeWhale", "调试会话恢复"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.data.chats.push(state::Chat {
+            title: title.into(),
+            cwd: std::env::current_dir()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(folder),
+            session: Some(format!("12345678-00{n}")),
+            stamp: 10 - n as u64,
+            external: n == 0,
+            provider: String::new(),
+            turns: vec![state::Turn {
+                prompt: title.into(),
+                answer: "完成".into(),
+                ..Default::default()
+            }],
+        });
+    }
+    let mut t = chrome::chosen(&app.data, true).skin();
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 335.);
+    preview(&canvas, "foldermenu");
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 370.);
+    preview(&canvas, "chatmenu");
+    click(&mut ctx, &mut canvas, &mut app, 190., 390.);
+    preview(&canvas, "rename");
+    assert!(matches!(
+        app.history_action,
+        Some(history::HistoryAction::Rename { index: 0, .. })
+    ));
+    ctx.input.text = "新会话名称".into();
+    ctx.frame(&mut canvas, &mut app);
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(app.data.chats[0].title, "新会话名称");
+    assert!(app.selected.is_none());
+    app.switch(Some(2));
+    app.draft = "保留我的草稿".into();
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 370.);
+    click(&mut ctx, &mut canvas, &mut app, 186., 427.);
+    preview(&canvas, "confirmchat");
+    assert!(matches!(
+        app.history_action,
+        Some(history::HistoryAction::Delete(0))
+    ));
+    assert_eq!(app.data.chats.len(), 3);
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(app.data.chats.len(), 3);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 335.);
+    click(&mut ctx, &mut canvas, &mut app, 180., 355.);
+    preview(&canvas, "confirmfolder");
+    assert!(matches!(
+        app.history_action,
+        Some(history::HistoryAction::Folder { .. })
+    ));
+    click(&mut ctx, &mut canvas, &mut app, 748., 447.);
+    assert_eq!(app.data.chats.len(), 1);
+    assert_eq!(app.selected, Some(0));
+    assert_eq!(app.draft, "保留我的草稿");
+    assert_eq!(app.data.hidden.len(), 2);
+    assert!(app.titles.is_empty());
+}
+
+#[test]
+fn install_guide() {
+    let mut app = Deck::new();
+    app.data.exe = PathBuf::new();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "missing");
+    app.draft = "Keep this draft".into();
+    click(&mut ctx, &mut canvas, &mut app, 1050., 493.);
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "installation");
+    assert!(app.job.is_none());
+    assert_eq!(app.draft, "Keep this draft");
+    app.version = "0.10.4".into();
+    app.updates = updates::Updates::Available(semver::Version::new(0, 10, 5));
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "available");
+    app.version = "0.10.5".into();
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "uptodate");
+}
+
+#[test]
+fn markdown_replies() {
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    app.data.lang = Lang::Zh;
+    app.data.dark = true;
+    app.data.model = "deepseek-flash".into();
+    let prompt = "随便返回一个表格给我";
+    app.data.chats.push(state::Chat {
+        title: prompt.into(),
+        stamp: 1,
+        external: false,
+        session: None,
+        cwd: app.data.cwd.clone(),
+        provider: String::new(),
+        turns: vec![state::Turn {
+            prompt: prompt.into(),
+            answer: "| 项目 | 数值 |\n|------".into(),
+            model: "deepseek-flash".into(),
+            ..Default::default()
+        }],
+    });
+    app.selected = Some(0);
+    let mut t = chrome::chosen(&app.data, true).skin();
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 840., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let initial = canvas.snapshot().pixels.clone();
+    for part in [
+        "|------|\n| 苹果 | 3 |\n| 香蕉 | 5 |",
+        "\n| 橙子 | 2 |\n| 葡萄 | 8 |",
+    ] {
+        app.data.chats[0].turns[0].answer.push_str(part);
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+    }
+    assert!(initial != canvas.snapshot().pixels);
+    // Check all four body rows for pixels different from their cell background.
+    // A successful parse alone would not catch an accidentally collapsed CPUI table.
+    let pixels = &canvas.snapshot().pixels;
+    for y in [225, 262, 299, 336] {
+        for x in [357, 726] {
+            assert!(
+                (y - 10..y + 10).any(|row| {
+                    let start = row * 1180 + x;
+                    pixels[start..start + 48]
+                        .iter()
+                        .any(|p| *p != pixels[start - 4])
+                }),
+                "blank cell at {x}, {y}"
+            );
+        }
+    }
+    preview(&canvas, "markdown");
+    app.data.dark = false;
+    let mut t = chrome::chosen(&app.data, false).skin();
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    app.data.chats[0].turns[0].prompt = "总结一下，再给一个 Rust 示例".into();
+    app.data.chats[0].turns[0].answer="## 水果统计\n\n共有 **4 种**水果，合计 *18* 个。详见 [项目文档](https://example.org)。\n\n> 数量最多的是 **葡萄**，占比约 44%。\n\n- [x] 核对数量\n- [ ] 汇总到 `total`\n\n| 名称 | 数量 | 占比 |\n|:---|:---:|---:|\n|葡萄|**8**|44.4%|\n|其他|10|55.6%|\n\n~~~rust\nlet total: u32 = [3, 5, 2, 8].iter().sum();\nassert_eq!(total, 18);\n~~~".into();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "mixedmd");
+    let mut canvas = Offscreen::new(760., 650., 1.).unwrap();
+    app.data.chats[0].turns[0].answer="|第一列|第二列|第三列|第四列|第五列|第六列|第七列|第八列|\n|---|---|---|---|---|---|---|---|\n|多行<br>内容|2|3|4|5|6|7|8|\n\n1. 这是一个列表\n   - 嵌套项目\n2. ~~删除线~~".into();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "widemd");
+}
+
+#[test]
+fn window_choice() {
+    use tray::CloseAction::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.file = Some(dir.path().to_owned());
+    app.version = "0.10.5".into();
+    app.data.dark = true;
+    app.models.push("deepseek-flash".into());
+    let mut t = chrome::chosen(&app.data, true).skin();
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(app.data.close_action, Ask);
+    assert!(!app.close_requested(cpui::Window::MAIN));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "closechoice");
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(!app.desktop.hidden && !app.desktop.exiting);
+    assert_eq!(app.data.close_action, Ask);
+    assert!(!app.close_requested(cpui::Window::MAIN));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click(&mut ctx, &mut canvas, &mut app, 361., 406.);
+    preview(&canvas, "closeremember");
+    click(&mut ctx, &mut canvas, &mut app, 771., 455.);
+    assert!(app.desktop.hidden);
+    app.desktop.hidden = false;
+    assert!(!app.close_requested(cpui::Window::MAIN));
+    ctx.frame(&mut canvas, &mut app);
+    assert!(app.desktop.hidden);
+    let cfg: state::Store =
+        serde_json::from_slice(&std::fs::read(dir.path().join("config.json")).unwrap()).unwrap();
+    assert_eq!(cfg.close_action, Tray);
+    app.desktop.hidden = false;
+    app.set_close_action(Exit);
+    assert!(app.close_requested(cpui::Window::MAIN));
+}
+#[test]
+fn retract_during_reply() {
+    use engine::{Event, Job};
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.models.push("deepseek-flash".into());
+    let prompt = "帮我梳理一下项目结构";
+    app.data.chats.push(state::Chat {
+        title: prompt.into(),
+        stamp: 1,
+        external: false,
+        session: None,
+        cwd: app.data.cwd.clone(),
+        provider: String::new(),
+        turns: vec![state::Turn {
+            prompt: prompt.into(),
+            answer: "正在查看项目的目录结构。".into(),
+            model: "deepseek-flash".into(),
+            ..Default::default()
+        }],
+    });
+    app.selected = Some(0);
+    let (job, tx, flag) = Job::simulated();
+    app.job = Some(job);
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "recall");
+    click(&mut ctx, &mut canvas, &mut app, 1067., 132.);
+    assert!(flag.load(std::sync::atomic::Ordering::Acquire));
+    assert!(app.job.is_some() && app.recalling);
+    tx.send(Event::Text("late chunk".into())).unwrap();
+    tx.send(Event::End(true)).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(app.selected.is_none() && app.data.chats.is_empty());
+    assert!(app.focused);
+    assert_eq!(app.draft, prompt);
+    preview(&canvas, "recalled");
+    app.data.chats.push(state::Chat {
+        title: prompt.into(),
+        stamp: 1,
+        external: false,
+        session: Some("existing".into()),
+        cwd: app.data.cwd.clone(),
+        provider: String::new(),
+        turns: vec![
+            state::Turn {
+                prompt: "old".into(),
+                answer: "ok".into(),
+                ..Default::default()
+            },
+            state::Turn {
+                prompt: "edit".into(),
+                ..Default::default()
+            },
+        ],
+    });
+    app.selected = Some(0);
+    let (job, tx, _) = Job::simulated();
+    app.job = Some(job);
+    app.recalling = true;
+    tx.send(Event::End(true)).unwrap();
+    app.poll();
+    assert_eq!(app.data.chats[0].turns.len(), 1);
+    assert_eq!(app.draft, format!("edit\n\n{prompt}"));
+    assert_eq!(app.data.chats[0].session.as_deref(), Some("existing"));
+    let (job, tx, _) = Job::simulated();
+    app.job = Some(job);
+    app.recalling = true;
+    tx.send(Event::End(false)).unwrap();
+    app.poll();
+    assert_eq!(app.data.chats[0].turns.len(), 1);
+    assert!(!app.recalling);
+}
+
+#[test]
+#[ignore = "requires isolated slow local CodeWhale test endpoint"]
+fn cli_lifecycle() {
+    use std::sync::mpsc;
+    assert!(
+        std::env::var("PILOTDECK_STUB")
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    let mut app = Deck::new();
+    let temp = tempfile::tempdir().unwrap();
+    app.file = Some(temp.path().to_owned());
+    app.data.exe = std::env::var_os("PILOTDECK_CLI").unwrap().into();
+    app.data.cwd = std::env::var_os("PILOTDECK_WORK").unwrap().into();
+    app.models.push("deepseek-flash".into());
+    app.version = "0.10.5".into();
+    let (tx, rx) = mpsc::channel();
+    app.desktop.waker = Some(cpui::Waker::new(move || {
+        let _ = tx.send(());
+    }));
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let request = "withdraw while running";
+    app.draft = request.into();
+    app.send();
+    for _ in 0..140 {
+        ctx.frame(&mut canvas, &mut app);
+        if app.data.cwd.join("in_progress").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(app.data.cwd.join("in_progress").exists());
+    click(&mut ctx, &mut canvas, &mut app, 1067., 132.);
+    rx.recv_timeout(Duration::from_secs(4)).unwrap();
+    app.poll();
+    assert!(app.job.is_none());
+    assert_eq!(app.draft, request);
+    assert!(app.data.chats.is_empty());
+    app.data =
+        serde_json::from_slice(&std::fs::read(temp.path().join("config.json")).unwrap()).unwrap();
+    app.merge_history(history::scan(&app.data.cwd.join("state/sessions")));
+    assert!(app.data.chats.is_empty(), "incomplete request reimported");
+    app.draft = "save when hidden".into();
+    app.send();
+    app.desktop.hidden = true;
+    rx.recv_timeout(Duration::from_secs(15)).unwrap();
+    app.poll();
+    assert!(app.job.is_none());
+    let saved: Vec<state::Chat> =
+        serde_json::from_slice(&std::fs::read(temp.path().join("history.json")).unwrap()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].turns[0].answer, "PilotDeck test OK");
+    let marker = app.data.cwd.join("in_progress");
+    std::fs::remove_file(&marker).unwrap();
+    app.desktop.hidden = false;
+    app.draft = "withdraw follow-up".into();
+    app.send();
+    for _ in 0..160 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(marker.exists());
+    app.recalling = true;
+    app.job.as_ref().unwrap().cancel();
+    rx.recv_timeout(Duration::from_secs(4)).unwrap();
+    app.poll();
+    assert_eq!(app.draft, "withdraw follow-up");
+    app.merge_history(history::scan(&app.data.cwd.join("state/sessions")));
+    assert_eq!(app.data.chats.len(), 1);
+    assert_eq!(app.data.chats[0].turns.len(), 1);
+    assert_eq!(app.data.chats[0].turns[0].answer, "PilotDeck test OK");
+}
+
+// Reproducible documentation screenshots with synthetic data and an in-memory store.
+#[test]
+fn readme_previews() {
+    if std::env::var_os("PILOTDECK_PREVIEWS").is_none() {
+        return;
+    }
+    for (lang, suffix) in [(Lang::En, "en"), (Lang::Zh, "zh")] {
+        let mut app = Deck::new();
+        let zh = lang == Lang::Zh;
+        app.data.lang = lang;
+        app.data.dark = true;
+        app.data.night_theme = "ink".into();
+        app.data.cwd = PathBuf::from("PilotDeck");
+        app.data.exe = "codewhale".into();
+        app.version = "0.10.5".into();
+        app.routes.active = "deepseek".into();
+        app.routes.model = "deepseek-flash".into();
+        app.models.push("deepseek-flash".into());
+        app.configured_effort = Some(effort::Effort::High);
+        let items = if zh {
+            [
+                "整理发布检查清单",
+                "检查会话恢复逻辑",
+                "优化侧栏动画",
+                "配置开发环境",
+                "设计新的浅色主题",
+            ]
+        } else {
+            [
+                "Release checklist",
+                "Review session recovery",
+                "Tune sidebar animation",
+                "Set up the workspace",
+                "Design a light theme",
+            ]
+        };
+        for (n, title) in items.iter().enumerate() {
+            let mut activity = activity::Activity::default();
+            for path in ["Cargo.toml", ".github/workflows/desktop.yml"] {
+                activity.tools.push(activity::Tool {
+                    name: "read".into(),
+                    target: path.into(),
+                    ms: Some(14),
+                    status: activity::Status::Success,
+                    ..Default::default()
+                });
+            }
+            let prompt = if zh {
+                "帮我检查一下构建流程。每个平台要发布哪些文件？"
+            } else {
+                "Check the build workflow. Which files should we ship for each platform?"
+            };
+            let answer = if zh {
+                "## 桌面版发布清单\n\n工作流会构建 **三个桌面版本**。每个压缩包只需包含一个可执行文件。\n\n| 平台 | 架构 | 文件 |\n|:---|:---|:---|\n| Windows | x64 | `PilotDeck.exe` |\n| macOS | Intel 和 Apple Silicon | `pilotdeck` |\n| Linux | x64 | `pilotdeck` |\n\n在创建版本标签前，先运行测试并检查锁定的依赖。\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
+            } else {
+                "## Desktop release checklist\n\nThe workflow builds **three desktop versions**. Each archive needs just one executable.\n\n| Platform | Architecture | Executable |\n|:---|:---|:---|\n| Windows | x64 | `PilotDeck.exe` |\n| macOS | Intel and Apple Silicon | `pilotdeck` |\n| Linux | x64 | `pilotdeck` |\n\nBefore tagging the release, run the tests and build with the locked dependencies.\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
+            };
+            app.data.chats.push(state::Chat {
+                stamp: 10 - n as u64,
+                external: false,
+                provider: "deepseek".into(),
+                session: None,
+                cwd: PathBuf::from(
+                    ["PilotDeck", "PilotDeck", "PilotDeck", "CodeWhale", "Themes"][n],
+                ),
+                title: (*title).into(),
+                turns: vec![state::Turn {
+                    prompt: prompt.into(),
+                    answer: answer.into(),
+                    model: "deepseek-flash".into(),
+                    activity,
+                    usage: Some((1248, 186)),
+                    ..Default::default()
+                }],
+            });
+        }
+        app.selected = Some(0);
+        let mut t = chrome::chosen(&app.data, true).skin();
+        t.motion = 0.;
+        let mut ctx = Context::new(t);
+        let mut canvas = Offscreen::new(1200., 880., 1.).unwrap();
+        for _ in 0..5 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guidechat{suffix}"));
+        app.switch(None);
+        app.data.dark = false;
+        app.focus = false;
+        let mut t = chrome::chosen(&app.data, false).skin();
+        t.motion = 0.;
+        let mut ctx = Context::new(t);
+        let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guidehome{suffix}"));
+        ctx.input.push_shortcut(Shortcut::command(','));
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guidesettings{suffix}"));
+        click(&mut ctx, &mut canvas, &mut app, 257., 208.);
+        ctx.input.pointer = None;
+        for _ in 0..3 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guidethemes{suffix}"));
+    }
+}

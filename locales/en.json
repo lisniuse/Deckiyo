@@ -528,5 +528,6 @@
   "runtime_idle": "Service stopped",
   "runtime_retry": "Retry",
   "runtime_start_error": "Could not connect to the local service. Check the path and retry in Settings → CodeWhale.",
-  "runtime_stop_hint": "Stopping the service may interrupt scheduled tasks and turns off automatic startup."
+  "runtime_stop_hint": "Stopping the service may interrupt scheduled tasks and turns off automatic startup.",
+  "drop_files": "Release to attach files"
 }

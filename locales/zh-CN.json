@@ -528,5 +528,6 @@
   "runtime_idle": "服务未启动",
   "runtime_retry": "重试",
   "runtime_start_error": "CodeWhale 本地服务未能连接，请在「设置 → CodeWhale」检查路径并重试。",
-  "runtime_stop_hint": "停止本地服务可能中断正在运行的定时任务，并会关闭随应用自动启动。"
+  "runtime_stop_hint": "停止本地服务可能中断正在运行的定时任务，并会关闭随应用自动启动。",
+  "drop_files": "松开以添加附件"
 }

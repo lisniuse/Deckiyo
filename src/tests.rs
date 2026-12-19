@@ -1993,3 +1993,52 @@ fn message_actions_and_hover_time() {
     assert_eq!(copied.as_deref(), Some(prompt));
     assert_eq!(app.draft, "untouched");
 }
+
+#[test]
+fn drop_files_only_on_visible_composer() {
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.data.cwd = "PilotDeck".into();
+    app.version = "0.10.5".into();
+    app.draft = "帮我查看这两个文件".into();
+    let tmp = tempfile::tempdir().unwrap();
+    let picture = tmp.path().join("icon.png");
+    let file = tmp.path().join("项目说明.md");
+    std::fs::write(&picture, include_bytes!("../assets/pilot.png")).unwrap();
+    std::fs::write(&file, "fixture").unwrap();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    ctx.input.pointer = Some((118., 267.));
+    ctx.input.dropped = vec![picture.clone()];
+    ctx.frame(&mut canvas, &mut app);
+    assert!(app.files.is_empty());
+    ctx.input.pointer = Some((600., 445.));
+    ctx.input.file_hover = true;
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "dragcomposer");
+    ctx.input.file_hover = false;
+    ctx.input.dropped = vec![file.clone(), picture.clone(), file];
+    ctx.frame(&mut canvas, &mut app);
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert_eq!(app.files.len(), 2);
+    assert_eq!(app.draft, "帮我查看这两个文件");
+    assert!(!app.any_running());
+    preview(&canvas, "droppedcomposer");
+    app.files.clear();
+    ctx.input.push_shortcut(Shortcut::command(','));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    ctx.input.dropped = vec![picture];
+    ctx.frame(&mut canvas, &mut app);
+    assert!(app.files.is_empty());
+}

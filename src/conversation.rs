@@ -29,6 +29,10 @@ impl Deck {
             "default-yolo",
             "licenses",
             "engine-report",
+            "route-save",
+            "route-clear",
+            "apply-native",
+            "manage-confirm",
         ]
         .iter()
         .any(|s| ui.is_dialog_open(*s));
@@ -40,19 +44,26 @@ impl Deck {
             && ui.input().shortcuts.contains(&Shortcut::new(Key::Enter))
             && ui.take_key(Key::Enter);
         let mut send = enter;
-        ui.column()
+        let hovering = !modal && ui.files_hovering();
+        let over = hovering && ui.local_mut("drag-over-composer", || false, |state| *state);
+        let (_, composer) = ui
+            .column()
             .w(w)
             .p(12)
             .rounded(18)
-            .bg(t.surface)
-            .border(1, t.border_strong)
+            .bg(if over {
+                t.surface.mix(t.ring, 0.09)
+            } else {
+                t.surface
+            })
+            .border(1, if over { t.ring } else { t.border_strong })
             .shadow(
                 16,
                 5,
                 t.shadow.alpha(if self.data.dark { 0.18 } else { 0.06 }),
             )
             .focus_within(|s| s.border(1, t.ring))
-            .children(|ui| {
+            .children_with_response(|ui| {
                 self.file_chips(ui);
                 ui.column().w_fill().px(3).pt(3).pb(9).children(|ui| {
                     let hint = l.t(if self.selected.is_some() {
@@ -98,6 +109,15 @@ impl Deck {
                         );
                     }
                     self.permission_picker(ui, permissions::Scope::Session);
+                    if over {
+                        ui.spacer();
+                        ui.text(l.t("drop_files"))
+                            .font_medium()
+                            .text_color(t.ring)
+                            .text_size(13);
+                        ui.spacer();
+                        return;
+                    }
                     ui.spacer();
                     self.effort_picker(ui, w);
                     let mut action_theme = t;
@@ -128,6 +148,23 @@ impl Deck {
                     }
                 });
             });
+        // Some Linux compositors deliver only a window-level file drop.
+        let target = !modal
+            && (composer.hovered() || (cfg!(target_os = "linux") && ui.input().pointer.is_none()));
+        let hot = target && hovering;
+        if ui.local_mut(
+            "drag-over-composer",
+            || false,
+            |state| std::mem::replace(state, hot),
+        ) != hot
+        {
+            ui.request_repaint();
+        }
+        if target && !ui.dropped_files().is_empty() {
+            self.attach_paths(ui.dropped_files().to_vec());
+            send = false;
+            ui.request_repaint();
+        }
         if self.mode() == Mode::Edit {
             ui.text(l.t("editing")).text_color(t.warning).text_size(12);
         }

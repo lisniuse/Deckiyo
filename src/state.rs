@@ -16,6 +16,9 @@ use std::{
 pub struct Turn {
     #[serde(default)]
     pub imported: bool,
+    // Fingerprints of runtime messages that older history readers split off.
+    #[serde(skip)]
+    pub(crate) runtime_splits: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

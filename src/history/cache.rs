@@ -42,13 +42,13 @@ pub(super) fn brief(path: &Path, metadata: &fs::Metadata) -> Option<Chat> {
 }
 fn from_summary(path: &Path, metadata: &fs::Metadata, snap: Summary) -> Option<Chat> {
     // Use the same turn boundaries, prompt filters and separators as a full
-    // import. Keep image markers only to suppress attachment wrapper text.
+    // import. Keep block positions for leading/trailing provenance checks.
+    // BriefPart never deserializes tool payloads.
     let messages = snap.messages.into_iter().map(|m| Message {
         role: m.role,
         content: m
             .content
             .into_iter()
-            .filter(|b| matches!(b.kind.as_str(), "text" | "image_url"))
             .map(|b| Part {
                 kind: b.kind,
                 text: b.text,
@@ -299,6 +299,84 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5));
             thread::sleep(Duration::from_millis(2));
         }
+    }
+    #[test]
+    fn runtime_notices_keep_tool_results_and_do_not_split_replies() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("12345678.json");
+        let notice = r#"{"type":"current_deferred_toolbox","active_deferred_tools":["read"]}"#;
+        let meta = "<turn_meta>\nInput provenance: runtime (non-authoritative)\n</turn_meta>";
+        let legacy = "<turn_meta>\nInput provenance: runtime\nInput authority: non_authoritative\n</turn_meta>";
+        let data = serde_json::json!({
+            "metadata":{"id":"12345678","workspace":root.path()},
+            "messages":[
+                {"role":"user","content":[{"type":"text","text":"inspect"}]},
+                {"role":"assistant","content":[{"type":"tool_use","id":"x","name":"read"}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"result"},
+                    {"type":"text","text":notice},{"type":"text","text":meta}]},
+                {"role":"user","content":[{"type":"text","text":legacy},{"type":"text","text":"runtime only"}]},
+                {"role":"assistant","content":[{"type":"text","text":"done"}]},
+                {"role":"user","content":[{"type":"text","text":notice},
+                    {"type":"text","text":"<turn_meta>\nCurrent local date: today\n</turn_meta>"}]},
+                {"role":"assistant","content":[{"type":"text","text":"user JSON"}]}
+            ]
+        });
+        fs::write(&path, data.to_string()).unwrap();
+        let full = parse(&path).unwrap();
+        let summary = brief(&path, &fs::metadata(&path).unwrap()).unwrap();
+        for chat in [&full, &summary] {
+            assert_eq!(chat.turns.len(), 2);
+            assert_eq!(chat.turns[0].prompt, "inspect");
+            assert_eq!(chat.turns[0].answer, "done");
+            assert_eq!(chat.turns[1].prompt, notice);
+            assert_eq!(chat.turns[1].answer, "user JSON");
+        }
+        assert_eq!(full.turns[0].activity.tools[0].output, "result");
+        let mut cached = full.turns;
+        repair_cached_splits(&mut cached, &summary.turns);
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[1].prompt, notice);
+    }
+    #[test]
+    fn stale_local_split_rejoins_before_history_length_comparison() {
+        let root = tempfile::tempdir().unwrap();
+        let path = fixture(root.path(), "12345678", "finished");
+        let notice = r#"{"type":"current_deferred_toolbox","active_deferred_tools":[]}"#;
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let messages = data["messages"].as_array_mut().unwrap();
+        messages.insert(
+            3,
+            serde_json::json!({"role":"user","content":[{"type":"text","text":notice}]}),
+        );
+        messages.push(
+            serde_json::json!({"role":"user","content":[{"type":"text","text":"follow-up"}]}),
+        );
+        fs::write(&path, data.to_string()).unwrap();
+        let mut local = parse(&path).unwrap();
+        local.stamp = u64::MAX;
+        local.external = false;
+        local.turns[2].imported = false;
+        local.turns[2].duration_ms = Some(42);
+        assert_eq!(local.turns.len(), 3);
+        data["messages"][3]["content"].as_array_mut().unwrap().push(serde_json::json!({
+            "type":"text","text":"<turn_meta>\nInput provenance: runtime (non-authoritative)\n</turn_meta>"
+        }));
+        fs::write(&path, data.to_string()).unwrap();
+        let mut app = Deck::new();
+        app.data.chats.push(local);
+        app.start_scan(root.path().into());
+        drain(&mut app);
+        app.switch(Some(0));
+        drain(&mut app);
+        let turns = &app.data.chats[0].turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].prompt, "hello");
+        assert_eq!(turns[0].answer, "finished");
+        assert_eq!(turns[0].activity.tools[0].output, "demo output");
+        assert_eq!(turns[1].prompt, "follow-up");
+        assert_eq!(turns[1].duration_ms, Some(42));
+        assert!(!turns[1].imported);
     }
     #[test]
     fn incremental_history_hydrates_only_selected_and_keeps_drafts() {

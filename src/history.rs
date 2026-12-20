@@ -121,6 +121,45 @@ struct Part {
     #[serde(default)]
     redacted: bool,
 }
+// CodeWhale serializes engine notices with the wire role "user". Only
+// trust a separate turn metadata block, never the shape of the prompt JSON.
+fn runtime_owned(parts: &[Part]) -> bool {
+    fn metadata(part: &Part) -> Option<&str> {
+        if part.kind != "text" {
+            return None;
+        }
+        let (body, tail) = part
+            .text
+            .as_deref()?
+            .trim()
+            .strip_prefix("<turn_meta>")?
+            .split_once("</turn_meta>")?;
+        tail.is_empty().then_some(body)
+    }
+    let [first, .., last] = parts else {
+        return false;
+    };
+    // Current snapshots put metadata last, older ones put it first.
+    if last.kind != "text" {
+        return false;
+    }
+    let Some(body) = metadata(last).or_else(|| metadata(first)) else {
+        return false;
+    };
+    let mut provenance = false;
+    let mut legacy = false;
+    for line in body.lines().map(str::trim) {
+        if let Some(source) = line.strip_prefix("Input provenance: ") {
+            if source.ends_with(" (non-authoritative)") {
+                return true;
+            }
+            provenance = true;
+        }
+        legacy |= line == "Input authority: non_authoritative";
+    }
+    provenance && legacy
+}
+
 fn visible(text: &str) -> bool {
     let t = text.trim_start();
     !t.is_empty()
@@ -189,6 +228,7 @@ fn assemble(
     }
     let mut turns: Vec<Turn> = Vec::new();
     for (index, mut msg) in messages.enumerate() {
+        let runtime = msg.role == "user" && runtime_owned(&msg.content);
         msg.content.retain(|b| {
             !b.redacted
                 && !matches!(
@@ -245,7 +285,13 @@ fn assemble(
                     });
                 }
             }
-            if !text.is_empty() {
+            if runtime {
+                if !text.is_empty()
+                    && let Some(turn) = turns.last_mut()
+                {
+                    turn.runtime_splits.push(fingerprint(&text));
+                }
+            } else if !text.is_empty() {
                 turns.push(Turn {
                     prompt: text,
                     model: m.model.clone(),
@@ -435,6 +481,54 @@ pub(crate) fn remove_withdrawn(
         }
     }
 }
+// Older local caches may have more turns than the corrected snapshot and
+// would otherwise win the merge forever. Rejoin only imported fragments
+// confirmed by the engine metadata and by the complete assistant answer.
+fn repair_cached_splits(cached: &mut Vec<Turn>, native: &[Turn]) {
+    for (i, turn) in native.iter().enumerate() {
+        if turn.runtime_splits.is_empty() {
+            continue;
+        }
+        let Some(current) = cached.get(i) else { break };
+        if current.prompt != turn.prompt || !current.error.is_empty() {
+            continue;
+        }
+        // A real next prompt can itself be a pasted copy of the notice.
+        let Some(next) = cached.get(i + 1) else { break };
+        if native.get(i + 1).is_some_and(|t| t.prompt == next.prompt) {
+            continue;
+        }
+        let mut answer = current.answer.clone();
+        let mut count = 0;
+        for (part, digest) in cached[i + 1..].iter().zip(&turn.runtime_splits) {
+            if !part.imported
+                || !part.attachments.is_empty()
+                || !part.error.is_empty()
+                || fingerprint(&part.prompt) != *digest
+            {
+                break;
+            }
+            if !answer.is_empty() && !part.answer.is_empty() {
+                answer.push_str("\n\n");
+            }
+            answer.push_str(&part.answer);
+            count += 1;
+        }
+        if count == 0 || answer != turn.answer {
+            continue;
+        }
+        let (head, tail) = cached.split_at_mut(i + 1);
+        let target = &mut head[i];
+        target.answer = answer;
+        target.activity = turn.activity.clone();
+        for part in &mut tail[..count] {
+            target.tools.append(&mut part.tools);
+            target.completed_ms = part.completed_ms.or(target.completed_ms);
+        }
+        cached.drain(i + 1..=i + count);
+    }
+}
+
 impl Deck {
     pub fn scheduled_chat(&self, id: &str) -> Option<Chat> {
         if !session_id(id) || self.data.hidden.iter().any(|k| k == id) {
@@ -503,6 +597,7 @@ impl Deck {
                 }
                 if let Some(&idx) = positions.get(sid) {
                     let old: &mut Chat = &mut merged[idx];
+                    repair_cached_splits(&mut old.turns, &chat.turns);
                     let newer = chat.stamp > old.stamp || chat.turns.len() > old.turns.len();
                     if newer && chat.turns.len() >= old.turns.len() {
                         let mut updated = chat;

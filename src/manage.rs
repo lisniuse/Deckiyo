@@ -282,17 +282,23 @@ fn managed(api: &Api, page: &str, a: &Action, cwd: &Path, l: Lang) -> Result<V, 
     ))
 }
 impl Center {
-    fn start(&mut self, exe: &Path, root: &Path, wake: cpui::Waker, l: Lang) {
+    fn start(&mut self, s: &state::Store, root: &Path, wake: cpui::Waker) {
         self.started = true;
         self.failed = false;
         self.watcher = None;
         self.runtime = None;
         self.error.clear();
-        match Server::start(exe, root, wake, self.profile.clone()) {
+        match Server::start(
+            &s.exe,
+            root,
+            wake,
+            self.profile.clone(),
+            s.max_output_tokens,
+        ) {
             Ok(s) => self.runtime = Some(s),
             Err(_) => {
                 self.failed = true;
-                self.error = l.t("runtime_error").into();
+                self.error = s.lang.t("runtime_error").into();
             }
         }
     }
@@ -436,8 +442,37 @@ impl Deck {
         }
         self.center.profile = self.file.clone();
         let root = self.runtime_root().to_owned();
+        self.center.start(&self.data, &root, wake);
+        if self.center.failed {
+            self.notice = self.data.lang.t("runtime_start_error").into();
+        }
+    }
+    pub(crate) fn output_changed(&mut self) {
+        if let Some(server) = self.center.runtime.as_mut() {
+            server.output_pending = true;
+        }
+    }
+    pub(crate) fn output_pending(&self) -> bool {
         self.center
-            .start(&self.data.exe, &root, wake, self.data.lang);
+            .runtime
+            .as_ref()
+            .is_some_and(|s| s.output_pending)
+    }
+    pub(crate) fn can_restart_for_output(&self) -> bool {
+        self.output_pending()
+            && self.chat_api().is_some()
+            && !self.any_running()
+            && self.center.busy.is_none()
+            && self.center.opening.is_none()
+            && !self.center.feed.iter().any(|task| task.running)
+            && !self.desktop.exiting
+    }
+    pub(crate) fn restart_for_output(&mut self, wake: cpui::Waker) {
+        if !self.can_restart_for_output() {
+            return;
+        }
+        let root = self.center.runtime.as_ref().unwrap().root.clone();
+        self.center.start(&self.data, &root, wake);
         if self.center.failed {
             self.notice = self.data.lang.t("runtime_start_error").into();
         }

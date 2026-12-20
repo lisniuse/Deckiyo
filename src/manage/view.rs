@@ -577,7 +577,7 @@ impl Deck {
                             .clicked()
                             && let Some(root) = &start_root
                         {
-                            c.start(&self.data.exe, root, ui.waker(), l);
+                            c.start(&self.data, root, ui.waker());
                         }
                     });
                 });
@@ -823,7 +823,7 @@ impl Deck {
                 match op.verb {
                     "skill_connect" | "skill_connect_install" => {
                         if c.runtime.is_none() {
-                            c.start(&self.data.exe, &root, ui.waker(), l);
+                            c.start(&self.data, &root, ui.waker());
                             c.install_after_connect =
                                 c.runtime.is_some() && op.verb == "skill_connect_install";
                         }

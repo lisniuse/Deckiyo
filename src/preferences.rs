@@ -1,5 +1,6 @@
 use super::*;
 use cpui::{Place, Scrollbar};
+mod output;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Page {
@@ -49,6 +50,7 @@ pub struct Preferences {
     pub(crate) query: String,
     login: Option<Option<bool>>,
     editor: Option<EditorForm>,
+    output: Option<output::Form>,
 }
 
 fn tint(t: Theme, light: f32, dark: f32) -> Color {
@@ -570,6 +572,29 @@ impl Deck {
                             });
                         });
                     });
+                }
+                if matches(
+                    q,
+                    &[
+                        "output_group",
+                        "output_limit",
+                        "output_limit_help",
+                        "output_retry",
+                        "output_retries",
+                        "output_retry_help",
+                        "output_retries_help",
+                    ],
+                ) || [
+                    "max_output_tokens",
+                    "reasoning_only",
+                    "on_output_limit",
+                    "max_reprompts",
+                ]
+                .iter()
+                .any(|s| s.contains(q))
+                {
+                    found = true;
+                    group(ui, l.t("output_group"), |ui| self.output_controls(ui, l));
                 }
                 if matches(
                     q,

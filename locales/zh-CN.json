@@ -595,5 +595,22 @@
   "turn_minute": "分钟",
   "turn_second": "秒",
   "turn_subsecond": "不到 1 秒",
-  "turn_process": "执行过程"
+  "turn_process": "执行过程",
+  "output_group": "输出与重试",
+  "output_limit": "单次最大输出（Token）",
+  "output_limit_help": "包含思考。留空跟随引擎默认值，实际上限取决于模型和上下文。仅影响 PilotDeck 启动的 CodeWhale。",
+  "output_retry": "达到输出上限时自动重试",
+  "output_retry_help": "达到上限且没有回复或工具调用时才重试，可能产生额外费用。",
+  "output_retries": "最大重试次数",
+  "output_retries_help": "与仅返回思考的重试共用。默认 2 次，0 次关闭。两项重试设置写入 CodeWhale 的共享配置。",
+  "output_invalid": "请输入大于 0 的整数，或留空使用默认上限。",
+  "output_retry_invalid": "重试次数必须为非负整数。",
+  "output_zero": "次数为 0，达到输出上限后不会重试。",
+  "output_unavailable": "无法读取 CodeWhale 的重试配置。请检查程序路径后刷新。",
+  "output_save": "保存输出设置",
+  "output_pending": "设置已保存，待重启服务",
+  "output_restart_help": "重启本地服务后生效，也可等到下次启动。",
+  "output_busy": "服务忙或暂时无法确认空闲状态，请稍后重试。",
+  "output_restart": "重启服务",
+  "history_read_failed": "无法读取会话目录，已保留现有记录。"
 }

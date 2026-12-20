@@ -10,7 +10,8 @@ use std::{
 pub(crate) type Connection = std::sync::Arc<std::sync::OnceLock<Option<Api>>>;
 pub struct Server {
     pub connection: Connection,
-    process: TurnProcess,
+    pub(super) output_pending: bool,
+    launch: Option<thread::JoinHandle<std::io::Result<TurnProcess>>>,
     pub root: PathBuf,
     pub exe: PathBuf,
     pub api: Option<Api>,
@@ -36,9 +37,13 @@ pub struct Api {
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        if matches!(self.process.child.try_wait(), Ok(None)) {
-            let _ = self.process.interrupt();
-            let _ = self.process.child.wait();
+        // Even an immediate quit must reap a child whose launch is still in flight.
+        if let Some(launch) = self.launch.take()
+            && let Ok(Ok(mut process)) = launch.join()
+            && matches!(process.child.try_wait(), Ok(None))
+        {
+            let _ = process.interrupt();
+            let _ = process.child.wait();
         }
     }
 }
@@ -48,11 +53,15 @@ impl Server {
         root: &Path,
         wake: cpui::Waker,
         profile: Option<PathBuf>,
+        limit: Option<std::num::NonZeroU32>,
     ) -> std::io::Result<Self> {
+        if !exe.is_file() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|_| std::io::Error::other("random"))?;
         let token = key.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        let mut cmd = engine::command(exe);
+        let mut cmd = engine::generation_command(exe, limit);
         #[cfg(test)]
         if let Ok(url) = std::env::var("PILOTDECK_STUB") {
             assert!(url.starts_with("http://127.0.0.1:"));
@@ -65,10 +74,6 @@ impl Server {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut process = TurnProcess::spawn(cmd)?;
-        #[cfg(windows)]
-        process.kill_with_owner();
-        let out = process.child.stdout.take().unwrap();
         let (port_tx, port_rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let ended = tx.clone();
@@ -76,21 +81,30 @@ impl Server {
         let connection = Connection::default();
         let ready = connection.clone();
         let signal = wake.clone();
-        thread::spawn(move || {
-            let mut out = BufReader::new(out);
-            let mut line = String::new();
-            if out.read_line(&mut line).is_ok()
-                && let Some(port) = line
-                    .trim()
-                    .strip_prefix("Runtime API listening on http://127.0.0.1:")
-                    .and_then(|n| n.parse::<u16>().ok())
-            {
-                let _ = port_tx.send(port);
-                let _ = std::io::copy(&mut out, &mut std::io::sink());
-            }
-            let _ = ended.send(Event::Failed);
-            signal.wake();
-        });
+        // Keep OS process creation off the window thread. If spawning fails,
+        // dropping port_tx resolves pending chats via the same failure path.
+        let launch = thread::Builder::new().spawn(move || {
+            let mut process = TurnProcess::spawn(cmd)?;
+            #[cfg(windows)]
+            process.kill_with_owner();
+            let out = process.child.stdout.take().unwrap();
+            thread::spawn(move || {
+                let mut out = BufReader::new(out);
+                let mut line = String::new();
+                if out.read_line(&mut line).is_ok()
+                    && let Some(port) = line
+                        .trim()
+                        .strip_prefix("Runtime API listening on http://127.0.0.1:")
+                        .and_then(|n| n.parse::<u16>().ok())
+                {
+                    let _ = port_tx.send(port);
+                    let _ = std::io::copy(&mut out, &mut std::io::sink());
+                }
+                let _ = ended.send(Event::Failed);
+                signal.wake();
+            });
+            Ok(process)
+        })?;
         thread::spawn(move || {
             let Ok(port) = port_rx.recv_timeout(Duration::from_secs(15)) else {
                 let _ = ready.set(None);
@@ -120,7 +134,8 @@ impl Server {
         });
         Ok(Self {
             connection,
-            process,
+            output_pending: false,
+            launch: Some(launch),
             root: root.into(),
             exe: exe.into(),
             api: None,
@@ -129,6 +144,42 @@ impl Server {
     }
 }
 impl Api {
+    // The sidebar list can be several seconds old. Recheck before a user-
+    // requested restart and leave the process alone if the check fails.
+    pub(crate) fn scheduler_idle(&self) -> bool {
+        let Ok(tasks) = self.request("GET", "automations", &V::Null, Lang::En) else {
+            return false;
+        };
+        let Some(tasks) = tasks.as_array() else {
+            return false;
+        };
+        tasks.iter().all(|task| {
+            let Ok(id) = segment(val(task, "id")) else {
+                return false;
+            };
+            self.request(
+                "GET",
+                &format!("automations/{id}/runs?limit=30"),
+                &V::Null,
+                Lang::En,
+            )
+            .is_ok_and(|list| {
+                list.as_array().is_some_and(|runs| {
+                    runs.iter().all(|run| {
+                        matches!(
+                            val(run, "status"),
+                            "completed"
+                                | "failed"
+                                | "canceled"
+                                | "cancelled"
+                                | "skipped"
+                                | "interrupted"
+                        )
+                    })
+                })
+            })
+        })
+    }
     // The agent timeout bounds each subscription. The worker refreshes the
     // authoritative snapshot and cursor when a subscription ends.
     pub(crate) fn events(&self, path: &str, seq: u64, turn: String) -> Receiver<V> {

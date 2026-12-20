@@ -210,7 +210,7 @@ fn output(exe: &Path, config: Option<&Path>, args: &[&str]) -> Result<String, St
 fn get<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
-fn config_path(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn config_path(exe: &Path) -> Option<PathBuf> {
     let p = PathBuf::from(output(exe, None, &["config", "path"]).ok()?);
     (p.is_absolute() && !p.is_symlink()).then_some(p)
 }
@@ -683,7 +683,7 @@ impl Deck {
                 self.data.model.clear();
                 self.hub = Default::default();
                 self.hub.page = "routes";
-                self.save();
+                self.save_preferences();
                 self.probe();
             }
         }

@@ -72,6 +72,15 @@ pub(crate) fn command(exe: &Path) -> Command {
     cmd.env("NO_COLOR", "1").env("CODEWHALE_TELEMETRY", "0");
     cmd
 }
+// The engine reads the output ceiling from its own process environment.
+// Leave discovery, configuration commands and the parent process untouched.
+pub(crate) fn generation_command(exe: &Path, limit: Option<std::num::NonZeroU32>) -> Command {
+    let mut cmd = command(exe);
+    if let Some(n) = limit {
+        cmd.env("CODEWHALE_MAX_OUTPUT_TOKENS", n.to_string());
+    }
+    cmd
+}
 #[derive(Default)]
 pub struct Probe {
     pub version: String,
@@ -128,8 +137,8 @@ fn fixture_home() -> PathBuf {
     PathBuf::from(std::env::var_os("PILOTDECK_WORK").expect("isolated test root")).join("state")
 }
 impl Request {
-    fn build(&self) -> Command {
-        let mut cmd = command(&self.exe);
+    fn build(&self, limit: Option<std::num::NonZeroU32>) -> Command {
+        let mut cmd = generation_command(&self.exe, limit);
         #[cfg(test)]
         if let Ok(stub) = std::env::var("PILOTDECK_STUB") {
             assert!(stub.starts_with("http://127.0.0.1:"));
@@ -267,7 +276,12 @@ pub struct Job {
     pub replies: Sender<Reply>,
 }
 impl Job {
-    pub fn start(req: Request, api: Option<Connection>, wake: Option<cpui::Waker>) -> Self {
+    pub fn start(
+        req: Request,
+        api: Option<Connection>,
+        limit: Option<std::num::NonZeroU32>,
+        wake: Option<cpui::Waker>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -286,7 +300,7 @@ impl Job {
                         None => thread::sleep(Duration::from_millis(40)),
                     }
                 },
-                None => run(req, tx.clone(), &flag),
+                None => run(req, tx.clone(), &flag, limit),
             };
             let stopped = result.unwrap_or_else(|e| {
                 let _ = tx.send(Event::Error(e));
@@ -412,7 +426,12 @@ impl TurnProcess {
 
 // Only an interrupted child counts as stopped. A late click during
 // snapshot collection must not discard a successfully completed reply.
-fn run(req: Request, tx: Sender<Event>, stop: &AtomicBool) -> Result<bool, String> {
+fn run(
+    req: Request,
+    tx: Sender<Event>,
+    stop: &AtomicBool,
+    limit: Option<std::num::NonZeroU32>,
+) -> Result<bool, String> {
     if stop.load(Ordering::Acquire) {
         return Ok(true);
     }
@@ -434,7 +453,7 @@ fn run(req: Request, tx: Sender<Event>, stop: &AtomicBool) -> Result<bool, Strin
         return Ok(true);
     }
     let mut process =
-        TurnProcess::spawn(req.build()).map_err(|e| format!("{} {e}", l.t("launch_fail")))?;
+        TurnProcess::spawn(req.build(limit)).map_err(|e| format!("{} {e}", l.t("launch_fail")))?;
     let child = &mut process.child;
     let mut stdin = child.stdin.take().unwrap();
     let out = child.stdout.take().unwrap();
@@ -575,7 +594,7 @@ mod tests {
             provider: String::new(),
             prompt: "--auto".into(),
         };
-        let cmd = r.build();
+        let cmd = r.build(None);
         let args = cmd
             .get_args()
             .map(|s| s.to_string_lossy())
@@ -592,7 +611,7 @@ mod tests {
         for e in Effort::ALL {
             assert_eq!(Effort::parse(e.flag()), Some(e));
             r.effort = Some(e);
-            let cmd = r.build();
+            let cmd = r.build(None);
             let args = cmd
                 .get_args()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -622,7 +641,17 @@ fn full_access_is_explicit() {
             session: None,
             prompt: "test".to_owned(),
         };
-        let cmd = req.build();
+        let cmd = req.build(std::num::NonZeroU32::new(131072));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "CODEWHALE_MAX_OUTPUT_TOKENS"
+                    && v == Some(std::ffi::OsStr::new("131072")))
+        );
+        assert!(
+            !req.build(None)
+                .get_envs()
+                .any(|(k, _)| k == "CODEWHALE_MAX_OUTPUT_TOKENS")
+        );
         let args = cmd
             .get_args()
             .map(|v| v.to_string_lossy().into_owned())

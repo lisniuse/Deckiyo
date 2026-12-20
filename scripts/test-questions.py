@@ -12,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Model(BaseHTTPRequestHandler):
+    output_attempts = 0
+
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         tools = {item["function"]["name"] for item in data.get("tools", [])}
@@ -21,7 +23,19 @@ class Model(BaseHTTPRequestHandler):
                     "pilotdeck_mcp", "pilotdeck_model"} <= tools, tools
         text = json.dumps(data["messages"])
         replies = [m for m in data["messages"] if m["role"] == "tool"]
-        if schedules:
+        if "--output" in sys.argv:
+            cap = data.get("max_tokens", data.get("max_completion_tokens"))
+            Model.output_attempts += 1
+            attempt = Model.output_attempts
+            if "output-retry" in text:
+                assert cap == 131072 and attempt <= 2, (cap, attempt)
+            else:
+                assert "output-stop" in text and cap == 8192 and attempt == 3, (cap, attempt)
+            if attempt == 2:
+                delta, finish = dict(content="recovered"), "stop"
+            else:
+                delta, finish = dict(reasoning_content="checking"), "length"
+        elif schedules:
             assert "schedule-fixture" in text
             count = sum(m["role"] == "assistant" for m in data["messages"])
             delta, finish = dict(content=f"Report {count+1}"), "stop"
@@ -42,7 +56,7 @@ class Model(BaseHTTPRequestHandler):
             assert "scheduled" in text and "edit" in tools
         else:
             assert "read" in tools and "edit" not in tools and "shell" not in tools
-        if schedules or "deny-question" in text:
+        if schedules or "--output" in sys.argv or "deny-question" in text:
             pass
         elif "resume-question" in text:
             delta, finish = dict(content="resumed"), "stop"
@@ -68,6 +82,9 @@ class Model(BaseHTTPRequestHandler):
         choice = dict(index=0, delta=delta, finish_reason=finish)
         chunk = dict(id="fixture", object="chat.completion.chunk", model="deepseek-flash",
                      created=int(time.time()), choices=[choice])
+        if "--output" in sys.argv and finish == "length":
+            chunk["usage"] = dict(prompt_tokens=8, completion_tokens=cap, total_tokens=cap + 8,
+                                  completion_tokens_details=dict(reasoning_tokens=cap))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -99,9 +116,13 @@ def main():
             try:
                 target = ("manage::tests::native_delivery" if "--schedules" in sys.argv
                           else "questions::tests::native_questions")
+                if "--output" in sys.argv:
+                    target = "preferences::output::tests::native_output"
                 result = subprocess.run([exe, "--ignored", "--exact", target,
                                         "--nocapture"], env=env, cwd=root, capture_output=True)
                 print((result.stdout + result.stderr).decode("utf8", "replace"), flush=True)
+                if "--output" in sys.argv and not result.returncode:
+                    assert Model.output_attempts == 3
                 return result.returncode
             finally:
                 server.shutdown()

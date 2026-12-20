@@ -118,6 +118,8 @@ pub struct Store {
     pub completion_sound: bool,
     pub runtime_workspace: Option<PathBuf>,
     pub runtime_autostart: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<std::num::NonZeroU32>,
     pub exe: PathBuf,
     pub cwd: PathBuf,
     pub dark: bool,
@@ -148,6 +150,7 @@ impl Default for Store {
             completion_sound: false,
             runtime_workspace: None,
             runtime_autostart: true,
+            max_output_tokens: None,
             hidden: Vec::new(),
             schedule_read: Default::default(),
             task_sessions: Default::default(),
@@ -682,6 +685,7 @@ impl Deck {
                 prompt: prompt.clone(),
             },
             api,
+            self.data.max_output_tokens,
             self.desktop.waker.clone(),
         );
         let mut run = RunningTurn::new(job, self.effort.or(self.configured_effort));

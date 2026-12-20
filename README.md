@@ -95,6 +95,12 @@ Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths,
 
 Launching PilotDeck again with the same profile brings the existing window forward, including from the tray. Your workspace and unsent draft stay in place.
 
+## Output and retries
+
+Under **Settings → CodeWhale → Output and retries**, leave the per-request token limit blank for the engine default or enter a positive integer. The allowance includes reasoning. The provider and context window may reduce it. PilotDeck passes the override to CodeWhale processes it starts.
+
+Enable **Retry at the output limit** to retry an exhausted response with no answer or tool call. The retry count also applies to reasoning-only responses. It defaults to 2 and accepts 0 to disable retries. Both settings update the shared CodeWhale configuration. Retries can incur additional charges. Save the settings and restart the local service when idle, or wait for its next launch.
+
 ## Manage CodeWhale from chat
 
 Try “Schedule a weekday project summary. Ask me which time and what to include.” A model with tool support can ask questions, wait for your choices or text, and continue the same turn. Switch chats without losing answers. Skip a question to continue without that answer, or stop the turn to cancel.

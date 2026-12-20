@@ -595,5 +595,22 @@
   "turn_minute": "m",
   "turn_second": "s",
   "turn_subsecond": "less than a second",
-  "turn_process": "Activity"
+  "turn_process": "Activity",
+  "output_group": "Output and retries",
+  "output_limit": "Max output per request (tokens)",
+  "output_limit_help": "Includes reasoning. Leave blank for the engine default. Model and context limits still apply. Only affects CodeWhale launched by PilotDeck.",
+  "output_retry": "Retry at the output limit",
+  "output_retry_help": "Retry only when the limit is reached without an answer or tool call. Retries may incur additional charges.",
+  "output_retries": "Maximum retries",
+  "output_retries_help": "Shared with reasoning-only retries. Defaults to 2. Set to 0 to disable. Both retry settings apply to the shared CodeWhale configuration.",
+  "output_invalid": "Enter a positive whole number or leave blank for the default limit.",
+  "output_retry_invalid": "Enter a whole number of retries, starting at 0.",
+  "output_zero": "Retries are set to 0. The engine will stop at the limit.",
+  "output_unavailable": "Could not read retry settings. Check the CodeWhale path and refresh.",
+  "output_save": "Save output settings",
+  "output_pending": "Saved · Restart required",
+  "output_restart_help": "Restart the local service to apply changes, or wait until its next launch.",
+  "output_busy": "Service busy or idle status unavailable. Try again later.",
+  "output_restart": "Restart service",
+  "history_read_failed": "Could not read the session folder. Existing chats have been kept."
 }

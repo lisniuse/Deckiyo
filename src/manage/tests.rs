@@ -95,6 +95,9 @@ fn management_views() {
         }
         if page == TASKS {
             app.center.items[0]["_dedicated"] = true.into();
+            app.center.items[0]["_missed"] =
+                json!({"policy":"ask","owed":{"due_at":"2026-12-20T01:00:00Z"}});
+            app.center.items[0]["auto_approve"] = true.into();
         }
         draw(&mut ctx, &mut canvas, &mut app, page);
         if page == TASKS {
@@ -109,6 +112,16 @@ fn management_views() {
             draw(&mut ctx, &mut small, &mut app, "tasknarrow");
             app.center.edit = None;
             app.center.run_task = Some(task.clone());
+            app.center.detail = Some(("task_runs", json!([run])));
+            draw(&mut ctx, &mut canvas, &mut app, "taskreports");
+            app.center.detail = Some((
+                "task_runs",
+                json!([{"id":"fail","task_id":"task_123","status":"failed","scheduled_for":"2026-12-20T01:00:00Z","started_at":"2026-12-20T01:00:00Z","ended_at":"2026-12-20T01:10:00Z","_wait_since":"2026-12-20T01:00:11Z","_wait_tool":"code_execution","error":"Interrupted by process restart"}]),
+            ));
+            draw(&mut ctx, &mut canvas, &mut app, "taskreason");
+            click_control(&mut ctx, &mut canvas, &mut app, "task_retry");
+            assert!(app.center.pending.is_some());
+            click_control(&mut ctx, &mut canvas, &mut app, "cancel");
             app.center.detail = Some(("task_runs", json!([run])));
             draw(&mut ctx, &mut canvas, &mut app, "taskreports");
             click_control(&mut ctx, &mut canvas, &mut app, "task_follow");
@@ -479,6 +492,107 @@ fn native_delivery() {
     let linked = manage(&api, TASKS, &edit, l).unwrap()[0].clone();
     assert_eq!(linked["destination_thread_id"], a.thread);
     assert_eq!(run(&mut app, &linked).thread, a.thread);
+    let args = json!({"name":"Approval","prompt":"schedule-fixture approval-check","frequency":"daily","time":"09:00"});
+    let mut add = editor::Editor::proposal(TASKS, &args, V::Null, &app.data.cwd).unwrap();
+    add.item["_new_policy"] = json!("skip");
+    let list = managed(&api, TASKS, &add, &app.data.cwd, l).unwrap();
+    let item = rows(&list)
+        .iter()
+        .find(|t| t["name"] == "Approval")
+        .unwrap();
+    assert_eq!(policy::missed_policy(item), "skip");
+    manage(&api, TASKS, &action("task_run", item), l).unwrap();
+    pump(&mut app, &|a| !a.center.inbox.requests.is_empty());
+    assert!(app.schedules_busy() && !app.can_replace_runtime() && !api.scheduler_idle());
+    let request = app.center.inbox.requests[0].clone();
+    request.decide(&api, false, l).unwrap();
+    assert!(request.decide(&api, true, l).is_err());
+    api.reload_tasks();
+    pump(&mut app, &|a| !a.schedules_busy());
+    let mut edit =
+        editor::Editor::proposal(TASKS, &json!({}), item.clone(), &app.data.cwd).unwrap();
+    edit.data["auto_approve"] = true.into();
+    edit.item["_new_policy"] = json!("run_once");
+    let list = manage(&api, TASKS, &edit, l).unwrap();
+    let changed = rows(&list).iter().find(|r| r["id"] == item["id"]).unwrap();
+    assert_eq!(changed["auto_approve"], true);
+    assert_eq!(policy::missed_policy(changed), "run_once");
+    let tid = val(changed, "destination_thread_id");
+    let snap = api
+        .request("GET", &format!("threads/{tid}"), &V::Null, l)
+        .unwrap();
+    assert_eq!(snap["thread"]["permission_posture"], "full_access");
+    assert_eq!(snap["thread"]["allow_shell"], false);
+    assert_eq!(snap["thread"]["trust_mode"], false);
+    let mut revert =
+        editor::Editor::proposal(TASKS, &json!({}), changed.clone(), &app.data.cwd).unwrap();
+    revert.data["auto_approve"] = false.into();
+    revert.item["_new_policy"] = json!("ask");
+    manage(&api, TASKS, &revert, l).unwrap();
+    let snap = api
+        .request("GET", &format!("threads/{tid}"), &V::Null, l)
+        .unwrap();
+    assert_eq!(snap["thread"]["permission_posture"], "ask");
+
+    // Simulate downtime only in this isolated fixture, with the service offline.
+    let id = val(item, "id");
+    let state = root.join("state/automations");
+    let file = state.join("automations").join(format!("{id}.json"));
+    let missed = state.join("missed").join(format!("{id}.json"));
+    for verb in ["task_skip_slot", "task_catch_up"] {
+        app.center = Default::default();
+        let mut fixture: V = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let due = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        fixture["status"] = "active".into();
+        fixture["next_run_at"] = due.clone().into();
+        std::fs::write(&file, serde_json::to_vec(&fixture).unwrap()).unwrap();
+        let owed = json!({"policy":"ask","owed":{"due_at":due,"detected_at":chrono::Utc::now().to_rfc3339()},"outcomes":[]});
+        std::fs::write(&missed, serde_json::to_vec(&owed).unwrap()).unwrap();
+        pump(&mut app, &|a| a.chat_api().is_some());
+        let next = app.chat_api().unwrap();
+        let list = delivery::list(&next, l).unwrap();
+        let current = rows(&list).iter().find(|t| t["id"] == id).unwrap();
+        assert!(current["_missed"]["owed"]["due_at"].is_string());
+        let previous = next
+            .request(
+                "GET",
+                &format!("automations/{id}/runs?limit=30"),
+                &V::Null,
+                l,
+            )
+            .unwrap();
+        let op = action(verb, current);
+        let after = manage(&next, TASKS, &op, l).unwrap();
+        let now = rows(&after).iter().find(|t| t["id"] == id).unwrap();
+        assert!(now["_missed"]["owed"].is_null());
+        assert!(manage(&next, TASKS, &op, l).is_err());
+        let updated = next
+            .request(
+                "GET",
+                &format!("automations/{id}/runs?limit=30"),
+                &V::Null,
+                l,
+            )
+            .unwrap();
+        if verb == "task_catch_up" {
+            assert_eq!(rows(&updated).len(), rows(&previous).len() + 1);
+            let fresh = rows(&updated)
+                .iter()
+                .find(|r| !rows(&previous).iter().any(|before| before["id"] == r["id"]))
+                .unwrap();
+            pump(&mut app, &|a| {
+                a.center.feed.iter().any(|e| {
+                    e.id == id
+                        && e.latest
+                            .as_ref()
+                            .is_some_and(|last| fresh["id"] == last.run)
+                        && !e.running
+                })
+            });
+        } else {
+            assert_eq!(rows(&updated).len(), rows(&previous).len());
+        }
+    }
 }
 
 #[test]

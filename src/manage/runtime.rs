@@ -22,6 +22,7 @@ pub enum Event {
     Snapshot(
         V,
         Vec<delivery::Entry>,
+        Vec<approvals::Request>,
         Vec<(crate::notifications::Completion, Option<delivery::Loaded>)>,
     ),
     Failed,
@@ -337,10 +338,12 @@ impl Watch {
             let mut seen = std::collections::HashMap::<String, Vec<String>>::new();
             let mut last = V::Null;
             let mut previous = Vec::new();
+            let mut pending: Vec<approvals::Request> = Vec::new();
             loop {
                 let mut fast = false;
                 if let Ok(list) = delivery::list(&api, Lang::En) {
                     let mut feed = Vec::new();
+                    let mut requests = Vec::new();
                     let mut done = Vec::new();
                     for task in rows(&list) {
                         let id = val(task, "id");
@@ -351,6 +354,8 @@ impl Watch {
                             &V::Null,
                             Lang::En,
                         ) else {
+                            requests.extend(pending.iter().filter(|req| req.task == id).cloned());
+                            fast = true;
                             feed.push(
                                 previous
                                     .iter()
@@ -363,6 +368,13 @@ impl Watch {
                         delivery::classify(&api, task, &mut runs);
                         let entry = delivery::Entry::new(task, &runs);
                         fast |= entry.running;
+                        if entry.running {
+                            match approvals::collect(&api, task, &runs) {
+                                Ok(items) => requests.extend(items),
+                                Err(_) => requests
+                                    .extend(pending.iter().filter(|req| req.task == id).cloned()),
+                            }
+                        }
                         let added =
                             last.is_array() && !rows(&last).iter().any(|t| val(t, "id") == id);
                         let mut ids = vec![];
@@ -395,10 +407,14 @@ impl Watch {
                         seen.insert(id.to_owned(), ids);
                         feed.push(entry);
                     }
-                    if list != last || previous != feed || !done.is_empty() {
+                    if list != last || previous != feed || pending != requests || !done.is_empty() {
+                        pending = requests.clone();
                         last = list.clone();
                         previous = feed.clone();
-                        if tx.send(Event::Snapshot(list, feed, done)).is_err() {
+                        if tx
+                            .send(Event::Snapshot(list, feed, requests, done))
+                            .is_err()
+                        {
                             return;
                         }
                         wake.wake();

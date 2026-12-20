@@ -491,22 +491,26 @@ pub(crate) fn duration_label(ms: Option<u64>, l: Lang) -> String {
     let Some(ms) = ms else {
         return l.t("turn_process").to_owned();
     };
+    l.t("turn_duration")
+        .replace("{time}", &duration_text(ms, l))
+}
+pub(crate) fn duration_text(ms: u64, l: Lang) -> String {
     let seconds = ms / 1000;
     let mut units = Vec::new();
     if seconds >= 3600 {
         units.push(format!("{}{}", seconds / 3600, l.t("turn_hour")));
     }
-    if seconds / 60 % 60 > 0 {
+    if !(seconds / 60).is_multiple_of(60) {
         units.push(format!("{}{}", seconds / 60 % 60, l.t("turn_minute")));
     }
-    if seconds % 60 > 0 || units.is_empty() {
+    if !seconds.is_multiple_of(60) || units.is_empty() {
         units.push(if ms < 1000 {
             l.t("turn_subsecond").to_owned()
         } else {
             format!("{}{}", seconds % 60, l.t("turn_second"))
         });
     }
-    l.t("turn_duration").replace("{time}", &units.join(" "))
+    units.join(" ")
 }
 
 fn thought(ui: &mut Ui<'_>, text: &str, open: &mut bool, follow: bool, l: Lang) {

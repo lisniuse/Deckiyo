@@ -130,6 +130,7 @@ pub struct Desktop {
     pub exiting: bool,
     pending: Option<CloseAction>,
     remember: bool,
+    warn_quit: bool,
 }
 
 impl Deck {
@@ -148,13 +149,34 @@ impl Deck {
             run.job.cancel();
         }
     }
+    pub(crate) fn finish_quit_check(&mut self, idle: bool) {
+        if idle {
+            self.exit_app();
+        } else {
+            self.desktop.warn_quit = true;
+            self.desktop.pending = Some(CloseAction::Ask);
+            self.notifications.show_main = true;
+        }
+    }
+    fn guarded_exit(&mut self) {
+        if self.schedules_busy() {
+            self.finish_quit_check(false);
+        } else if !self.desktop.exiting
+            && self.runtime_status().0 == "runtime_connected"
+            && let Some(wake) = self.desktop.waker.clone()
+        {
+            self.check_runtime(crate::manage::RuntimeChange::Quit, wake);
+        } else {
+            self.exit_app();
+        }
+    }
     pub fn request_window_close(&mut self) -> bool {
         if self.desktop.hidden
             || self.desktop.exiting
             || self.data.close_action == CloseAction::Exit
         {
-            self.exit_app();
-            return !self.any_running();
+            self.guarded_exit();
+            return self.desktop.exiting && !self.any_running();
         }
         self.desktop.pending = Some(self.data.close_action);
         false
@@ -193,10 +215,12 @@ impl Deck {
             }
         }
         match intent {
-            Some(Action::Quit) => self.exit_app(),
+            Some(Action::Quit) => self.guarded_exit(),
             Some(Action::Show) => {
                 self.desktop.hidden = false;
-                self.desktop.pending = None;
+                if !self.desktop.warn_quit {
+                    self.desktop.pending = None;
+                }
                 if app.windows().contains(&Window::MAIN) {
                     app.focus_window_with_token(Window::MAIN, token);
                 } else {
@@ -239,7 +263,10 @@ impl Deck {
                 .title(l.t("close_heading"))
                 .children(|ui| {
                     let active = self.any_running();
-                    ui.text(l.t(if !available {
+                    let guarded = self.desktop.warn_quit || self.schedules_busy();
+                    ui.text(l.t(if guarded {
+                        "task_quit_warning"
+                    } else if !available {
                         "tray_unavailable"
                     } else if active {
                         "close_active"
@@ -255,13 +282,22 @@ impl Deck {
                             .w_fill()
                             .muted();
                     }
-                    ui.checkbox(&mut self.desktop.remember, l.t("close_remember"));
+                    if !guarded {
+                        ui.checkbox(&mut self.desktop.remember, l.t("close_remember"));
+                    }
                     ui.row().w_fill().gap(8).pt(6).children(|ui| {
                         if ui.button(l.t("cancel")).ghost().clicked() {
                             ui.close_dialog("close-pilotdeck");
                         }
                         ui.spacer();
-                        if ui.button(l.t("close_exit")).clicked() {
+                        if ui
+                            .button(l.t(if guarded {
+                                "task_exit_now"
+                            } else {
+                                "close_exit"
+                            }))
+                            .clicked()
+                        {
                             choice = Some(Exit);
                         }
                         if ui
@@ -275,9 +311,13 @@ impl Deck {
                     });
                 });
         }
+        if !ui.is_dialog_open("close-pilotdeck") && choice.is_none() {
+            self.desktop.warn_quit = false;
+        }
         if let Some(action) = choice {
+            let confirmed = std::mem::take(&mut self.desktop.warn_quit) || self.schedules_busy();
             if ui.is_dialog_open("close-pilotdeck") {
-                if self.desktop.remember {
+                if self.desktop.remember && !confirmed {
                     self.set_close_action(action);
                 }
                 ui.close_dialog("close-pilotdeck");
@@ -298,8 +338,12 @@ impl Deck {
                     }
                 }
                 Exit => {
-                    self.exit_app();
-                    if !self.any_running() {
+                    if confirmed {
+                        self.exit_app();
+                    } else {
+                        self.guarded_exit();
+                    }
+                    if self.desktop.exiting && !self.any_running() {
                         ui.quit();
                     }
                 }

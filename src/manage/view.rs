@@ -306,7 +306,52 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                 skill_location(ui, l, item);
             }
             if page == TASKS {
-                let next = val(item, "next_run_at");
+                let due = val(&item["_missed"]["owed"], "due_at");
+                let next = if due.is_empty() {
+                    val(item, "next_run_at")
+                } else {
+                    ""
+                };
+                let auth = if matches!(delivery::existing(item), delivery::CURRENT | delivery::KEEP)
+                {
+                    "task_inherit"
+                } else {
+                    policy::permission(item["auto_approve"] == true)
+                };
+                ui.text(format!(
+                    "{} · {}     {} · {}",
+                    l.t("task_permission"),
+                    l.t(auth),
+                    l.t("task_missed"),
+                    l.t(policy::policy_label(policy::missed_policy(item)))
+                ))
+                .muted()
+                .w_fill()
+                .text_size(12);
+                if !due.is_empty() {
+                    ui.row()
+                        .w_fill()
+                        .gap(6)
+                        .p(9)
+                        .rounded(8)
+                        .bg(t.muted)
+                        .children(|ui| {
+                            ui.text(format!("{}  {}", l.t("task_owed"), approvals::local(due)))
+                                .text_size(13)
+                                .w_fill();
+                            for key in ["task_skip_slot", "task_catch_up"] {
+                                if ui
+                                    .button(l.t(key))
+                                    .small()
+                                    .outline()
+                                    .disabled(busy)
+                                    .clicked()
+                                {
+                                    picked = Some(action(key, item));
+                                }
+                            }
+                        });
+                }
                 ui.row().w_fill().gap(7).children(|ui| {
                     ui.icon(I::Folder).size(13).text_color(t.muted_foreground);
                     ui.text(
@@ -321,17 +366,13 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
                     .w_fill()
                     .truncate();
                     if !next.is_empty() {
-                        ui.text(format!(
-                            "{}  {}",
-                            l.t("task_next"),
-                            next.replace('T', " ").replace('Z', " UTC")
-                        ))
-                        .text_size(12)
-                        .muted();
+                        ui.text(format!("{}  {}", l.t("task_next"), approvals::local(next)))
+                            .text_size(12)
+                            .muted();
                     }
                 });
             }
-            picked = tools(ui, l, page, item, busy);
+            picked = tools(ui, l, page, item, busy).or(picked.take());
         });
     picked
 }
@@ -341,6 +382,8 @@ fn detail(
     verb: &'static str,
     data: &V,
     open: &mut Option<delivery::Target>,
+    inbox: &approvals::Inbox,
+    retry: &mut bool,
 ) {
     ui.scroll().fill().p(22).gap(12).children(|ui| match verb {
         "skill_read" => {
@@ -370,7 +413,9 @@ fn detail(
                 ui.text(l.t("task_none")).muted();
             }
             for run in rows(data) {
+                let since = inbox.for_turn(run);
                 let state = match val(run, "status") {
+                    _ if since.is_some() => "task_waiting",
                     "completed" => "task_completed",
                     "failed" => "task_failed",
                     "running" => "task_running",
@@ -390,8 +435,23 @@ fn detail(
                         .unwrap_or_else(|_| at.to_owned());
                     ui.text(local).text_size(12).muted();
                 });
-                if let Some(e) = run["error"].as_str() {
-                    ui.text(e).w_fill().muted().line_clamp(4);
+                approvals::timing(ui, run, since, l);
+                if matches!(
+                    val(run, "status"),
+                    "failed" | "cancelled" | "canceled" | "interrupted"
+                ) {
+                    ui.key(val(run, "id"), |ui| {
+                        if ui
+                            .button(l.t("task_retry"))
+                            .small()
+                            .outline()
+                            .icon(I::Play)
+                            .disabled(rows(data).iter().any(approvals::active))
+                            .clicked()
+                        {
+                            *retry = true;
+                        }
+                    });
                 }
                 if let Some(target) = delivery::Target::from_run(run) {
                     ui.key(&target.run, |ui| {
@@ -456,7 +516,7 @@ impl Deck {
         let l = self.data.lang;
         let t = ui.theme();
         let temporary = self.workspaces.temporary(&self.data.cwd);
-        let running = self.any_running();
+        let running = self.any_running() || self.schedules_busy();
         let start_root = if page == TASKS && self.center.runtime.is_none() {
             Some(self.runtime_root().to_owned())
         } else {
@@ -468,7 +528,7 @@ impl Deck {
         }
         let offline = page == SKILLS && !c.ready();
         let connecting = page != MCP && c.runtime.as_ref().is_some_and(|r| r.api.is_none());
-        let busy = c.busy.is_some() || connecting;
+        let busy = c.busy.is_some() || connecting || c.checking.is_some();
         let ready = page != TASKS || c.ready();
         let mut remember = self.data.runtime_autostart;
         let initial = remember;
@@ -611,7 +671,19 @@ impl Deck {
                 pick = save;
             }
         } else if let Some((verb, data)) = &c.detail {
-            detail(ui, l, verb, data, &mut open);
+            let mut retry = false;
+            detail(ui, l, verb, data, &mut open, &c.inbox, &mut retry);
+            if retry
+                && !busy
+                && let Some(task) = &c.run_task
+            {
+                let item = c
+                    .items
+                    .iter()
+                    .find(|row| row["id"] == task["id"])
+                    .unwrap_or(task);
+                pick = Some(action("task_retry", item));
+            }
         } else {
             ui.row().w_fill().px(20).pt(14).gap(8).children(|ui| {
                 let global = matches!(page, TASKS | MCP);
@@ -786,7 +858,9 @@ impl Deck {
                     MCP => "mcp_remove_hint",
                     _ => "task_remove_hint",
                 },
-                "task_run" => "task_run_hint",
+                "task_run" | "task_retry" => "task_run_hint",
+                "task_catch_up" => "task_catch_hint",
+                "task_skip_slot" => "task_skip_hint",
                 "task_adopt" => "task_adopt_hint",
                 _ if c.current == MCP => "mcp_note",
                 _ if c.current == TASKS => "task_note",
@@ -817,6 +891,30 @@ impl Deck {
             } else {
                 format!("{name}\n{info}")
             };
+            let mut message = message;
+            if matches!(a.verb, "task_catch_up" | "task_skip_slot") {
+                message.push_str(&format!(
+                    "\n{}",
+                    approvals::local(val(&a.item["_missed"]["owed"], "due_at"))
+                ));
+            }
+            if a.data["auto_approve"] == true
+                || (a.item["auto_approve"] == true
+                    && a.data["auto_approve"] != false
+                    && matches!(
+                        a.verb,
+                        "task_edit" | "task_run" | "task_retry" | "task_catch_up"
+                    ))
+            {
+                message.push_str(&format!("\n{}", l.t("task_auto_warning")));
+            }
+            if let Some(policy) = a.item["_new_policy"].as_str() {
+                message.push_str(&format!(
+                    "\n{} · {}",
+                    l.t("task_missed"),
+                    l.t(policy::policy_label(policy))
+                ));
+            }
             let alert = ui
                 .alert_dialog("manage-confirm", title)
                 .description(message)
@@ -825,6 +923,9 @@ impl Deck {
                 .confirmed();
             if alert {
                 let op = c.pending.take().unwrap();
+                if op.verb == "task_retry" {
+                    c.detail = None;
+                }
                 match op.verb {
                     "skill_connect" | "skill_connect_install" => {
                         if c.runtime.is_none() {
@@ -834,15 +935,11 @@ impl Deck {
                         }
                     }
                     "runtime_stop" => {
-                        c.watcher = None;
-                        c.runtime = None;
-                        c.items.clear();
-                        if c.current == SKILLS {
-                            c.dispatch(action("load", &V::Null), ui.waker(), l);
+                        if c.feed.iter().any(|e| e.running) || c.inbox.busy() {
+                            ui.toast(l.t("task_busy"));
+                            return;
                         }
-                        c.started = true;
-                        c.failed = false;
-                        self.set_runtime_auto(false, None);
+                        self.check_runtime(RuntimeChange::Stop, ui.waker());
                     }
                     _ => c.dispatch(op, ui.waker(), l),
                 }

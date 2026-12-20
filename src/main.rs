@@ -393,6 +393,7 @@ impl Deck {
                 } else {
                     ui.spacer();
                 }
+                self.task_alerts(ui);
                 self.jobs_button(ui);
                 let open = ui
                     .button("")
@@ -543,6 +544,7 @@ impl App for Deck {
             self.attach_paths(paths.to_vec());
         }
         let modal = [
+            "scheduled-approval",
             "close-pilotdeck",
             "rename-chat",
             "attachment-preview",
@@ -643,6 +645,21 @@ impl App for Deck {
                     }
                 });
             });
+        self.approval_dialog(
+            ui,
+            modal
+                || [
+                    "manage-confirm",
+                    "route-save",
+                    "route-discard",
+                    "add-provider-models",
+                    "apply-native",
+                    "engine-report",
+                    "licenses",
+                ]
+                .iter()
+                .any(|id| ui.is_dialog_open(*id)),
+        );
         self.manage_dialog(ui);
         self.route_dialogs(ui);
         self.hub.dialogs(ui, &self.data);

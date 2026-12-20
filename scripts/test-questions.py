@@ -56,7 +56,13 @@ class Model(BaseHTTPRequestHandler):
         elif schedules:
             assert "schedule-fixture" in text
             count = sum(m["role"] == "assistant" for m in data["messages"])
-            delta, finish = dict(content=f"Report {count+1}"), "stop"
+            if "approval-check" in text and not replies and count == 0:
+                args = dict(code="print(42)")
+                call = dict(index=0, id="schedule-code", type="function",
+                            function=dict(name="code_execution", arguments=json.dumps(args)))
+                delta, finish = dict(tool_calls=[call]), "tool_calls"
+            else:
+                delta, finish = dict(content=f"Report {count+1}"), "stop"
         elif "deny-question" in text:
             assert "bash" in tools and "read" in tools, tools
             if replies:

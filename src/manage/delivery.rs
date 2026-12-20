@@ -28,7 +28,7 @@ pub(super) fn label(item: &V) -> &'static str {
         _ => existing(item),
     }
 }
-fn marker(api: &Api, thread: &str) -> Option<PathBuf> {
+pub(super) fn marker(api: &Api, thread: &str) -> Option<PathBuf> {
     let suffix = thread.strip_prefix("thr_")?;
     if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -39,6 +39,7 @@ pub(super) fn list(api: &Api, l: Lang) -> Result<V, String> {
     let mut list = api.request("GET", "automations", &V::Null, l)?;
     if let Some(rows) = list.as_array_mut() {
         for row in rows {
+            policy::enrich(api, row, l);
             if marker(api, val(row, "destination_thread_id")).is_some_and(|p| p.is_file()) {
                 row["_dedicated"] = true.into();
             }
@@ -102,13 +103,25 @@ pub(super) fn save(api: &Api, a: &Action, l: Lang) -> Result<(), String> {
     if adding {
         crate::workspaces::prepare_task_root(&root).map_err(|_| l.t("task_dir_error"))?;
     }
+    let auto = body["auto_approve"]
+        .as_bool()
+        .unwrap_or(item["auto_approve"] == true);
+    let fixed_change = if !adding
+        && existing(item) == FIXED
+        && label(item) == FIXED
+        && body["auto_approve"].is_boolean()
+    {
+        Some(policy::exclusive(api, item, l)?)
+    } else {
+        None
+    };
     match val(item, "_delivery") {
         FIXED if adding || existing(item) != FIXED => {
             if !root.is_dir() {
                 return Err(l.t("task_dir_error").into());
             }
-            let mut create = json!({"workspace":root,"mode":"agent","permission_posture":"ask",
-                "auto_approve":false,"trust_mode":false,"allow_shell":false});
+            let mut create = json!({"workspace":root,"mode":"agent","permission_posture":policy::posture(auto),
+                "auto_approve":auto,"trust_mode":false,"allow_shell":false});
             for key in [
                 "model",
                 "model_provider",
@@ -147,7 +160,15 @@ pub(super) fn save(api: &Api, a: &Action, l: Lang) -> Result<(), String> {
     if body["destination_thread_id"].is_string() && val(&saved, "destination_thread_id") != dest {
         return Err(l.t("task_target_error").into());
     }
-    Ok(())
+    if let Some(id) = fixed_change
+        && let Err(e) = policy::update_thread(api, &id, &root, auto, l)
+    {
+        let rollback = json!({"expected_revision":saved["revision"],"auto_approve":item["auto_approve"]==true});
+        let _ = api.request("PATCH", &path, &rollback, l);
+        api.reload_tasks();
+        return Err(format!("{} {e}", l.t("task_permission_error")));
+    }
+    policy::save_missed(api, item, &saved, l)
 }
 
 pub(super) fn messages(snap: &V) -> HashMap<&str, Vec<&str>> {
@@ -177,6 +198,7 @@ pub(super) fn runs(api: &Api, id: &str, item: &V, l: Lang) -> Result<V, String> 
     let mut cache = HashMap::new();
     for run in runs.as_array_mut().into_iter().flatten() {
         if run["status"] != "completed" {
+            approvals::annotate(api, run, l);
             continue;
         }
         let Ok(tid) = thread_name(&run["thread_id"], l) else {
@@ -236,9 +258,7 @@ impl Entry {
             id: val(task, "id").into(),
             name: val(task, "name").into(),
             latest: last,
-            running: rows(runs)
-                .iter()
-                .any(|r| matches!(val(r, "status"), "running" | "queued")),
+            running: rows(runs).iter().any(approvals::active),
             paused: task["status"] == "paused",
         }
     }

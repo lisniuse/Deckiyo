@@ -26,6 +26,8 @@ pub(super) struct Editor {
     interval: String,
     date: String,
     active: bool,
+    auto: bool,
+    missed: &'static str,
 }
 fn part<'a>(rule: &'a str, key: &str) -> Option<&'a str> {
     rule.split(';')
@@ -90,6 +92,12 @@ impl Editor {
             interval: "1".into(),
             date: String::new(),
             active: row["status"] == "active",
+            auto: row["auto_approve"] == true,
+            missed: if row.is_null() {
+                "ask"
+            } else {
+                policy::missed_policy(&row)
+            },
             original: row.clone(),
             delivery: delivery::existing(&row),
             current_session: None,
@@ -201,6 +209,11 @@ impl Editor {
             }
             _ => {
                 let mut body = json!({"name":name,"prompt":text,"rrule":self.rule()?,"status":if self.active{"active"}else{"paused"}});
+                if matches!(self.delivery, delivery::FRESH | delivery::FIXED)
+                    && self.auto != (self.original["auto_approve"] == true)
+                {
+                    body["auto_approve"] = self.auto.into();
+                }
                 if self.original.is_null() {
                     body["cwds"] = json!([root]);
                     ("task_add", body)
@@ -215,6 +228,12 @@ impl Editor {
         };
         if page == TASKS {
             item["_delivery"] = self.delivery.into();
+            if !self.missed.is_empty()
+                && self.missed != policy::missed_policy(&self.original)
+                && (!self.original.is_null() || self.missed != "ask")
+            {
+                item["_new_policy"] = self.missed.into();
+            }
             if self.delivery == delivery::CURRENT {
                 item["_session"] = json!(self.current_session);
             }
@@ -500,6 +519,45 @@ impl Editor {
                     if self.mode == "task_keep" {
                         ui.text(val(&self.original, "rrule")).w_fill().muted();
                     }
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        ui.text(l.t("task_permission")).text_size(13).w_fill();
+                        if matches!(self.delivery, delivery::CURRENT | delivery::KEEP) {
+                            ui.text(l.t("task_inherit")).muted().text_size(13);
+                        } else {
+                            let mut mode = policy::posture(self.auto);
+                            ui.select(
+                                &mut mode,
+                                &[
+                                    ("ask", l.t("task_ask")),
+                                    ("full_access", l.t("task_auto_approve")),
+                                ],
+                            )
+                            .aria_label(l.t("task_permission"))
+                            .w(220);
+                            self.auto = mode == "full_access";
+                        }
+                    });
+                    if self.auto && matches!(self.delivery, delivery::FIXED | delivery::FRESH) {
+                        let danger = ui.theme().danger;
+                        ui.text(l.t("task_auto_warning"))
+                            .text_color(danger)
+                            .w_fill()
+                            .text_size(12);
+                    }
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        ui.text(l.t("task_missed")).text_size(13).w_fill();
+                        let mut options = ["ask", "skip", "run_once"]
+                            .map(|k| (k, l.t(policy::policy_label(k))))
+                            .to_vec();
+                        if policy::missed_policy(&self.original).is_empty()
+                            && !self.original.is_null()
+                        {
+                            options.insert(0, ("", l.t("task_missed_default")));
+                        }
+                        ui.select(&mut self.missed, &options)
+                            .aria_label(l.t("task_missed"))
+                            .w(220);
+                    });
                     ui.switch(&mut self.active, l.t("task_activate"));
                     ui.text(l.t("task_note"))
                         .muted()

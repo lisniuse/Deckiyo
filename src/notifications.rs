@@ -7,6 +7,7 @@ use std::{collections::VecDeque, time::Instant};
 enum Target {
     Chat(u64, Option<String>),
     Schedule(Option<manage::delivery::Target>),
+    Approval,
     Test,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +35,12 @@ impl Completion {
         Self {
             target: Target::Schedule(id),
             preview: excerpt(prompt),
+        }
+    }
+    pub fn approval(name: &str) -> Self {
+        Self {
+            target: Target::Approval,
+            preview: excerpt(name),
         }
     }
     pub fn test() -> Self {
@@ -64,7 +71,9 @@ impl Completion {
                             .line_height(20)
                             .line_clamp(2);
                     }
-                    ui.text(l.t(if matches!(self.target, Target::Schedule(_)) {
+                    ui.text(l.t(if self.target == Target::Approval {
+                        "task_approval_title"
+                    } else if matches!(self.target, Target::Schedule(_)) {
                         "schedule_done"
                     } else {
                         "task_done"
@@ -155,6 +164,10 @@ impl Deck {
         }
         let (live, session) = match &target {
             Target::Chat(id, session) => (Some(*id), session.as_deref()),
+            Target::Approval => {
+                self.show_task_requests();
+                return;
+            }
             Target::Schedule(_) => (None, None),
             Target::Test => return,
         };

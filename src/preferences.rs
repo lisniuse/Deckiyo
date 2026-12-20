@@ -611,20 +611,11 @@ impl Deck {
                                     if !path.is_absolute() || !path.is_file() {
                                         ui.toast(l.t("missing_exe"));
                                     } else {
-                                        let old = std::mem::replace(&mut self.data.exe, path);
-                                        if self.save_preferences() {
-                                            self.hub = Default::default();
-                                            self.mode_override = None;
-                                            self.data.model.clear();
-                                            self.center = Default::default();
-                                            self.probe();
-                                            if self.data.runtime_autostart {
-                                                self.start_runtime(ui.waker());
-                                            }
-                                            ui.toast(l.t("prefs_applied"));
-                                        } else {
-                                            self.data.exe = old;
-                                        }
+                                        self.check_runtime(
+                                            crate::manage::RuntimeChange::Replace(path),
+                                            ui.waker(),
+                                        );
+                                        ui.toast(l.t("task_checking"));
                                     }
                                 }
                             });

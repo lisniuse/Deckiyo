@@ -1,9 +1,11 @@
 //! Task-specific controls over CodeWhale's own skill, MCP and automation stores.
+mod approvals;
 pub(crate) mod assistant;
 pub(crate) mod delivery;
 mod editor;
 mod jobs;
 mod local;
+mod policy;
 pub(crate) mod runtime;
 mod timing;
 mod view;
@@ -61,6 +63,8 @@ pub struct Center {
     opening: Option<Receiver<Result<delivery::Loaded, String>>>,
     runtime: Option<Server>,
     watcher: Option<Watch>,
+    inbox: approvals::Inbox,
+    checking: Option<Receiver<(RuntimeChange, bool)>>,
     started: bool,
     failed: bool,
     install_after_connect: bool,
@@ -226,6 +230,14 @@ fn manage(api: &Api, page: &str, a: &Action, l: Lang) -> Result<V, String> {
                     request("POST", &format!("{base}/update"), body)?;
                 }
                 "task_runs" => return delivery::runs(api, &id, &a.item, l),
+                "task_catch_up" | "task_skip_slot" => policy::resolve(api, a, l)?,
+                "task_retry" => {
+                    let runs = request("GET", &format!("{base}/runs?limit=30"), V::Null)?;
+                    if !runs.is_array() || rows(&runs).iter().any(approvals::active) {
+                        return Err(l.t("task_busy").into());
+                    }
+                    request("POST", &format!("{base}/run{rev}"), json!({}))?;
+                }
                 "task_edit" => {
                     delivery::save(api, a, l)?;
                 }
@@ -288,6 +300,8 @@ impl Center {
         self.started = true;
         self.failed = false;
         self.watcher = None;
+        self.inbox = Default::default();
+        self.feed.clear();
         self.jobs = Default::default();
         self.runtime = None;
         self.error.clear();
@@ -390,11 +404,13 @@ impl Center {
                     self.edit = None;
                 }
                 if self.op != "load" {
-                    return Some(l.t(if self.op == "task_run" {
-                        "task_started"
-                    } else {
-                        "saved"
-                    }));
+                    return Some(l.t(
+                        if matches!(self.op, "task_run" | "task_retry" | "task_catch_up") {
+                            "task_started"
+                        } else {
+                            "saved"
+                        },
+                    ));
                 }
             }
             Err(err) => self.error = err,
@@ -464,11 +480,18 @@ impl Deck {
     pub(crate) fn can_restart_for_output(&self) -> bool {
         self.output_pending() && self.chat_api().is_some() && self.can_replace_runtime()
     }
+    pub(crate) fn schedules_busy(&self) -> bool {
+        self.center.inbox.busy()
+            || self.center.feed.iter().any(|task| task.running)
+            || (self.center.busy.is_some()
+                && matches!(self.center.op, "task_run" | "task_retry" | "task_catch_up"))
+    }
     pub(crate) fn can_replace_runtime(&self) -> bool {
         !self.any_running()
             && self.center.busy.is_none()
             && self.center.opening.is_none()
-            && !self.center.feed.iter().any(|task| task.running)
+            && !self.schedules_busy()
+            && self.center.checking.is_none()
             && !self.desktop.exiting
     }
     pub(crate) fn restart_for_output(&mut self, wake: cpui::Waker) {
@@ -500,6 +523,7 @@ impl Deck {
             self.center.profile = self.file.clone();
         }
         self.finish_schedule_open();
+        self.finish_runtime_check(wake.clone());
         self.restore_durations(&wake);
         // Only try once per launch. Switching chats, an explicit stop or a
         // failed startup must never repeatedly restart the scheduler.
@@ -511,6 +535,7 @@ impl Deck {
         }
         let l = self.data.lang;
         let c = &mut self.center;
+        c.inbox.finish(l);
         let event = c
             .runtime
             .as_ref()
@@ -519,6 +544,8 @@ impl Deck {
         match event {
             Some(Event::Failed) => {
                 c.watcher = None;
+                c.inbox = Default::default();
+                c.feed.clear();
                 c.jobs = Default::default();
                 c.runtime = None;
                 c.failed = true;
@@ -541,8 +568,9 @@ impl Deck {
                     c.dispatch(action("load", &V::Null), wake, l);
                 }
             }
-            Some(Event::Snapshot(list, feed, done)) => {
-                let changed = c.feed != feed;
+            Some(Event::Snapshot(list, feed, requests, done)) => {
+                let changed = c.feed != feed || c.inbox.requests != requests;
+                let notices = c.inbox.sync(requests);
                 c.feed = feed;
                 if c.current == TASKS && c.ready() && c.busy.is_none() {
                     c.items = rows(&list).to_vec();
@@ -554,12 +582,91 @@ impl Deck {
                         c.dispatch(action("task_runs", &item), wake, l);
                     }
                 }
+                for notice in notices {
+                    self.notify_complete(notice);
+                }
                 for (notice, loaded) in done {
                     if let Some(loaded) = loaded {
                         self.accept_schedule(loaded, false);
                     }
                     self.notify_complete(notice);
                 }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) enum RuntimeChange {
+    Stop,
+    Replace(PathBuf),
+    Quit,
+}
+
+impl Deck {
+    pub(crate) fn check_runtime(&mut self, action: RuntimeChange, wake: cpui::Waker) {
+        if self.center.checking.is_some() {
+            return;
+        }
+        let api = self.chat_api();
+        let started = self.center.runtime.is_some();
+        let (tx, rx) = mpsc::channel();
+        self.center.checking = Some(rx);
+        thread::spawn(move || {
+            let idle = api.map_or(!started, |api| api.scheduler_idle());
+            let _ = tx.send((action, idle));
+            wake.wake();
+        });
+    }
+    fn finish_runtime_check(&mut self, wake: cpui::Waker) {
+        let Some(rx) = self.center.checking.as_ref() else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(value) => Some(value),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => None,
+        };
+        self.center.checking = None;
+        let l = self.data.lang;
+        if let Some((RuntimeChange::Quit, idle)) = result {
+            self.finish_quit_check(idle && !self.schedules_busy());
+            return;
+        }
+        if !self.can_replace_runtime() || !matches!(result, Some((_, true))) {
+            self.notice = l.t("task_busy").into();
+            return;
+        }
+        match result {
+            Some((RuntimeChange::Replace(path), _)) => {
+                let old = std::mem::replace(&mut self.data.exe, path);
+                if self.save_preferences() {
+                    self.hub = Default::default();
+                    self.mode_override = None;
+                    self.data.model.clear();
+                    self.center = Default::default();
+                    self.probe();
+                    if self.data.runtime_autostart {
+                        self.start_runtime(wake);
+                    }
+                    self.notice = l.t("prefs_applied").into();
+                } else {
+                    self.data.exe = old;
+                }
+            }
+            Some((RuntimeChange::Stop, _)) => {
+                let c = &mut self.center;
+                c.watcher = None;
+                c.runtime = None;
+                c.inbox = Default::default();
+                c.feed.clear();
+                c.items.clear();
+                if c.current == SKILLS {
+                    c.dispatch(action("load", &V::Null), wake, l);
+                }
+                c.started = true;
+                c.failed = false;
+                self.set_runtime_auto(false, None);
             }
             _ => {}
         }

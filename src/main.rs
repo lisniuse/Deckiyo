@@ -395,15 +395,7 @@ impl Deck {
                 }
                 self.task_alerts(ui);
                 self.jobs_button(ui);
-                let open = ui
-                    .button("")
-                    .icon(I::FolderOpen)
-                    .icon_end(I::ChevronDown)
-                    .ghost()
-                    .w(58)
-                    .aria_label(l.t("open_workspace_in"))
-                    .tooltip(l.t("open_workspace_in"))
-                    .response();
+                let open = folder_actions::workspace_button(ui, l);
                 ui.dropdown_menu(&open)
                     .align(cpui::Align::End)
                     .children(|ui| {

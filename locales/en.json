@@ -737,5 +737,18 @@
   "route_test_launch": "Could not run CodeWhale diagnostics. Check the installation and configuration.",
   "route_test_ms": "ms",
   "route_test_model": "Test this model",
-  "route_test_cancel": "Cancel test"
+  "route_test_cancel": "Cancel test",
+  "route_add_models": "Add models",
+  "route_models_ids": "Model IDs",
+  "route_models_help": "Enter a model ID or paste several IDs separated by newlines, commas or semicolons. IDs are case-sensitive.",
+  "route_models_example": "For example chat-v2, lab/chat.v1, code-large",
+  "route_models_default": "The first model becomes the default if none is set.",
+  "route_models_invalid": "Check the IDs. Each must be at most 256 bytes, contain no spaces, start without a dash and differ from auto.",
+  "route_models_count": "{count} to add · {skipped} duplicates skipped",
+  "route_models_add": "Add to list",
+  "route_remove_model": "Remove manual model",
+  "route_model_one": "Enter one default model ID. Use Add models to paste a list.",
+  "route_models_summary": "This endpoint will have {count} manually added models.",
+  "route_models_move": "Manual models and their metadata will move to the new endpoint.",
+  "route_model_collision": "The new endpoint already has a model with this ID. Check the endpoint and model IDs."
 }

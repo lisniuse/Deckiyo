@@ -1,4 +1,5 @@
 mod advanced;
+mod custom_models;
 mod probe;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ struct Provider {
     url: String,
     model: String,
     models: Vec<String>,
+    manual: custom_models::ModelList,
     stored: bool,
     keyless: bool,
     api_key: bool,
@@ -189,6 +191,7 @@ pub struct Routes {
     switch_to: Option<Option<usize>>,
     advanced: bool,
     test: probe::Test,
+    model_input: custom_models::ModelInput,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
@@ -308,7 +311,6 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
             }
             if let Some(p) = items.iter_mut().find(|p| same(p)) {
                 p.advanced = advanced::Advanced::read(entry);
-                p.revision = p.fingerprint(&doc);
                 for model in p.advanced.models() {
                     if !p.models.contains(model) {
                         p.models.push(model.clone());
@@ -334,6 +336,8 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
         }
     }
     for p in &mut items {
+        p.read_models(&doc);
+        p.revision = p.fingerprint(&doc);
         if p.id == active {
             if model.is_empty() {
                 model.clone_from(&p.model);
@@ -466,6 +470,7 @@ fn save(exe: &Path, p: &Provider, secret: &str, what: Change, l: Lang) -> Result
     } else {
         let mut doc = current;
         p.stage_provider(&mut doc, l)?;
+        p.stage_models(&mut doc, l)?;
         fs::write(&staged, doc.to_string()).map_err(|_| fail())?;
         apply(&["config", "set", &key("model"), &p.model])?;
         if p.wire_changed
@@ -561,6 +566,13 @@ impl Routes {
             self.form.id = self.form.id.trim().to_string();
             self.form.model = self.form.model.trim().to_string();
             self.form.url = self.form.url.trim().to_string();
+            self.form.prepare_models();
+            if self.form.supports_models() && self.form.model.contains([',', '，', ';', '；', '、'])
+            {
+                self.error = l.t("route_model_one").into();
+                self.advanced = false;
+                return;
+            }
             if self.form.advanced_changed
                 && let Err(e) = self.form.advanced.validate(l)
             {
@@ -865,6 +877,7 @@ impl Deck {
                 let mut change = None;
                 let mut fetch = false;
                 let mut test_model = None;
+                let mut remove_model = None;
                 let can_test = r.can_test();
                 let mut edited = false;
                 ui.key(("provider", r.idx, r.advanced), |ui| {
@@ -997,6 +1010,16 @@ impl Deck {
                             .children(|ui| {
                                 ui.row().w_fill().gap(8).children(|ui| {
                                     ui.text(l.t("route_model")).font_medium();
+                                    if f.supports_models()
+                                        && ui
+                                            .button(l.t("route_add_models"))
+                                            .small()
+                                            .outline()
+                                            .icon(I::Plus)
+                                            .clicked()
+                                    {
+                                        r.model_input.open(ui);
+                                    }
                                     ui.spacer();
                                     ui.text(format!(
                                         "{}  {}",
@@ -1067,9 +1090,21 @@ impl Deck {
                                                             .size(15)
                                                             .text_color(t.ring);
                                                     }
+                                                    if f.manual.ids.contains(model)
+                                                        && icon(
+                                                            ui,
+                                                            I::Close,
+                                                            l.t("route_remove_model"),
+                                                        )
+                                                    {
+                                                        remove_model = Some(model.clone());
+                                                    }
                                                 })
                                                 .1;
-                                            if hit(ui, resp) && test_model.is_none() {
+                                            if hit(ui, resp)
+                                                && test_model.is_none()
+                                                && remove_model.is_none()
+                                            {
                                                 f.model.clone_from(model);
                                                 edited = true;
                                             }
@@ -1091,6 +1126,10 @@ impl Deck {
                         }
                     })
                 });
+                if let Some(id) = remove_model {
+                    r.form.remove_model(&id);
+                    edited = true;
+                }
                 if edited {
                     r.dirty = true;
                     r.error.clear();
@@ -1157,6 +1196,7 @@ impl Deck {
     }
     pub fn route_dialogs(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
+        self.routes.add_models_dialog(ui, l);
         let r = &mut self.routes;
         if ui
             .alert_dialog("route-discard", l.t("route_discard"))
@@ -1206,6 +1246,9 @@ impl Deck {
                 }
             );
             let mut desc = desc;
+            if matches!(action, Change::Activate | Change::Save) {
+                desc.push_str(&p.model_note(l));
+            }
             if matches!(action, Change::Activate | Change::Save) && p.advanced.insecure() {
                 desc.push_str("\n\n");
                 desc.push_str(l.t("route_insecure"));
@@ -1388,7 +1431,12 @@ impl Routes {
         base.iter().chain(
             provider
                 .into_iter()
-                .flat_map(|p| p.advanced.models())
+                .flat_map(|p| {
+                    p.manual
+                        .ids
+                        .iter()
+                        .chain(p.advanced.models().filter(|m| !p.manual.ids.contains(m)))
+                })
                 .filter(move |m| !base.contains(m)),
         )
     }

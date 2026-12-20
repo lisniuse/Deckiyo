@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add model IDs individually or in batches to a custom provider, choose its default and switch between saved models in chat.
+
 - Open the active workspace in a file manager, terminal or configured editor from the title bar.
 - Manage provider authentication, routing, headers, transport security and per-model context windows. Test a model through CodeWhale without changing the active provider.
 

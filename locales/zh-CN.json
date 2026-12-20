@@ -737,5 +737,18 @@
   "route_test_launch": "无法运行 CodeWhale 诊断，请检查安装和配置。",
   "route_test_ms": "毫秒",
   "route_test_model": "单独测试此模型",
-  "route_test_cancel": "取消测试"
+  "route_test_cancel": "取消测试",
+  "route_add_models": "添加模型",
+  "route_models_ids": "模型 ID 列表",
+  "route_models_help": "输入一个模型 ID，或批量粘贴多个。用换行、逗号或分号分隔，保留大小写。",
+  "route_models_example": "例如 chat-v2, lab/chat.v1, code-large",
+  "route_models_default": "未设置默认模型时，首个添加的模型会成为默认模型。",
+  "route_models_invalid": "请检查模型 ID。不能包含空格、以短横线开头或使用 auto，且不能超过 256 字节。",
+  "route_models_count": "将添加 {count} 个模型，跳过 {skipped} 个重复项。",
+  "route_models_add": "添加到列表",
+  "route_remove_model": "移除手动添加的模型",
+  "route_model_one": "默认模型只能填写一个 ID。请用「添加模型」批量添加。",
+  "route_models_summary": "保存后，此接口有 {count} 个手动添加的模型。",
+  "route_models_move": "手动添加的模型及其元数据将移至新接口地址。",
+  "route_model_collision": "新地址已配置同名模型，请检查接口地址和模型 ID。"
 }

@@ -85,6 +85,8 @@ Click a sent attachment to view it. Files link to their original location. Pilot
 
 When editing a provider, **API protocol** applies to all models on that route. Custom endpoints offer Chat Completions, Responses, Anthropic Messages and Gemini GenerateContent. Built-in routes control their own available protocols.
 
+For a custom provider, click **Add models** and enter one ID or paste a list separated by newlines, commas or semicolons. Choose **Add to list**, click a row to select the default, then save the provider. PilotDeck writes the list to CodeWhale's `custom_models` and shows the models in the chat picker for that provider.
+
 Open **Advanced settings** to set a provider context window or override it for specific model IDs. You can also configure authentication, routing, HTTP headers and transport security. CodeWhale stores custom headers in plain text. Save the connection, then click **Test model** or the play button beside a model to check it without switching providers. A live check can incur a small charge or wake a local model.
 
 ## Choose a workspace

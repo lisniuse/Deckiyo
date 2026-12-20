@@ -234,6 +234,7 @@ impl Provider {
         self.entry(doc).map(|item| {
             let mut snapshot = DocumentMut::new();
             snapshot["entry"] = item.clone();
+            self.snapshot_models(doc, &mut snapshot);
             Sha256::digest(snapshot.to_string().as_bytes()).into()
         })
     }

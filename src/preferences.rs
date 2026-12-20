@@ -1,5 +1,6 @@
 use super::*;
 use cpui::{Place, Scrollbar};
+mod instructions;
 mod output;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -7,6 +8,7 @@ enum Page {
     #[default]
     General,
     Appearance,
+    Instructions,
     Engine,
     Editors,
     Shortcuts,
@@ -14,9 +16,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::Appearance,
+        Self::Instructions,
         Self::Engine,
         Self::Editors,
         Self::Shortcuts,
@@ -26,6 +29,7 @@ impl Page {
         match self {
             Self::General => l.t("general"),
             Self::Appearance => l.t("appearance"),
+            Self::Instructions => l.t("global_instructions"),
             Self::Engine => "CodeWhale",
             Self::Editors => l.t("editors"),
             Self::Shortcuts => l.t("shortcuts"),
@@ -36,6 +40,7 @@ impl Page {
         match self {
             Self::General => I::Settings,
             Self::Appearance => I::Palette,
+            Self::Instructions => I::FileText,
             Self::Engine => I::Terminal,
             Self::Editors => I::Code,
             Self::Shortcuts => I::Keyboard,
@@ -50,8 +55,19 @@ pub struct Preferences {
     pub(crate) query: String,
     login: Option<Option<bool>>,
     editor: Option<EditorForm>,
+    instructions: instructions::Form,
     output: Option<output::Form>,
     fonts: crate::fonts::Picker,
+}
+
+impl Preferences {
+    pub(crate) fn reopen(&mut self) {
+        let drafts = std::mem::take(&mut self.instructions);
+        *self = Self::default();
+        if drafts.dirty() {
+            self.instructions = drafts;
+        }
+    }
 }
 
 fn tint(t: Theme, light: f32, dark: f32) -> Color {
@@ -191,6 +207,10 @@ impl Deck {
                             ui.close_dialog("prefs");
                         }
                     });
+                    if page == Page::Instructions && search.is_empty() {
+                        ui.key(page, |ui| self.instruction_preferences(ui, l));
+                        return;
+                    }
                     ui.key((page, &search), |ui| {
                         ui.scroll()
                             .fill()
@@ -528,6 +548,24 @@ impl Deck {
                             ui.request_repaint();
                         }
                     });
+                }
+            }
+            Page::Instructions => {
+                if let Some(section) = instructions::search(q) {
+                    found = true;
+                    if ui
+                        .button(l.t("global_instructions"))
+                        .w_fill()
+                        .icon(I::FileText)
+                        .icon_end(I::ChevronRight)
+                        .outline()
+                        .clicked()
+                    {
+                        self.prefs.query.clear();
+                        self.prefs.page = Page::Instructions;
+                        self.prefs.instructions.tab = section;
+                        ui.request_repaint();
+                    }
                 }
             }
             Page::Engine => {

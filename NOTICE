@@ -6,7 +6,33 @@ PilotDeck is free software under the GNU General Public License, version 3
 or any later version. It comes without warranty. See LICENSE for the terms.
 
 This independent desktop client calls a separately installed CodeWhale CLI.
-CodeWhale is not distributed as part of PilotDeck.
+The CodeWhale executable is distributed separately.
 
 The CPUI toolkit and Winc palette data retain their respective licenses.
 See licenses/CPUI-NOTICE and licenses/WINC-NOTICE for attribution.
+
+The read-only system prompt reference in Settings includes BASE_PROMPT,
+LANGUAGE_PROMPT and OUTPUT_PROMPT from CodeWhale 0.10.5.
+https://github.com/codewhale-hq/CodeWhale/blob/v0.10.5/crates/engine/src/prompts/text.rs
+
+MIT License
+
+Copyright (c) 2024-2025 DeepSeek-TUI Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

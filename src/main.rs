@@ -112,7 +112,7 @@ fn open_folder(d: &std::path::Path) -> std::io::Result<()> {
 }
 impl Deck {
     fn settings(&mut self, ui: &mut Ui<'_>) {
-        self.prefs = preferences::Preferences::default();
+        self.prefs.reopen();
         self.edit_exe = self.data.exe.to_string_lossy().into_owned();
 
         ui.open_dialog("prefs");

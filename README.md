@@ -111,6 +111,12 @@ Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths,
 
 Launching PilotDeck again with the same profile brings the existing window forward, including from the tray. Your workspace and unsent draft stay in place.
 
+## Global instructions
+
+Open **Settings → Global instructions** to edit `~/.codewhale/AGENTS.md`. Saving for the first time creates the file. Project rules take priority when instructions conflict. Under **Extra files**, select trusted instruction files and arrange their load order. Saving updates the top-level `instructions` array in CodeWhale's own `config.toml`. Removing a reference keeps the file.
+
+Save each tab separately. After saving, restart the CodeWhale service when idle and start a new chat. **Built-in prompt** shows a read-only copy of the base, language and output rules bundled with CodeWhale 0.10.5. Individual chats can include additional instructions and runtime context.
+
 ## Output and retries
 
 Under **Settings → CodeWhale → Output and retries**, the per-request limit defaults to 512K (524,288 tokens). Enter a positive integer to override it or clear the field to restore 512K. Existing custom limits are preserved. The allowance includes reasoning. The provider and context window may reduce it. PilotDeck passes the override to CodeWhale processes it starts.

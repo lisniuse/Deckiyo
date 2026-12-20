@@ -31,7 +31,7 @@ fn layouts() {
         }
     }
 }
-fn click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x: f32, y: f32) {
+pub(crate) fn click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x: f32, y: f32) {
     for phase in 0..4 {
         ctx.input.pointer = Some((x, y));
         ctx.input.down = phase == 1;
@@ -1063,10 +1063,10 @@ fn preference_pages() {
     for (page, y) in [
         ("generalview", 177.),
         ("lookview", 208.),
-        ("engineview", 239.),
-        ("editorsview", 270.),
-        ("keysview", 301.),
-        ("aboutview", 332.),
+        ("engineview", 270.),
+        ("editorsview", 301.),
+        ("keysview", 332.),
+        ("aboutview", 363.),
     ] {
         click(&mut ctx, &mut canvas, &mut app, 259., y);
         ctx.input.pointer = None;
@@ -1775,7 +1775,7 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidethemes{suffix}"));
-        click(&mut ctx, &mut canvas, &mut app, 257., 332.);
+        click(&mut ctx, &mut canvas, &mut app, 257., 363.);
         ctx.input.pointer = None;
         for _ in 0..3 {
             ctx.frame(&mut canvas, &mut app);
@@ -1856,7 +1856,7 @@ fn update_preference_controls() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    click(&mut ctx, &mut canvas, &mut app, 257., 332.);
+    click(&mut ctx, &mut canvas, &mut app, 257., 363.);
     click_control(&mut ctx, &mut canvas, &mut app, "app_auto_check");
     assert!(!app.data.auto_check && !app.data.auto_install);
     assert!(!app.app_update.busy());

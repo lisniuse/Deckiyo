@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Edit global AGENTS.md, manage CodeWhale's additional instruction files in load order and inspect the bundled CodeWhale 0.10.5 prompt in Settings.
+
 ## [0.2.2](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.2) — 2026-12-20
 
 - Preview workspace images from successful read calls and open sent images in a built-in viewer with zoom, pan and fit-to-window controls.

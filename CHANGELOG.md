@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## [0.2.2](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.2) — 2026-12-20
+
+- Preview workspace images from successful read calls and open sent images in a built-in viewer with zoom, pan and fit-to-window controls.
+- Keep reasoning sections collapsed until opened. Highlight active reasoning and tool calls, show context compaction progress and jump back to the latest message with one click.
+- Improve the visibility of hovered menu items in dark themes.
+- Open Settings during a conversation. Changes that would interrupt active work can be applied once all chats are idle.
+- Default the requested output allowance to 512K (524,288 tokens) when no limit is configured. Existing custom values are preserved. The engine, model and available context can impose lower limits.
+- Explain CodeWhale cost reconciliation failures when saving a session. Keep the original diagnostic and recover image references from matching runtime records when available.
+
 ## [0.2.1](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.1) — 2026-12-20
 
 - Manage CodeWhale background programs from the title bar. Inspect port hints, open the source chat or confirm stopping the process.

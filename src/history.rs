@@ -894,6 +894,9 @@ impl Deck {
             if pin_item(ui, l, pinned) {
                 event.pin_folder = Some(group.key.clone());
             }
+            if ui.menu_item(l.t("new")).icon(I::Plus).clicked() {
+                event.start_in = Some(group.path.clone());
+            }
             ui.menu_separator();
             crate::folder_actions::menu(ui, l, &group.path, &self.data.editors);
             ui.menu_separator();

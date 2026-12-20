@@ -52,14 +52,35 @@ pub(crate) fn click_control(
 }
 fn click_named(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, name: &str) {
     use cpui::accesskit::Role;
+    click_role(
+        ctx,
+        canvas,
+        app,
+        name,
+        &[Role::Button, Role::CheckBox, Role::Switch],
+    );
+}
+fn click_menu_item(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, key: &'static str) {
+    click_role(
+        ctx,
+        canvas,
+        app,
+        app.data.lang.t(key),
+        &[cpui::accesskit::Role::MenuItem],
+    );
+}
+fn click_role(
+    ctx: &mut Context,
+    canvas: &mut Offscreen,
+    app: &mut Deck,
+    name: &str,
+    roles: &[cpui::accesskit::Role],
+) {
     let rect = ctx
         .accessibility()
         .nodes
         .into_iter()
-        .filter(|(_, n)| {
-            matches!(n.role(), Role::Button | Role::CheckBox | Role::Switch)
-                && n.label() == Some(name)
-        })
+        .filter(|(_, n)| roles.contains(&n.role()) && n.label() == Some(name))
         .find_map(|(_, n)| n.bounds())
         .unwrap_or_else(|| panic!("missing control {name}"));
     click(
@@ -1102,11 +1123,7 @@ fn recent_menus() {
             local_pin: false,
             live: Default::default(),
             title: title.into(),
-            cwd: std::env::current_dir()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join(folder),
+            cwd: temp.path().join(folder),
             session: Some(format!("12345678-00{n}")),
             stamp: 10 - n as u64,
             external: n == 0,
@@ -1118,15 +1135,28 @@ fn recent_menus() {
             }],
         });
     }
+    for folder in ["PilotDeck", "CodeWhale"] {
+        std::fs::create_dir(temp.path().join(folder)).unwrap();
+    }
     let mut t = chrome::chosen(&app.data, true).skin();
     t.motion = 0.;
     let mut ctx = Context::new(t);
     let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    app.switch(Some(2));
+    app.draft = "keep draft".into();
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
     preview(&canvas, "foldermenu");
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "new");
+    assert!(app.selected.is_none() && app.draft.is_empty());
+    assert_eq!(app.data.cwd, temp.path().join("PilotDeck"));
+    assert_eq!(app.data.chats.len(), 3);
+    app.switch(Some(2));
+    assert_eq!(app.draft, "keep draft");
+    app.switch(None);
+    secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
     click(&mut ctx, &mut canvas, &mut app, 180., 410.);
     assert_eq!(app.data.pinned_folders.len(), 1);
     assert!(app.data.pinned_sessions.is_empty());
@@ -1184,7 +1214,7 @@ fn recent_menus() {
     }
     assert_eq!(app.data.chats.len(), 3);
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
-    click(&mut ctx, &mut canvas, &mut app, 180., 523.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "delete_now");
     preview(&canvas, "confirmfolder");
     assert!(matches!(
         app.history_action,
@@ -1211,6 +1241,10 @@ fn recent_menus() {
     }
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 356.);
     preview(&canvas, "foldereditors");
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "new");
+    assert!(app.selected.is_none() && app.draft.is_empty());
+    assert_eq!(app.data.cwd, temp.path().join("CodeWhale"));
+    assert_eq!(app.data.chats[0].live.draft, "保留我的草稿");
 }
 
 #[test]
@@ -2083,7 +2117,7 @@ fn folder_drop_persists_without_chats() {
     click(&mut ctx, &mut canvas, &mut app, 100., 392.);
     assert_eq!(app.data.cwd, folder);
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
-    click(&mut ctx, &mut canvas, &mut app, 180., 523.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "delete_now");
     click_control(&mut ctx, &mut canvas, &mut app, "delete_now");
     assert!(app.data.projects.is_empty() && folder.is_dir());
 }

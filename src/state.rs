@@ -63,6 +63,8 @@ pub struct Live {
     pub files: Vec<Attachment>,
     pub unread: bool,
     pub draft_only: bool,
+    pub(crate) revision: Option<crate::history::Revision>,
+    pub(crate) needs_details: bool,
 }
 impl Default for Live {
     fn default() -> Self {
@@ -74,6 +76,8 @@ impl Default for Live {
             files: Vec::new(),
             unread: false,
             draft_only: false,
+            revision: None,
+            needs_details: false,
         }
     }
 }
@@ -163,7 +167,8 @@ impl Default for Store {
             withdrawn: Default::default(),
             sidebar_width: None,
             closed_folders: Default::default(),
-            exe: locate(),
+            // Resolve the executable only after deserializing the saved path.
+            exe: PathBuf::new(),
             cwd: project,
             dark: false,
             day_theme: "winc-day".into(),
@@ -223,9 +228,10 @@ fn write<T: Serialize>(p: PathBuf, data: &T) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(&tmp)?;
-    file.write_all(&serde_json::to_vec_pretty(data)?)?;
-    file.sync_all()?;
+    let mut file = std::io::BufWriter::with_capacity(64 * 1024, opts.open(&tmp)?);
+    serde_json::to_writer_pretty(&mut file, data)?;
+    file.flush()?;
+    file.get_ref().sync_all()?;
     drop(file);
     fs::rename(tmp, p)
 }
@@ -236,7 +242,7 @@ pub fn name(path: &Path) -> String {
         .into_owned()
 }
 pub fn short(s: &str, n: usize) -> String {
-    if s.chars().count() > n {
+    if s.chars().nth(n).is_some() {
         format!("{}…", s.chars().take(n).collect::<String>())
     } else {
         s.to_owned()
@@ -273,7 +279,11 @@ pub struct Deck {
     pub edit_exe: String,
     pub prefs: crate::preferences::Preferences,
     pub routes: crate::routes::Routes,
-    pub syncing: Option<Receiver<Vec<Chat>>>,
+    pub(crate) local_history: Option<thread::JoinHandle<std::io::Result<Vec<Chat>>>>,
+    pub(crate) sessions_dir: PathBuf,
+    pub(crate) recent_details: std::collections::VecDeque<u64>,
+    pub(crate) syncing: Option<Receiver<std::io::Result<crate::history::Scan>>>,
+    pub(crate) details: Option<crate::history::Details>,
     pub refresh_pending: bool,
     // Clean after runtime handles are dropped and before releasing the instance lock.
     pub uploads: crate::workspaces::Uploads,
@@ -291,28 +301,24 @@ impl Deck {
         app.uploads = crate::workspaces::Uploads::load(&dir);
         match (
             read::<Store>(dir.join("config.json")),
-            read::<Vec<Chat>>(dir.join("history.json")),
             read::<std::collections::BTreeMap<String, String>>(dir.join("titles.json")),
         ) {
-            (Ok(mut config), Ok(chats), Ok(titles)) => {
+            (Ok(mut config), Ok(titles)) => {
                 app.titles = titles;
+                let old_themes = (config.day_theme.clone(), config.night_theme.clone());
                 crate::chrome::migrate(&mut config);
-                config.chats = chats;
-                for chat in &mut config.chats {
-                    if let Some(last) = chat.turns.last_mut()
-                        && last.error.is_empty()
-                        && last.answer.is_empty()
-                    {
-                        last.error = config.lang.t("safe_close").into();
-                    }
-                }
+                let mut save_config = !dir.join("config.json").is_file()
+                    || old_themes.0 != config.day_theme
+                    || old_themes.1 != config.night_theme;
                 if !config.exe.is_file() {
                     let detected = locate();
                     if detected.is_file() {
                         config.exe = detected;
+                        save_config = true;
                     }
                 }
                 app.data = config;
+                app.start_local_history(dir.join("history.json"));
                 app.file = Some(dir);
                 if let Some(workspace) = env::args_os()
                     .nth(1)
@@ -320,15 +326,20 @@ impl Deck {
                     .filter(|p| p.is_dir())
                 {
                     app.data.cwd = env::current_dir().unwrap_or_default().join(workspace);
+                    save_config = true;
                 }
                 if app.workspaces.managed(&app.data.cwd) {
                     app.data.cwd = env::current_dir().unwrap_or_default();
+                    save_config = true;
                 }
                 app.workspaces.previous = app.data.cwd.clone();
                 if app.workspaces.has_temporary() {
                     app.notice = app.data.lang.t("cleanup_pending").into();
                 }
-                app.save();
+                // Reading a profile should not serialize and flush its whole history.
+                if save_config {
+                    app.save_preferences();
+                }
             }
             _ => app.notice = app.data.lang.t("bad_load").into(),
         }
@@ -366,7 +377,11 @@ impl Deck {
             edit_exe: String::new(),
             prefs: Default::default(),
             routes: Default::default(),
+            local_history: None,
+            sessions_dir: PathBuf::new(),
+            recent_details: Default::default(),
             syncing: None,
+            details: None,
             refresh_pending: false,
             workspaces: Default::default(),
             uploads: Default::default(),
@@ -402,7 +417,40 @@ impl Deck {
         }
         write(dir.join("config.json"), &prefs)
     }
+    pub(crate) fn start_local_history(&mut self, path: PathBuf) {
+        let lang = self.data.lang;
+        self.local_history = Some(thread::spawn(move || {
+            let mut chats = read::<Vec<Chat>>(path)?;
+            for chat in &mut chats {
+                if let Some(last) = chat.turns.last_mut()
+                    && last.error.is_empty()
+                    && last.answer.is_empty()
+                {
+                    last.error = lang.t("safe_close").into();
+                }
+            }
+            Ok(chats)
+        }));
+    }
+    // Append behind any chats started during launch so UI indices remain valid.
+    // Only an immediate history write needs to wait for the reader.
+    pub(crate) fn finish_local_history(&mut self) {
+        let Some(job) = self.local_history.take() else {
+            return;
+        };
+        match job.join() {
+            Ok(Ok(chats)) => {
+                self.data.chats.extend(chats);
+                self.search.invalidate();
+            }
+            _ => {
+                self.file = None;
+                self.notice = self.data.lang.t("bad_load").into();
+            }
+        }
+    }
     pub fn save(&mut self) {
+        self.finish_local_history();
         let Some(path) = &self.file else { return };
         let save = || -> std::io::Result<()> {
             fs::create_dir_all(path)?;
@@ -539,7 +587,7 @@ impl Deck {
             }
         }
         self.hub = Default::default();
-        self.save();
+        self.save_preferences();
     }
     pub fn model(&self) -> &str {
         if self.data.model.is_empty()
@@ -725,15 +773,7 @@ impl Deck {
             self.refresh_pending = false;
             self.sync_history();
         }
-        if self.syncing.is_some()
-            && !self.any_running()
-            && self.history_action.is_none()
-            && let Some(rx) = &self.syncing
-            && let Ok(chats) = rx.try_recv()
-        {
-            self.syncing = None;
-            self.merge_history(chats);
-        }
+        self.poll_history();
         if let Some(rx) = &self.probing
             && let Ok(probe) = rx.try_recv()
         {

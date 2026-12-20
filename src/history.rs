@@ -1,6 +1,8 @@
 //! Read CodeWhale snapshots. Tool details stay in memory and are never serialized.
+mod cache;
 use super::state::{Chat, Deck, Turn, short};
 use crate::activity::{Activity, Status, Tool, pretty};
+pub(crate) use cache::{Details, Revision, Scan};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -90,7 +92,7 @@ struct Message {
     #[serde(default)]
     content: Vec<Part>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Part {
     #[serde(rename = "type")]
     kind: String,
@@ -150,10 +152,33 @@ fn parse(path: &Path) -> Option<Chat> {
     if !stat.is_file() {
         return None;
     }
-    let snap: Snapshot =
-        serde_json::from_reader(std::io::BufReader::new(fs::File::open(path).ok()?)).ok()?;
+    let snap: Snapshot = decode(path, &stat)?;
     let times = snap.message_times().unwrap_or_default();
-    let m = snap.metadata;
+    assemble(
+        path,
+        &stat,
+        snap.metadata,
+        snap.messages.into_iter(),
+        &times,
+    )
+}
+fn decode<T: serde::de::DeserializeOwned>(path: &Path, stat: &fs::Metadata) -> Option<T> {
+    if !stat.is_file() {
+        return None;
+    }
+    if stat.len() <= 16 * 1024 * 1024 {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    } else {
+        serde_json::from_reader(std::io::BufReader::new(fs::File::open(path).ok()?)).ok()
+    }
+}
+fn assemble(
+    path: &Path,
+    stat: &fs::Metadata,
+    m: Metadata,
+    messages: impl Iterator<Item = Message>,
+    times: &[Option<i64>],
+) -> Option<Chat> {
     if m.archived
         || m.spawn_depth > 0
         || !session_id(&m.id)
@@ -163,7 +188,7 @@ fn parse(path: &Path) -> Option<Chat> {
         return None;
     }
     let mut turns: Vec<Turn> = Vec::new();
-    for (index, mut msg) in snap.messages.into_iter().enumerate() {
+    for (index, mut msg) in messages.enumerate() {
         msg.content.retain(|b| {
             !b.redacted
                 && !matches!(
@@ -321,7 +346,11 @@ pub fn snapshot_count(home: &Path, id: &str) -> usize {
     if !session_id(id) {
         return 0;
     }
-    parse(&home.join("sessions").join(format!("{id}.json"))).map_or(0, |c| c.turns.len())
+    let path = home.join("sessions").join(format!("{id}.json"));
+    fs::symlink_metadata(&path)
+        .ok()
+        .and_then(|m| cache::brief(&path, &m))
+        .map_or(0, |c| c.turns.len())
 }
 pub fn interrupted(
     home: &Path,
@@ -372,6 +401,7 @@ pub fn fingerprint(text: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(text.trim().as_bytes()))
 }
+#[cfg(test)]
 pub fn scan(dir: &Path) -> Vec<Chat> {
     let mut chats = Vec::new();
     if let Ok(files) = fs::read_dir(dir) {
@@ -388,6 +418,22 @@ pub fn scan(dir: &Path) -> Vec<Chat> {
 }
 pub fn now() -> u64 {
     UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
+}
+pub(crate) fn remove_withdrawn(
+    chat: &mut Chat,
+    withdrawn: &std::collections::BTreeMap<String, std::collections::BTreeMap<usize, String>>,
+) {
+    if let Some(marks) = chat.session.as_ref().and_then(|s| withdrawn.get(s)) {
+        for (&index, digest) in marks.iter().rev() {
+            if chat
+                .turns
+                .get(index)
+                .is_some_and(|t| fingerprint(&t.prompt) == *digest)
+            {
+                chat.turns.remove(index);
+            }
+        }
+    }
 }
 impl Deck {
     pub fn scheduled_chat(&self, id: &str) -> Option<Chat> {
@@ -408,13 +454,13 @@ impl Deck {
         let Some(home) = home() else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        self.syncing = Some(rx);
-        thread::spawn(move || {
-            let _ = tx.send(scan(&home.join("sessions")));
-        });
+        self.start_scan(home.join("sessions"));
     }
-    pub fn merge_history(&mut self, mut native: Vec<Chat>) {
+    #[cfg(test)]
+    pub fn merge_history(&mut self, native: Vec<Chat>) {
+        self.merge_scan(native, &Default::default())
+    }
+    fn merge_scan(&mut self, mut native: Vec<Chat>, retained: &std::collections::HashSet<String>) {
         if self.any_running() {
             self.refresh_pending = true;
             return;
@@ -424,23 +470,8 @@ impl Deck {
             if self.workspaces.temporary(&chat.cwd) {
                 return false;
             }
-            if let Some(marks) = chat
-                .session
-                .as_ref()
-                .and_then(|s| self.data.withdrawn.get(s))
-            {
-                for (&index, digest) in marks.iter().rev() {
-                    if chat
-                        .turns
-                        .get(index)
-                        .is_some_and(|t| fingerprint(&t.prompt) == *digest)
-                    {
-                        chat.turns.remove(index);
-                    }
-                }
-                return !chat.turns.is_empty();
-            }
-            true
+            remove_withdrawn(chat, &self.data.withdrawn);
+            !chat.turns.is_empty()
         });
         let id = self
             .selected
@@ -463,7 +494,7 @@ impl Deck {
             .data
             .chats
             .drain(..)
-            .filter(|x| !x.external)
+            .filter(|x| !x.external || x.session.as_ref().is_some_and(|s| retained.contains(s)))
             .chain(native)
         {
             if let Some(sid) = &chat.session {
@@ -482,6 +513,12 @@ impl Deck {
                             if a.prompt == b.prompt && a.answer == b.answer {
                                 a.completed_ms = b.completed_ms.or(a.completed_ms);
                                 a.duration_ms = b.duration_ms.or(a.duration_ms);
+                                if a.tools.is_empty() {
+                                    a.tools = std::mem::take(&mut b.tools);
+                                }
+                                if a.error.is_empty() {
+                                    a.error = std::mem::take(&mut b.error);
+                                }
                                 a.usage = b.usage;
                                 a.mode = b.mode;
                                 a.imported = b.imported;
@@ -491,8 +528,11 @@ impl Deck {
                             }
                         }
                         updated.external = old.external;
+                        updated.local_pin = old.local_pin;
                         *old = updated;
                     } else {
+                        old.live.revision = chat.live.revision;
+                        old.live.needs_details = chat.live.needs_details;
                         if old.provider.is_empty() {
                             old.provider = chat.provider;
                         }
@@ -513,7 +553,14 @@ impl Deck {
             merged.push(chat);
         }
         for chat in &mut merged {
-            if let Some(state) = chat.session.as_ref().and_then(|s| live.remove(s)) {
+            if let Some(mut state) = chat.session.as_ref().and_then(|s| live.remove(s)) {
+                if chat.live.revision.is_some() {
+                    state.revision = chat.live.revision;
+                    state.needs_details = chat.live.needs_details;
+                } else if !chat.session.as_ref().is_some_and(|s| retained.contains(s)) {
+                    state.revision = None;
+                    state.needs_details = false;
+                }
                 chat.live = state;
             }
             if let Some(title) = chat.session.as_ref().and_then(|id| self.titles.get(id)) {
@@ -677,7 +724,7 @@ impl Deck {
             self.data.closed_sections.remove("pinned");
         }
     }
-    fn section(&mut self, ui: &mut Ui<'_>, key: &'static str, event: &mut TreeEvent) -> bool {
+    fn section(&mut self, ui: &mut Ui<'_>, key: &'static str, event: &mut TreeEvent) {
         let l = self.data.lang;
         let t = ui.theme();
         let open = !self.data.closed_sections.contains(key);
@@ -717,7 +764,7 @@ impl Deck {
                         .text_size(11)
                         .text_color(t.ring);
                 }
-                if self.syncing.is_some() || self.refresh_pending {
+                if self.local_history.is_some() || self.syncing.is_some() || self.refresh_pending {
                     ui.spinner().size(14);
                 } else if ui
                     .button(l.t("refresh"))
@@ -732,7 +779,6 @@ impl Deck {
                 }
             }
         });
-        open
     }
     fn chat_row(&self, ui: &mut Ui<'_>, i: usize, event: &mut TreeEvent) {
         let chat = &self.data.chats[i];
@@ -921,27 +967,6 @@ impl Deck {
                 event.dirty = true;
             }
         }
-        if group.indices.is_empty() {
-            return;
-        }
-        let shown = ui.animate("folder-open", if open { 1. } else { 0. });
-        if shown > 0.001 {
-            ui.row()
-                .w_fill()
-                .h(32. * group.indices.len() as f32 * shown)
-                .overflow_hidden()
-                .items_start()
-                .pl(18)
-                .gap(8)
-                .children(|ui| {
-                    ui.column().w(1).h_fill().bg(t.border);
-                    ui.column().w_fill().opacity(shown).children(|ui| {
-                        for &i in &group.indices {
-                            self.chat_row(ui, i, event);
-                        }
-                    });
-                });
-        }
     }
     pub(crate) fn timeline(&self) -> Vec<usize> {
         let mut rows = (0..self.data.chats.len()).collect::<Vec<_>>();
@@ -968,7 +993,7 @@ impl Deck {
         }
         if count > 0 {
             self.collapsed = false;
-            self.save();
+            self.save_preferences();
             ui.toast(self.data.lang.t("folder_dropped"));
             ui.request_repaint();
         }
@@ -1001,97 +1026,159 @@ impl Deck {
             .collect::<Vec<_>>();
         let mut open_task = None;
         let mut show_runs = None;
-        ui.scroll().fill().gap(1).children(|ui| {
-            for key in ["pinned", "projects", "schedule_chats", "recent"] {
-                if key == "schedule_chats" && self.center.feed.is_empty() {
+        // A single scroll surface keeps section headers, folder children and
+        // recent chats aligned without mounting a widget for every session.
+        enum Row {
+            Header(&'static str),
+            Folder(usize),
+            Child(usize, f32),
+            Chat(usize),
+            Task(usize),
+            Empty,
+        }
+        let mut tree = Vec::new();
+        for key in ["pinned", "projects", "schedule_chats", "recent"] {
+            if key == "schedule_chats" && self.center.feed.is_empty() {
+                continue;
+            }
+            tree.push(Row::Header(key));
+            if self.data.closed_sections.contains(key) {
+                continue;
+            }
+            if key == "schedule_chats" {
+                tree.extend((0..self.center.feed.len()).map(Row::Task));
+                continue;
+            }
+            if key != "projects" {
+                tree.extend(
+                    rows.iter()
+                        .copied()
+                        .filter(|&i| self.pinned(i) == (key == "pinned"))
+                        .map(Row::Chat),
+                );
+            }
+            if key == "recent" {
+                if rows.is_empty() {
+                    tree.push(Row::Empty);
+                }
+                continue;
+            }
+            for (index, g) in folders.iter().enumerate() {
+                if self.data.pinned_folders.contains(&g.key) != (key == "pinned") {
                     continue;
                 }
-                ui.key(key, |ui| {
-                    if !self.section(ui, key, &mut event) {
-                        return;
-                    }
-                    if key == "schedule_chats" {
-                        let t = ui.theme();
-                        let l = self.data.lang;
-                        for task in &self.center.feed {
-                            ui.key(&task.id, |ui| {
-                                let unread = task.latest.as_ref().is_some_and(|link| {
-                                    self.data.schedule_read.get(&task.id) != Some(&link.run)
-                                });
-                                ui.row().w_fill().gap(3).children(|ui| {
-                                    let r = ui
-                                        .row()
-                                        .h(32)
-                                        .w_fill()
-                                        .px(7)
-                                        .gap(7)
-                                        .rounded(7)
-                                        .hover(|s| s.bg(t.muted))
-                                        .children_with_response(|ui| {
-                                            if task.running {
-                                                ui.spinner().size(13);
-                                            } else {
-                                                ui.icon(I::Clock).size(14).text_color(
-                                                    if task.paused {
-                                                        t.muted_foreground
-                                                    } else {
-                                                        t.ring
-                                                    },
-                                                );
-                                            }
-                                            ui.text(&task.name).w_fill().truncate().text_size(13);
-                                            if unread {
-                                                ui.row().size(7, 7).rounded(4).bg(t.ring);
-                                            }
-                                        })
-                                        .1;
-                                    ui.tooltip(&r, &task.name);
-                                    if hit(ui, r) {
-                                        if let Some(target) = &task.latest {
-                                            open_task = Some(target.clone());
-                                        } else {
-                                            show_runs = Some(task.id.clone());
-                                        }
-                                    }
-                                    if ui
-                                        .button(l.t("task_runs"))
-                                        .icon(I::History)
-                                        .ghost()
-                                        .icon_only()
-                                        .small()
-                                        .tooltip(l.t("task_runs"))
-                                        .clicked()
-                                    {
-                                        show_runs = Some(task.id.clone());
-                                    }
-                                });
-                            });
-                        }
-                        return;
-                    }
-                    if key != "projects" {
-                        for &i in &rows {
-                            if self.pinned(i) == (key == "pinned") {
-                                self.chat_row(ui, i, &mut event);
-                            }
-                        }
-                    }
-                    if key != "recent" {
-                        for g in &folders {
-                            if self.data.pinned_folders.contains(&g.key) == (key == "pinned") {
-                                ui.key(&g.key, |ui| self.folder_row(ui, g, &mut event));
-                            }
-                        }
-                    } else if rows.is_empty() {
-                        ui.row().px(8).h(32).children(|ui| {
-                            ui.text(self.data.lang.t("no_history"))
-                                .text_size(13)
-                                .muted();
+                tree.push(Row::Folder(index));
+                let open = !self.data.closed_folders.contains(&g.key);
+                let shown = ui.animate(("folder-open", &g.key), if open { 1. } else { 0. });
+                if shown > 0.001 {
+                    tree.extend(g.indices.iter().map(|&i| Row::Child(i, shown)));
+                }
+            }
+        }
+        ui.list(tree.len())
+            .estimated_row_height(33)
+            .fill()
+            .show(|ui, index| {
+                let t = ui.theme();
+                let l = self.data.lang;
+                match tree[index] {
+                    Row::Header(key) => ui.key(key, |ui| {
+                        ui.column()
+                            .w_fill()
+                            .pb(1)
+                            .children(|ui| self.section(ui, key, &mut event))
+                    }),
+                    Row::Folder(i) => {
+                        let g = &folders[i];
+                        ui.key(&g.key, |ui| {
+                            ui.column()
+                                .w_fill()
+                                .pb(1)
+                                .children(|ui| self.folder_row(ui, g, &mut event))
                         });
                     }
-                });
-            }
-        });
+                    Row::Child(i, shown) => {
+                        ui.row()
+                            .w_fill()
+                            .h(32. * shown)
+                            .overflow_hidden()
+                            .items_start()
+                            .pl(18)
+                            .gap(8)
+                            .children(|ui| {
+                                ui.column().w(1).h_fill().bg(t.border);
+                                ui.column()
+                                    .w_fill()
+                                    .opacity(shown)
+                                    .children(|ui| self.chat_row(ui, i, &mut event));
+                            });
+                    }
+                    Row::Chat(i) => {
+                        ui.column()
+                            .w_fill()
+                            .pb(1)
+                            .children(|ui| self.chat_row(ui, i, &mut event));
+                    }
+                    Row::Empty => {
+                        ui.row().px(8).h(32).children(|ui| {
+                            ui.text(l.t("no_history")).text_size(13).muted();
+                        });
+                    }
+                    Row::Task(i) => {
+                        let task = &self.center.feed[i];
+                        ui.key(&task.id, |ui| {
+                            let unread = task.latest.as_ref().is_some_and(|link| {
+                                self.data.schedule_read.get(&task.id) != Some(&link.run)
+                            });
+                            ui.row().w_fill().gap(3).children(|ui| {
+                                let r = ui
+                                    .row()
+                                    .h(32)
+                                    .w_fill()
+                                    .px(7)
+                                    .gap(7)
+                                    .rounded(7)
+                                    .hover(|s| s.bg(t.muted))
+                                    .children_with_response(|ui| {
+                                        if task.running {
+                                            ui.spinner().size(13);
+                                        } else {
+                                            ui.icon(I::Clock).size(14).text_color(if task.paused {
+                                                t.muted_foreground
+                                            } else {
+                                                t.ring
+                                            });
+                                        }
+                                        ui.text(&task.name).w_fill().truncate().text_size(13);
+                                        if unread {
+                                            ui.row().size(7, 7).rounded(4).bg(t.ring);
+                                        }
+                                    })
+                                    .1;
+                                ui.tooltip(&r, &task.name);
+                                if hit(ui, r) {
+                                    if let Some(target) = &task.latest {
+                                        open_task = Some(target.clone());
+                                    } else {
+                                        show_runs = Some(task.id.clone());
+                                    }
+                                }
+                                if ui
+                                    .button(l.t("task_runs"))
+                                    .icon(I::History)
+                                    .ghost()
+                                    .icon_only()
+                                    .small()
+                                    .tooltip(l.t("task_runs"))
+                                    .clicked()
+                                {
+                                    show_runs = Some(task.id.clone());
+                                }
+                            });
+                        });
+                    }
+                }
+            });
         if let Some(target) = open_task {
             self.open_scheduled(ui, target);
         }

@@ -67,7 +67,8 @@ impl Deck {
         };
         let chat = &self.data.chats[i];
         let key = (chat.live.id, chat.stamp, chat.turns.len());
-        if self.center.timing.checked == Some(key)
+        if chat.live.needs_details
+            || self.center.timing.checked == Some(key)
             || chat.live.run.is_some()
             || self.syncing.is_some()
         {

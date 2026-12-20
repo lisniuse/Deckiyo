@@ -346,6 +346,7 @@ impl Deck {
         }
     }
     pub(super) fn accept_schedule(&mut self, loaded: Loaded, open: bool) {
+        self.finish_local_history();
         let Loaded { target, mut chat } = loaded;
         let Some(sid) = chat.session.clone() else {
             return;
@@ -365,17 +366,7 @@ impl Deck {
         if let Some(title) = self.titles.get(&sid) {
             chat.title.clone_from(title);
         }
-        if let Some(marks) = self.data.withdrawn.get(&sid) {
-            for (&index, digest) in marks.iter().rev() {
-                if chat
-                    .turns
-                    .get(index)
-                    .is_some_and(|t| history::fingerprint(&t.prompt) == *digest)
-                {
-                    chat.turns.remove(index);
-                }
-            }
-        }
+        history::remove_withdrawn(&mut chat, &self.data.withdrawn);
         if self.syncing.take().is_some() {
             self.refresh_pending = true;
         }
@@ -388,6 +379,8 @@ impl Deck {
             let old = &mut self.data.chats[i];
             if old.live.run.is_none() && chat.turns.len() >= old.turns.len() {
                 chat.live = std::mem::take(&mut old.live);
+                chat.live.revision = None;
+                chat.live.needs_details = false;
                 chat.external = old.external;
                 chat.local_pin = old.local_pin;
                 if !target.separate {

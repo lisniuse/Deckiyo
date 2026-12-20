@@ -400,7 +400,7 @@ impl Deck {
                 ) {
                     self.data.dark = !self.data.dark;
                     ui.set_appearance(appearance(self.data.dark));
-                    self.save();
+                    self.save_preferences();
                 }
                 if !sidebar && icon(ui, I::Gear, l.t("settings")) {
                     self.action(ui, "prefs");
@@ -493,7 +493,12 @@ impl App for Deck {
             ui.quit();
             return;
         }
-        if self.syncing.is_some() || self.probing.is_some() || self.any_running() {
+        if self.local_history.is_some()
+            || self.syncing.is_some()
+            || self.details.is_some()
+            || self.probing.is_some()
+            || self.any_running()
+        {
             ui.request_repaint_after(Duration::from_millis(45));
         }
         if !self.notice.is_empty() {

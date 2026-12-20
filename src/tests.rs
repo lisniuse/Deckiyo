@@ -1656,9 +1656,9 @@ fn readme_previews() {
                 "Check the release workflow. Which files should we ship for each platform?"
             };
             let answer = if zh {
-                "## 桌面版发布清单\n\n为三个平台准备 **五个发布包**。每个包包含一个可执行文件和许可声明。\n\n| 平台 | 架构 | 文件 |\n|:---|:---|:---|\n| Windows | x64 / ARM64 | `PilotDeck.exe` |\n| macOS | Intel 和 Apple Silicon | `pilotdeck` |\n| Linux | x64 / ARM64 | `pilotdeck` |\n\n创建版本标签前，使用锁定的依赖运行测试并构建。\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
+                "## 桌面版发布清单\n\n为三个平台准备 **五个发布包**。每个包包含一个可执行文件和许可声明。\n\n| 平台 | 架构 | 发布包 |\n|:---|:---|:---|\n| Windows | x64 / ARM64 | 两个 ZIP 包 |\n| macOS | Intel 和 Apple Silicon | 一个通用包 |\n| Linux | x64 / ARM64 | 两个 tar.gz 包 |\n\n创建版本标签前，使用锁定的依赖运行测试并构建。\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
             } else {
-                "## Desktop release checklist\n\nShip **five packages** for three platforms. Each includes one executable and license notices.\n\n| Platform | Architecture | Executable |\n|:---|:---|:---|\n| Windows | x64 / ARM64 | `PilotDeck.exe` |\n| macOS | Intel and Apple Silicon | `pilotdeck` |\n| Linux | x64 / ARM64 | `pilotdeck` |\n\nBefore tagging the release, run the tests and build with the locked dependencies.\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
+                "## Desktop release checklist\n\nShip **five packages** for three platforms. Each includes one executable and license notices.\n\n| Platform | Architecture | Packages |\n|:---|:---|:---|\n| Windows | x64 / ARM64 | Two ZIP archives |\n| macOS | Intel and Apple Silicon | One universal archive |\n| Linux | x64 / ARM64 | Two tar.gz archives |\n\nBefore tagging the release, run the tests and build with the locked dependencies.\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
             };
             app.data.chats.push(state::Chat {
                 local_pin: false,
@@ -1762,6 +1762,30 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidehome{suffix}"));
+
+        app.data.editors = ["VS Code", "Zed"]
+            .map(|name| folder_actions::Editor {
+                name: name.into(),
+                executable: PathBuf::new(),
+            })
+            .to_vec();
+        for target in ["newchat", "workspace"] {
+            if target == "newchat" {
+                click(&mut ctx, &mut canvas, &mut app, 110., 80.);
+            } else {
+                click_control(&mut ctx, &mut canvas, &mut app, "open_workspace_in");
+            }
+            ctx.input.pointer = None;
+            for _ in 0..4 {
+                ctx.frame(&mut canvas, &mut app);
+            }
+            preview(&canvas, &format!("guide{target}{suffix}"));
+            ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+            for _ in 0..3 {
+                ctx.frame(&mut canvas, &mut app);
+            }
+        }
+        app.data.editors.clear();
         ctx.input.push_shortcut(Shortcut::command(','));
         for _ in 0..4 {
             ctx.frame(&mut canvas, &mut app);

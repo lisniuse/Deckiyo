@@ -27,6 +27,9 @@ fn settings(req: &Request) -> Value {
         ],
         Mode::Yolo => vec!["*"],
     };
+    if req.mode != Mode::Chat {
+        tools.push("present");
+    }
     tools.push("request_user_input");
     tools.extend(assistant::TOOLS);
     v["allowed_tools"] = json!(tools);
@@ -146,6 +149,10 @@ impl Output {
             return;
         }
         let status = match field(item, "status") {
+            "completed" if meta["is_error"] == true => Status::Failed,
+            "completed" if name == "present" && meta["response_redacted"] == true => {
+                Status::Unknown
+            }
             "completed" => Status::Success,
             "interrupted" | "canceled" => Status::Stopped,
             "failed" => Status::Failed,
@@ -155,7 +162,9 @@ impl Output {
         let old = self.tools.insert(id.into(), status);
         if old.is_none() {
             let mut call = completed_image(item).unwrap_or_else(|| {
-                let input = if status == Status::Running && name != "request_user_input" {
+                let input = if name == "present" && !meta["tool_input"].is_null() {
+                    meta["tool_input"].clone()
+                } else if status == Status::Running && name != "request_user_input" {
                     serde_json::from_str(detail).unwrap_or_default()
                 } else {
                     Value::Null
@@ -167,7 +176,7 @@ impl Output {
         }
         if status != Status::Running && old != Some(status) {
             let output = if name == "request_user_input" || meta["response_redacted"] == true {
-                if status == Status::Success {
+                if status == Status::Success && name == "request_user_input" {
                     l.t("ask_sent").into()
                 } else {
                     String::new()
@@ -180,6 +189,11 @@ impl Output {
                 name: name.into(),
                 status,
                 output,
+                presented: if name == "present" && status == Status::Success {
+                    crate::deliverables::paths(&meta["tool_input"])
+                } else {
+                    Vec::new()
+                },
                 ms: meta["duration_ms"].as_u64(),
                 ..Default::default()
             }));
@@ -607,6 +621,34 @@ mod tests {
         assert!(!format!("{events:?}").contains("secret"));
     }
     #[test]
+    fn presentations_survive_completed_only_replays() {
+        let mut out = Output::default();
+        let (tx, rx) = mpsc::channel();
+        for (id, hidden, failed) in [
+            ("ok", false, false),
+            ("private", true, false),
+            ("error", false, true),
+        ] {
+            let item = json!({"id":id,"kind":"tool_call","status":"completed","metadata":{
+                "tool_name":"present", "tool_input":{"files":[format!("{id}.md")]},
+                "is_error":failed,"response_redacted":hidden}});
+            for _ in 0..2 {
+                out.item(&tx, &item, Lang::En);
+            }
+        }
+        let mut activity = Activity::default();
+        for event in rx.try_iter() {
+            if let Event::Tool(tool) = event {
+                activity.append(tool);
+            }
+        }
+        let files: Vec<_> = crate::deliverables::files(&activity)
+            .map(|(p, _)| p)
+            .collect();
+        assert_eq!(files, [std::path::Path::new("ok.md")]);
+    }
+
+    #[test]
     fn client_management_never_enables_shell_or_edits() {
         for mode in [Mode::Read, Mode::Edit, Mode::Chat, Mode::Yolo] {
             let r = Request {
@@ -628,8 +670,9 @@ mod tests {
             assert_eq!(v["reasoning_effort"], "high");
             assert_eq!(v["model_provider"], "test");
             assert_eq!(rows(&v["dynamic_tools"]).len(), 4);
+            let tools = rows(&v["allowed_tools"]);
+            assert_eq!(tools.contains(&json!("present")), mode != Mode::Chat);
             if mode != Mode::Yolo {
-                let tools = rows(&v["allowed_tools"]);
                 assert!(tools.contains(&json!("request_user_input")));
                 assert_eq!(tools.contains(&json!("read")), mode != Mode::Chat);
                 assert_eq!(tools.contains(&json!("write")), mode == Mode::Edit);

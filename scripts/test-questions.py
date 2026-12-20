@@ -18,12 +18,23 @@ class Model(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         tools = {item["function"]["name"] for item in data.get("tools", [])}
         schedules = "--schedules" in sys.argv
-        if not schedules:
+        deliver = "--deliverables" in sys.argv
+        if not schedules and not deliver:
             assert {"request_user_input", "pilotdeck_schedule", "pilotdeck_skill",
                     "pilotdeck_mcp", "pilotdeck_model"} <= tools, tools
         text = json.dumps(data["messages"])
         replies = [m for m in data["messages"] if m["role"] == "tool"]
-        if "--jobs" in sys.argv:
+        if deliver:
+            assert "present" in tools, sorted(tools)
+            if replies:
+                assert "Presented 2 files" in str(replies[-1]), replies[-1]
+                delta, finish = dict(content="Files ready"), "stop"
+            else:
+                args = dict(files=["daily.md", "output/chart.csv"])
+                call = dict(index=0, id="delivery", type="function",
+                            function=dict(name="present", arguments=json.dumps(args)))
+                delta, finish = dict(tool_calls=[call]), "tool_calls"
+        elif "--jobs" in sys.argv:
             assert "bash" in tools
             if replies:
                 delta, finish = dict(content="started"), "stop"
@@ -80,7 +91,7 @@ class Model(BaseHTTPRequestHandler):
             assert "scheduled" in text and "edit" in tools
         else:
             assert "read" in tools and "edit" not in tools and "shell" not in tools
-        if schedules or "--output" in sys.argv or "--jobs" in sys.argv or "deny-question" in text:
+        if deliver or schedules or "--output" in sys.argv or "--jobs" in sys.argv or "deny-question" in text:
             pass
         elif "resume-question" in text:
             delta, finish = dict(content="resumed"), "stop"
@@ -140,6 +151,8 @@ def main():
             try:
                 target = ("manage::tests::native_delivery" if "--schedules" in sys.argv
                           else "questions::tests::native_questions")
+                if "--deliverables" in sys.argv:
+                    target = "manage::tests::native_present"
                 if "--output" in sys.argv:
                     target = "preferences::output::tests::native_output"
                 if "--jobs" in sys.argv:

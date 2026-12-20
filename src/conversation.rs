@@ -388,6 +388,7 @@ impl Deck {
                                                 images: &mut self.images,
                                             },
                                         );
+                                        crate::deliverables::draw(ui, l, &chat.cwd, &turn.activity);
                                         if running && compacting {
                                             activity::compaction(ui, l);
                                         }

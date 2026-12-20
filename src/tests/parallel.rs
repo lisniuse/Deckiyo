@@ -29,6 +29,35 @@ fn start_fake(app: &mut Deck, title: &str) -> (Sender<Event>, Arc<AtomicBool>) {
     (tx, stop)
 }
 #[test]
+fn completed_file_only_reply_is_not_an_interrupted_turn_on_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.file = Some(root.path().to_owned());
+    let (tx, _) = start_fake(&mut app, "Export");
+    tx.send(Event::Tool(activity::Tool::start(
+        "id".into(),
+        "present".into(),
+        serde_json::json!({"files":["report.md"]}),
+    )))
+    .unwrap();
+    tx.send(Event::Tool(activity::Tool {
+        id: "id".into(),
+        status: activity::Status::Success,
+        ..Default::default()
+    }))
+    .unwrap();
+    tx.send(Event::Session("12345678".into())).unwrap();
+    tx.send(Event::End(false)).unwrap();
+    app.poll();
+    let turn = &app.data.chats[0].turns[0];
+    assert!(turn.error.is_empty() && turn.completed_ms.is_some());
+    let mut restored = Deck::new();
+    restored.start_local_history(root.path().join("history.json"));
+    restored.finish_local_history();
+    assert!(restored.data.chats[0].turns[0].error.is_empty());
+}
+
+#[test]
 fn parallel_navigation_and_independent_streams() {
     let mut app = Deck::new();
     let root = tempfile::tempdir().unwrap();

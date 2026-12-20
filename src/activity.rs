@@ -30,6 +30,7 @@ pub struct Tool {
     pub input: String,
     pub target: String,
     pub image: Option<std::path::PathBuf>,
+    pub presented: Vec<std::path::PathBuf>,
     pub output: String,
     pub status: Status,
     pub ms: Option<u64>,
@@ -218,6 +219,9 @@ impl Activity {
                 call.status = t.status;
                 call.ms = t.ms;
                 call.output = t.output;
+                if !t.presented.is_empty() {
+                    call.presented = t.presented;
+                }
                 return;
             }
         }
@@ -296,6 +300,9 @@ impl Activity {
                 }
                 if current.target.is_empty() {
                     current.target = call.target;
+                }
+                if current.presented.is_empty() {
+                    current.presented = call.presented;
                 }
                 if current.image.is_none() {
                     current.image = call.image;
@@ -850,6 +857,9 @@ impl Tool {
                 .or_else(|| input.as_str())
                 .map(std::path::PathBuf::from)
                 .filter(|p| crate::images::supported(p));
+        }
+        if tool.kind() == Kind::Present {
+            tool.presented = crate::deliverables::paths(&input);
         }
         tool.target = tool.kind().target(&input);
         tool.input = pretty(input);

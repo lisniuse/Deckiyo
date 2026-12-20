@@ -489,6 +489,8 @@ impl Deck {
                 if let Some(last) = chat.turns.last_mut()
                     && last.error.is_empty()
                     && last.answer.is_empty()
+                    // A confirmed file-only delivery can finish without prose.
+                    && last.completed_ms.is_none()
                 {
                     last.error = lang.t("safe_close").into();
                 }
@@ -962,7 +964,10 @@ impl Deck {
                         turn.activity.finish(stopped);
                         if stopped {
                             turn.error = self.data.lang.t("cancelled").into();
-                        } else if turn.error.is_empty() && turn.answer.is_empty() {
+                        } else if turn.error.is_empty()
+                            && turn.answer.is_empty()
+                            && crate::deliverables::files(&turn.activity).next().is_none()
+                        {
                             turn.error = self.data.lang.t("no_reply").into();
                         }
                         if !stopped

@@ -785,5 +785,10 @@
   "task_quit_warning": "A background task may be running or awaiting approval. Quitting interrupts it. Keep the app in the tray to continue.",
   "task_exit_now": "Interrupt and quit",
   "task_checking": "Checking background tasks…",
-  "task_wait_estimate": "Awaiting approval for about {time}"
+  "task_wait_estimate": "Awaiting approval for about {time}",
+  "deliverables": "Deliverables",
+  "delivery_open": "Open with default app",
+  "delivery_folder": "Open containing folder",
+  "delivery_copy_path": "Copy file path",
+  "delivery_unavailable": "The file is missing or outside this workspace."
 }

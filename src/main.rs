@@ -5,6 +5,7 @@ mod attachments;
 mod chrome;
 mod code;
 mod conversation;
+mod deliverables;
 mod effort;
 mod engine;
 mod folder_actions;

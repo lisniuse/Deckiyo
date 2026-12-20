@@ -596,6 +596,78 @@ fn native_delivery() {
 }
 
 #[test]
+#[ignore = "requires scripts/test-questions.py --deliverables and isolated CodeWhale"]
+fn native_present() {
+    let root = PathBuf::from(std::env::var_os("PILOTDECK_WORK").unwrap());
+    assert!(root.join("isolated-questions").is_file());
+    assert_eq!(history::home().unwrap(), root.join("state"));
+    assert!(
+        std::env::var("PILOTDECK_STUB")
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    let mut app = Deck::new();
+    app.data.cwd = root.join("project");
+    std::fs::create_dir(app.data.cwd.join("output")).unwrap();
+    std::fs::write(app.data.cwd.join("daily.md"), "# Fixture").unwrap();
+    std::fs::write(app.data.cwd.join("output/chart.csv"), "a,b").unwrap();
+    app.file = Some(root.join("pilot"));
+    app.data.exe = std::env::var_os("PILOTDECK_CLI").unwrap().into();
+    let wake = cpui::Waker::new(|| {});
+    let pump = |app: &mut Deck, ready: &dyn Fn(&Deck) -> bool| {
+        for _ in 0..1100 {
+            app.manage_tick(wake.clone());
+            app.poll();
+            if ready(app) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("presentation timed out");
+    };
+    pump(&mut app, &|a| a.chat_api().is_some());
+    let api = app.chat_api().unwrap();
+    let verify = |chat: &crate::state::Chat| {
+        let turn = &chat.turns[0];
+        assert_eq!(turn.error, "");
+        assert_eq!(turn.answer, "Files ready");
+        let paths: Vec<_> = crate::deliverables::files(&turn.activity)
+            .map(|(p, _)| p)
+            .collect();
+        assert_eq!(
+            paths,
+            [Path::new("daily.md"), Path::new("output/chart.csv")],
+            "{:?}",
+            turn.activity.tools
+        );
+    };
+    app.mode_override = Some(crate::Mode::Read);
+    app.draft = "Present sample files".into();
+    app.send();
+    pump(&mut app, &|app| !app.any_running());
+    let chat = &app.data.chats[0];
+    verify(chat);
+    verify(&history::load_session(chat.session.as_deref().unwrap()).unwrap());
+    let args =
+        json!({"name":"Daily","prompt":"Present sample files","frequency":"daily","time":"09:00"});
+    let add = editor::Editor::proposal(TASKS, &args, V::Null, &app.data.cwd).unwrap();
+    let task = managed(&api, TASKS, &add, &app.data.cwd, Lang::En).unwrap()[0].clone();
+    manage(&api, TASKS, &action("task_run", &task), Lang::En).unwrap();
+    pump(&mut app, &|a| !a.data.task_sessions.is_empty());
+    verify(
+        app.data
+            .chats
+            .iter()
+            .find(|c| {
+                c.session
+                    .as_ref()
+                    .is_some_and(|id| app.data.task_sessions.contains(id))
+            })
+            .unwrap(),
+    );
+}
+
+#[test]
 fn schedule_results_use_only_the_requested_public_turn() {
     let snap = json!({"items":[
         {"kind":"agent_message","turn_id":"old","detail":"other"},

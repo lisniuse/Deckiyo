@@ -785,5 +785,10 @@
   "task_quit_warning": "后台任务可能仍在运行或等待审批。退出会中断任务，建议返回托盘。",
   "task_exit_now": "中断并退出",
   "task_checking": "正在检查后台任务…",
-  "task_wait_estimate": "等待审批约 {time}"
+  "task_wait_estimate": "等待审批约 {time}",
+  "deliverables": "交付物",
+  "delivery_open": "使用默认应用打开",
+  "delivery_folder": "打开所在目录",
+  "delivery_copy_path": "复制文件路径",
+  "delivery_unavailable": "文件已移动、已删除或位于工作区之外。"
 }

@@ -1104,6 +1104,95 @@ fn secondary_click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x:
     }
 }
 #[test]
+fn deliverable_cards_and_context_menu() {
+    use serde_json::json;
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Reports");
+    fs::create_dir_all(root.join("reports")).unwrap();
+    fs::write(
+        root.join("reports/weekly-brief.md"),
+        "# Weekly brief\n\nA **summary** of the week.\n\n- Product updates\n- Project trends",
+    )
+    .unwrap();
+    fs::write(root.join("reports/projects.csv"), "name,stars").unwrap();
+    for (lang, dark, tag) in [(Lang::Zh, true, "zh"), (Lang::En, false, "en")] {
+        let mut app = Deck::new();
+        let zh = lang == Lang::Zh;
+        app.data.cwd = root.clone();
+        app.data.lang = lang;
+        app.version = "0.10.5".into();
+        app.data.dark = dark;
+        app.models.push("deepseek-flash".into());
+        let snapshot = json!({
+            "metadata":{"workspace":root,"id":"12345678","model":"deepseek-flash","title":if zh {"每周项目简报"}else{"Weekly project brief"}},
+            "messages":[
+                {"role":"user","content":[{"type":"text","text":if zh {"整理这周的项目动态，给我一份简报和一份数据表。"} else {"Prepare a weekly brief and a spreadsheet of project activity."}}]},
+                {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"present","input":{"files":["reports/weekly-brief.md","reports/projects.csv"]}}]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"Presented 2 files.\n- reports/weekly-brief.md (14100 bytes, sha256 ...)\n- reports/projects.csv (8010 bytes, sha256 ...)"}]},
+                {"role":"assistant","content":[{"type":"text","text":if zh {"本周简报已整理好，涵盖 **12 个项目** 的版本变化与新增功能。详细数据已导出为 CSV，方便进一步筛选。"}else{"The brief covers new features and releases across **12 projects**. The CSV contains the underlying data for filtering."}}]}
+            ]
+        });
+        fs::write(tmp.path().join("12345678.json"), snapshot.to_string()).unwrap();
+        app.merge_history(history::scan(tmp.path()));
+        app.selected = Some(0);
+        let mut t = theme(dark);
+        t.motion = 0.;
+        let mut ctx = Context::new(t);
+        let mut canvas = Offscreen::new(1080., 780., 1.).unwrap();
+        for _ in 0..5 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("deliver{tag}"));
+        let button = ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .filter(|(_, n)| n.label() == Some(lang.t("delivery_folder")))
+            .filter_map(|(_, n)| n.bounds())
+            .min_by(|a, b| a.y0.total_cmp(&b.y0))
+            .unwrap();
+        let (x, y) = (
+            button.x0 as f32 - 250.,
+            ((button.y0 + button.y1) * 0.5) as f32,
+        );
+        secondary_click(&mut ctx, &mut canvas, &mut app, x, y);
+        preview(&canvas, &format!("delivermenu{tag}"));
+        for key in ["delivery_open", "delivery_folder", "delivery_copy_path"] {
+            assert!(
+                ctx.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == cpui::accesskit::Role::MenuItem
+                        && n.label() == Some(lang.t(key))),
+                "{key}"
+            );
+        }
+        use crate::deliverables::{Action, LAST_OPEN};
+        let opened = || LAST_OPEN.with(|last| last.take());
+        let expected = root.join("reports/weekly-brief.md");
+        click_menu_item(&mut ctx, &mut canvas, &mut app, "delivery_open");
+        assert_eq!(opened(), Some((Action::Open, expected.clone())));
+        assert!(app.file_preview.is_none());
+        click(&mut ctx, &mut canvas, &mut app, x, y);
+        assert_eq!(opened(), Some((Action::Open, expected)));
+        assert!(app.file_preview.is_none());
+        secondary_click(&mut ctx, &mut canvas, &mut app, x, y);
+        click_menu_item(&mut ctx, &mut canvas, &mut app, "delivery_folder");
+        assert_eq!(opened(), Some((Action::Folder, root.join("reports"))));
+        click(
+            &mut ctx,
+            &mut canvas,
+            &mut app,
+            (button.x0 + button.x1) as f32 / 2.,
+            y,
+        );
+        assert_eq!(opened(), Some((Action::Folder, root.join("reports"))));
+        assert!(app.file_preview.is_none());
+    }
+}
+
+#[test]
 fn dark_menu_hover_stands_out_from_popup() {
     for palette in chrome::THEMES.iter() {
         let t = palette.skin();

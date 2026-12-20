@@ -91,6 +91,12 @@ For a custom provider, click **Add models** and enter one ID or paste a list sep
 
 Open **Advanced settings** to set a provider context window or override it for specific model IDs. You can also configure authentication, routing, HTTP headers and transport security. CodeWhale stores custom headers in plain text. Save the connection, then click **Test model** or the play button beside a model to check it without switching providers. A live check can incur a small charge or wake a local model.
 
+### Open delivered files
+
+When CodeWhale reports workspace files through its `present` tool, Deckiyo shows them beneath the reply, including in saved chats and scheduled reports. Click a card to open the file in the default application on your system. Right-click to open its folder or copy the full path. For programs and shortcuts, Deckiyo opens the folder so you can inspect the file first. The cards point to the original files. Save any temporary workspace files you want to keep before quitting.
+
+![Delivered Markdown and CSV files with the default app, containing folder and copy path actions](docs/screenshots/deliverables-en.png)
+
 ## Choose a workspace
 
 Open **New chat** to choose how to work.

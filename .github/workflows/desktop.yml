@@ -52,7 +52,8 @@ jobs:
       - name: Verify native ARM64 toolchain
         if: runner.arch == 'ARM64'
         shell: bash
-        run: rustc -vV | grep '^host: aarch64-'
+        run: |
+          rustc -vV | grep '^host: aarch64-'
       - name: Check formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check

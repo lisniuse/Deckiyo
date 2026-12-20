@@ -41,7 +41,9 @@ pub fn current() -> Version {
 fn package(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("windows", "x86_64") => Some("windows-x64.zip"),
+        ("windows", "aarch64") => Some("windows-arm64.zip"),
         ("linux", "x86_64") => Some("linux-x64.tar.gz"),
+        ("linux", "aarch64") => Some("linux-arm64.tar.gz"),
         ("macos", "x86_64" | "aarch64") => Some("macos-universal.tar.gz"),
         _ => None,
     }
@@ -407,7 +409,12 @@ mod tests {
             changed["assets"][0][field] = value;
             assert!(decode(&changed).unwrap().1.is_none());
         }
-        assert!(package("windows", "aarch64").is_none());
+        assert_eq!(package("windows", "aarch64"), Some("windows-arm64.zip"));
+        assert_eq!(package("linux", "aarch64"), Some("linux-arm64.tar.gz"));
+        assert_eq!(package("windows", "x86_64"), Some("windows-x64.zip"));
+        assert_eq!(package("linux", "x86_64"), Some("linux-x64.tar.gz"));
+        assert!(package("windows", "x86").is_none());
+        assert!(package("linux", "arm").is_none());
         assert_eq!(package("macos", "aarch64"), package("macos", "x86_64"));
         let mut updater = Updater::default();
         updater.status = Status::Checked(Version::new(0, 1, 0), Some(asset));

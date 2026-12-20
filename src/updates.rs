@@ -273,6 +273,9 @@ fn release_contract() {
     assert!(download("windows", "x86_64").ends_with("codewhale-windows-x64-portable.zip"));
     assert!(download("macos", "aarch64").ends_with("codewhale-macos-arm64.tar.gz"));
     assert!(download("linux", "x86_64").ends_with("codewhale-linux-x64.tar.gz"));
+    assert!(download("windows", "aarch64").ends_with("codewhale-windows-arm64-portable.zip"));
+    assert!(download("linux", "aarch64").ends_with("codewhale-linux-arm64.tar.gz"));
+    assert!(download("macos", "x86_64").ends_with("codewhale-macos-x64.tar.gz"));
     assert_eq!(download("unknown", "unknown"), RELEASES);
 }
 #[test]

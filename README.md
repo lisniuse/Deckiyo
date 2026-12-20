@@ -20,6 +20,10 @@ Open a project, pick up a CodeWhale session, and see which files the agent reads
 
 PilotDeck uses Rust and CPUI to render the interface directly on the CPU. The desktop client ships as one executable with embedded icons, themes and translations. It starts without a WebView or a separate JavaScript runtime. CodeWhale discovery, history scanning and update checks run in the background.
 
+Long chats, the sidebar, search results and the turn navigator render only the rows near the viewport. PilotDeck reads local history in the background. It keeps prompts and replies searchable in memory, skips unchanged CodeWhale files on refresh and loads tool results and reasoning when you open a session. It keeps detailed snapshots of up to four recently opened external sessions.
+
+Run `cargo test --release --locked tests::long_chat_performance -- --exact --ignored --nocapture` to measure offscreen rendering of a synthetic 500-turn chat with Markdown and code blocks.
+
 | Windows x64 development snapshot (release profile) | Measured result |
 | --- | ---: |
 | Executable size | **13.07 MiB** |
@@ -85,11 +89,11 @@ Right-click a folder or chat to pin or unpin it. Each sidebar section collapses 
 
 Drop a folder anywhere in the main window to add it under **Projects** without sending a message. Select an empty folder to start a chat there. Right-click a folder in **Projects** or **Pinned** and choose **New chat** to start a conversation there. The same menu can open the folder in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument.
 
-Replies show progress updates, visible reasoning and tool calls in the order CodeWhale reports them. When the turn finishes, the progress details collapse into a single elapsed-time row above the final reply. Click it to revisit the steps and expand individual groups of calls. Reopening a chat restores this order when CodeWhale has the original messages.
+Replies show progress updates, visible reasoning and tool calls in the order CodeWhale reports them. Live reasoning follows the newest text. Scroll up to pause and return to the bottom to resume. When the turn finishes, the progress details collapse into a single elapsed-time row above the final reply. Click it to revisit the steps and expand individual groups of calls. Reopening a chat restores this order when CodeWhale has the original messages.
 
 ## Find a conversation
 
-Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths, prompts and replies locally. Hover over a result or use **↑** and **↓** to preview the latest matching exchange. Click a result or press **Enter** to open it. **Esc** closes search and keeps your draft.
+Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths, prompts and replies locally. Hover over a result or use **↑** and **↓** to preview the latest matching exchange. Click a result or press **Enter** to jump to that exchange. Matches on the title or path alone open at the latest reply. **Esc** closes search and keeps your draft.
 
 ![Project groups, matching snippets and a Markdown conversation preview](docs/screenshots/search-en.png)
 

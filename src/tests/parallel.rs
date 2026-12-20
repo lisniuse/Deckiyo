@@ -236,6 +236,32 @@ fn pin_survives_session_capture_and_reordering() {
 }
 
 #[test]
+fn long_live_thought_stays_open_until_manually_collapsed() {
+    let mut app = Deck::new();
+    app.data.cwd = "PilotDeck".into();
+    app.data.lang = Lang::Zh;
+    app.version = "0.10.5".into();
+    let (tx, _) = start_fake(&mut app, "Review");
+    let mut skin = theme(false);
+    skin.motion = 0.;
+    let mut ctx = Context::new(skin);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for chunk in ["sample".into(), "line\n".repeat(80)] {
+        tx.send(Event::Thinking(chunk)).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        assert!(app.data.chats[0].turns[0].activity.parts[0].open);
+    }
+    click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
+    tx.send(Event::Thinking("more".into())).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(!app.data.chats[0].turns[0].activity.parts[0].open);
+}
+
+#[test]
 fn interleaved_activity_keeps_independent_folds() {
     use activity::{Status, Stream::*, Tool};
     let mut app = Deck::new();

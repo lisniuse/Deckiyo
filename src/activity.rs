@@ -4,6 +4,13 @@ use serde_json::Value;
 
 const DETAIL_GAP: f32 = 6.;
 
+#[derive(Clone, Copy)]
+pub enum Phase {
+    Running,
+    Completed(Option<u64>),
+    Interrupted,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Status {
     #[default]
@@ -330,8 +337,7 @@ impl Activity {
         legacy: &[String],
         answer: &str,
         l: Lang,
-        completed: bool,
-        duration_ms: Option<u64>,
+        phase: Phase,
     ) {
         if self.tools.is_empty() && !legacy.is_empty() {
             self.tools = legacy
@@ -353,14 +359,16 @@ impl Activity {
         }
         // Keep the final Markdown reply outside the disclosure. Earlier text
         // belongs with the actions it introduced and keeps its original key.
-        let last = (ordered && completed)
+        let last = (ordered && matches!(phase, Phase::Completed(_)))
             .then(|| {
                 self.parts.iter().rposition(|p| {
                     p.stream == Stream::Text && !answer[p.range.clone()].trim().is_empty()
                 })
             })
             .flatten();
-        if completed && !answer.trim().is_empty() {
+        if let Phase::Completed(duration_ms) = phase
+            && !answer.trim().is_empty()
+        {
             let label = duration_label(duration_ms, l);
             let mut theme = ui.theme();
             theme.font_size_sm = 14.;
@@ -384,11 +392,18 @@ impl Activity {
                 .restore_focus(&trigger)
                 .children(|ui, shown| {
                     ui.column().w_fill().gap(16).opacity(shown).children(|ui| {
-                        self.draw_process(ui, answer, l, ordered, last);
+                        self.draw_process(ui, answer, l, ordered, last, false);
                     });
                 });
         } else {
-            self.draw_process(ui, answer, l, ordered, last);
+            self.draw_process(
+                ui,
+                answer,
+                l,
+                ordered,
+                last,
+                matches!(phase, Phase::Running),
+            );
         }
         if let Some(index) = last {
             ui.key(("activity", index), |ui| {
@@ -410,8 +425,10 @@ impl Activity {
         l: Lang,
         ordered: bool,
         last: Option<usize>,
+        follow: bool,
     ) {
         if ordered {
+            let count = self.parts.len();
             for (index, part) in self.parts.iter_mut().enumerate() {
                 if Some(index) == last {
                     continue;
@@ -426,13 +443,13 @@ impl Activity {
                     Stream::Thought => {
                         let text = self.thinking[part.range.clone()].trim();
                         if !text.is_empty() {
-                            let short = part.preview && text.chars().nth(120).is_none();
-                            if short {
-                                part.open = true;
-                            } else if part.preview {
-                                part.open = false;
+                            // While this block is streaming, crossing the preview
+                            // limit must not close it or override a manual fold.
+                            let live = follow && index + 1 == count;
+                            if part.preview {
+                                part.open = live || text.chars().nth(120).is_none();
                             }
-                            if thought(ui, text, &mut part.open, part.preview && !short, l) {
+                            if thought(ui, text, &mut part.open, part.preview, live, l) {
                                 part.preview = false;
                             }
                         }
@@ -448,7 +465,14 @@ impl Activity {
         ui.column().w_fill().gap(3).children(|ui| {
             if !self.thinking.trim().is_empty() {
                 ui.key("thinking", |ui| {
-                    thought(ui, &self.thinking, &mut self.thinking_open, false, l);
+                    thought(
+                        ui,
+                        &self.thinking,
+                        &mut self.thinking_open,
+                        false,
+                        follow,
+                        l,
+                    );
                 });
             }
             if !self.tools.is_empty() {
@@ -482,12 +506,19 @@ pub(crate) fn duration_label(ms: Option<u64>, l: Lang) -> String {
     l.t("turn_duration").replace("{time}", &units.join(" "))
 }
 
-fn thought(ui: &mut Ui<'_>, text: &str, open: &mut bool, preview: bool, l: Lang) -> bool {
+fn thought(
+    ui: &mut Ui<'_>,
+    text: &str,
+    open: &mut bool,
+    preview: bool,
+    follow: bool,
+    l: Lang,
+) -> bool {
     let before = *open;
     let t = ui.theme();
     ui.column().w_fill().gap(3).children(|ui| {
         let trigger = heading(ui, I::Lightbulb, l.t("thoughts"), open);
-        if preview && !*open {
+        if preview && !*open && before == *open {
             let excerpt = text.chars().take(121).collect::<String>();
             let excerpt = short(&excerpt, 120)
                 .split_whitespace()
@@ -506,18 +537,28 @@ fn thought(ui: &mut Ui<'_>, text: &str, open: &mut bool, preview: bool, l: Lang)
             .restore_focus(&trigger)
             .children(|ui, shown| {
                 branch(ui, shown, |ui| {
-                    ui.scroll().w_fill().max_h(260).children(|ui| {
-                        ui.text(text)
-                            .w_fill()
-                            .text_size(13)
-                            .line_height(21)
-                            .text_color(t.muted_foreground)
-                            .selectable();
-                    });
+                    thought_body(ui, text, follow);
                 });
             });
     });
     before != *open
+}
+
+fn thought_body(ui: &mut Ui<'_>, text: &str, follow: bool) -> cpui::Response {
+    let color = ui.theme().muted_foreground;
+    ui.scroll()
+        .w_fill()
+        .max_h(260)
+        .when(follow, |scroll| scroll.stick_to_end())
+        .children_with_response(|ui| {
+            ui.text(text)
+                .w_fill()
+                .text_size(13)
+                .line_height(21)
+                .text_color(color)
+                .selectable();
+        })
+        .1
 }
 
 fn tools(ui: &mut Ui<'_>, calls: &mut [Tool], open: &mut bool, l: Lang) {
@@ -997,4 +1038,55 @@ fn elapsed_labels() {
     );
     assert_eq!(duration_label(Some(920), Lang::Zh), "用时 不到 1 秒");
     assert_eq!(duration_label(None, Lang::Zh), "执行过程");
+}
+
+#[test]
+fn thought_follows_until_scrolled_away() {
+    use cpui::{App, Context, Offscreen};
+    #[derive(Default)]
+    struct Log {
+        text: String,
+        offset: f32,
+        bottom: bool,
+        follow: bool,
+    }
+    impl App for Log {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let area = thought_body(ui, &self.text, self.follow);
+            self.offset = ui.scroll_offset(&area);
+            self.bottom = ui.is_scrolled_to_end(&area);
+        }
+    }
+    let mut skin = crate::theme(false);
+    skin.motion = 0.;
+    let mut ctx = Context::new(skin);
+    let mut canvas = Offscreen::new(500., 400., 1.).unwrap();
+    let mut log = Log {
+        text: "sample\n".repeat(36),
+        follow: true,
+        ..Default::default()
+    };
+    let mut draw = |app: &mut Log, dy: f32| {
+        ctx.input.pointer = Some((40., 60.));
+        ctx.input.scroll = dy;
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, app);
+        }
+    };
+    draw(&mut log, 0.);
+    assert!(log.bottom && log.offset > 0.);
+    let initial = log.offset;
+    log.text.push_str("next\n");
+    draw(&mut log, 0.);
+    assert!(log.bottom && log.offset > initial);
+    draw(&mut log, -100.);
+    assert!(!log.bottom);
+    let paused = log.offset;
+    log.text.push_str("more\n");
+    draw(&mut log, 0.);
+    assert_eq!(log.offset, paused);
+    draw(&mut log, 1000.);
+    log.text.push_str("last\n");
+    draw(&mut log, 0.);
+    assert!(log.bottom && log.offset > initial);
 }

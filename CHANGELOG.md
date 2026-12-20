@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Configure the output allowance, retry on an empty output-limit response and the shared retry count under Settings → CodeWhale. Restart the service from settings when idle.
+- Render long chats, the sidebar, search results and the turn navigator near the viewport. Open a search result at the matching turn.
+- Read local history in the background, skip unchanged snapshots on refresh and load reasoning and tool results on demand.
+- Keep live reasoning scrolled to the newest text until you scroll up. Return to the bottom to resume.
+- Launch the local CodeWhale process in the background and skip redundant profile writes and executable searches during startup.
+- Start a chat directly from the context menu of a project or pinned folder.
+
 ## [0.2.0](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.0) — 2026-12-19
 
 ### Conversations

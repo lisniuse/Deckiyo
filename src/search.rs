@@ -20,6 +20,7 @@ struct ResultRow {
     folder: Option<String>,
     snippet: String,
     mark: Range<usize>,
+    body_hit: bool,
     prompt_start: usize,
     answer_start: usize,
 }
@@ -29,6 +30,10 @@ struct ResultRow {
 fn locate(text: &str, needle: &str) -> Option<Range<usize>> {
     if needle.is_empty() {
         return None;
+    }
+    // Uncased queries (e.g. Chinese text or numbers) need no folded copy.
+    if !needle.chars().any(|c| c.is_lowercase() || c.is_uppercase()) {
+        return text.find(needle).map(|i| i..i + needle.len());
     }
     let folded = text.to_lowercase();
     let start = folded.find(needle)?;
@@ -125,6 +130,7 @@ impl ResultRow {
             folder: None,
             snippet: snippet.replace(['\n', '\r', '\t'], " "),
             mark,
+            body_hit: matched.is_some(),
             prompt_start: prompt.map_or(0, |r| r.start),
             answer_start: answer.map_or(0, |r| r.start),
         })
@@ -256,7 +262,6 @@ impl Search {
     ) -> bool {
         let t = ui.theme();
         let mut open = false;
-        let mut target = None;
         let mut active = self.index;
         ui.row().h(38).w_fill().px(18).gap(8).children(|ui| {
             ui.text(l.t(if self.query.trim().is_empty() {
@@ -268,14 +273,14 @@ impl Search {
             .text_size(13);
             ui.text(self.rows.len()).muted().text_size(12);
         });
-        let (_, area) = ui
-            .scroll()
+        let area = ui
+            .list(self.rows.len())
+            .estimated_row_height(66)
             .fill()
-            .px(8)
-            .pb(8)
             .scrollbar(Scrollbar::Scroll)
-            .children_with_response(|ui| {
-                for (n, row) in self.rows.iter().enumerate() {
+            .show(|ui, n| {
+                let row = &self.rows[n];
+                ui.column().w_fill().px(8).gap(0).children(|ui| {
                     if let Some(label) = &row.folder {
                         ui.row().w_fill().h(30).px(10).gap(7).children(|ui| {
                             ui.icon(I::Folder).size(14).text_color(t.muted_foreground);
@@ -334,9 +339,6 @@ impl Search {
                                 ui.icon(I::ChevronRight).size(14).text_color(t.ring);
                             }
                         });
-                    if selected {
-                        target = Some(r.rect());
-                    }
                     if moved && r.hovered() {
                         active = n;
                     }
@@ -344,18 +346,14 @@ impl Search {
                         active = n;
                         open = true;
                     }
-                }
+                });
             });
         if active != self.index {
             self.index = active;
             ui.request_repaint();
         }
-        if reveal && let (Some(rect), Some(view)) = (target, ui.scroll_viewport(&area)) {
-            let delta =
-                (rect.y - view.y - 4.).min(0.) + (rect.y + rect.h - view.y - view.h + 4.).max(0.);
-            if delta != 0. {
-                ui.set_scroll_offset(&area, (ui.scroll_offset(&area) + delta).max(0.));
-            }
+        if reveal && !self.rows.is_empty() {
+            ui.scroll_to_row(&area, self.index);
         }
         open
     }
@@ -488,11 +486,11 @@ impl Deck {
                     .clicked();
             });
             if open && let Some(row) = s.rows.get(s.index) {
-                pick = Some(row.chat);
+                pick = Some((row.chat, row.body_hit.then_some(row.turn)));
                 ui.close_dialog("find");
             }
         });
-        if let Some(i) = pick {
+        if let Some((i, jump)) = pick {
             if self.selected == Some(i) {
                 self.open_group(i);
                 self.hub.page = "";
@@ -500,6 +498,8 @@ impl Deck {
             } else {
                 self.switch(Some(i));
             }
+            self.data.chats[i].live.jump = jump;
+            self.end = jump.is_none();
         }
     }
 }

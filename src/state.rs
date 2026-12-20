@@ -63,6 +63,7 @@ pub struct Live {
     pub files: Vec<Attachment>,
     pub unread: bool,
     pub draft_only: bool,
+    pub jump: Option<usize>,
     pub(crate) revision: Option<crate::history::Revision>,
     pub(crate) needs_details: bool,
 }
@@ -76,6 +77,7 @@ impl Default for Live {
             files: Vec::new(),
             unread: false,
             draft_only: false,
+            jump: None,
             revision: None,
             needs_details: false,
         }

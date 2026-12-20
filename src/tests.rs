@@ -2121,3 +2121,156 @@ fn folder_drop_persists_without_chats() {
     click_control(&mut ctx, &mut canvas, &mut app, "delete_now");
     assert!(app.data.projects.is_empty() && folder.is_dir());
 }
+
+#[test]
+fn large_sidebar_mounts_a_window_of_rows_and_scrolls() {
+    let mut app = Deck::new();
+    for i in 0..500 {
+        app.data.chats.push(state::Chat {
+            title: format!("Session {i}"),
+            cwd: app.data.cwd.clone(),
+            provider: String::new(),
+            session: None,
+            local_pin: false,
+            live: Default::default(),
+            external: false,
+            stamp: 1,
+            turns: vec![],
+        });
+    }
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let mut visible = |ctx: &mut Context| {
+        for _ in 0..5 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        ctx.accessibility()
+            .nodes
+            .into_iter()
+            .filter_map(|(_, n)| {
+                n.value()
+                    .or(n.label())
+                    .filter(|s| s.starts_with("Session "))
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = visible(&mut ctx);
+    assert!(
+        (1..50).contains(&initial.len()),
+        "unexpected count {}",
+        initial.len()
+    );
+    ctx.input.pointer = Some((110., 450.));
+    ctx.input.scroll = 1200.;
+    let next = visible(&mut ctx);
+    assert_ne!(initial, next);
+    assert!((1..50).contains(&next.len()));
+}
+fn long_chat_fixture() -> Deck {
+    let mut app = Deck::new();
+    app.version = "0.10.5".into();
+    app.data.cwd = "Project".into();
+    let turns = (0..500)
+        .map(|i| state::Turn {
+            prompt: format!("Question {i}"),
+            answer: format!(
+                "### Report {i}\n\n**Status** available. Review the following steps.\n\n\
+                 - Read files\n- Run checks\n\n~~~rust\nlet n = {i};\n~~~"
+            ),
+            model: "demo".into(),
+            ..Default::default()
+        })
+        .collect();
+    app.data.chats.push(state::Chat {
+        title: "Long chat".into(),
+        cwd: app.data.cwd.clone(),
+        provider: String::new(),
+        session: None,
+        local_pin: false,
+        live: Default::default(),
+        external: false,
+        stamp: 1,
+        turns,
+    });
+    app
+}
+
+#[test]
+fn long_chat_limits_widgets_and_navigates_to_search_hit() {
+    let mut app = long_chat_fixture();
+    app.switch(Some(0));
+    app.draft = "unsent".into();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let mut draw = |ctx: &mut Context, app: &mut Deck| {
+        for _ in 0..6 {
+            ctx.frame(&mut canvas, app);
+        }
+    };
+    let check = |ctx: &mut Context, prompt: &str| {
+        let nodes = ctx.accessibility().nodes;
+        let copies = nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some(Lang::En.t("copy_prompt")))
+            .count();
+        assert!((1..20).contains(&copies), "mounted {copies} prompts");
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(prompt) || n.value() == Some(prompt)),
+            "missing {prompt}"
+        );
+    };
+    draw(&mut ctx, &mut app);
+    check(&mut ctx, "Question 499");
+    for (query, prompt) in [
+        ("Report 123", "Question 123"),
+        ("Long chat", "Question 499"),
+    ] {
+        ctx.input.push_shortcut(Shortcut::command('k'));
+        draw(&mut ctx, &mut app);
+        ctx.input.text = query.into();
+        draw(&mut ctx, &mut app);
+        ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
+        draw(&mut ctx, &mut app);
+        check(&mut ctx, prompt);
+        assert_eq!(app.draft, "unsent");
+    }
+}
+#[test]
+#[ignore = "local offscreen comparison for long chats"]
+fn long_chat_performance() {
+    use std::time::Instant;
+    let mut app = long_chat_fixture();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    ctx.frame(&mut canvas, &mut app);
+    app.switch(Some(0));
+    let start = Instant::now();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let opened = start.elapsed();
+    let mut costs = Vec::new();
+    ctx.input.pointer = Some((700., 300.));
+    for _ in 0..21 {
+        ctx.input.scroll = -120.;
+        let tick = Instant::now();
+        ctx.frame(&mut canvas, &mut app);
+        costs.push(tick.elapsed().as_secs_f64() * 1000.);
+    }
+    costs.sort_by(f64::total_cmp);
+    println!(
+        "500 turns, initial 4 frames {:.2} ms, median scroll {:.2} ms, p95 {:.2} ms",
+        opened.as_secs_f64() * 1000.,
+        costs[10],
+        costs[19]
+    );
+}

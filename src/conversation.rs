@@ -197,21 +197,26 @@ impl Deck {
             .as_ref()
             .is_some_and(|r| !r.questions.is_empty() && !r.job.stopping());
         let count = chat.turns.len();
-        let mut starts = Vec::with_capacity(count);
         let mut recall = false;
-        let scroll = ui.scroll().fill();
-        let scroll = if busy { scroll.stick_to_end() } else { scroll };
-        let (_, area) = scroll
-            .items_center()
-            .py(outline::TOP)
-            .gap(24)
-            .children_with_response(|ui| {
-                for (idx, turn) in chat.turns.iter_mut().enumerate() {
-                    let running = busy && idx + 1 == count;
-                    ui.key((chat.live.id, idx), |ui| {
-                        ui.column().w(w).gap(16).children(|ui| {
-                            let (_, bubble) =
-                                ui.column().w_fill().gap(2).children_with_response(|ui| {
+        // CPUI measures rows as they appear and preserves the reading position
+        // when estimates change or a process disclosure expands.
+        let area = ui
+            .list(count)
+            .estimated_row_height(270)
+            .fill()
+            .stick_to_end()
+            .show(|ui, idx| {
+                let turn = &mut chat.turns[idx];
+                ui.column()
+                    .w_fill()
+                    .items_center()
+                    .pt(20)
+                    .pb(if idx + 1 == count { 20 } else { 4 })
+                    .children(|ui| {
+                        let running = busy && idx + 1 == count;
+                        ui.key((chat.live.id, idx), |ui| {
+                            ui.column().w(w).gap(16).children(|ui| {
+                                ui.column().w_fill().gap(2).children(|ui| {
                                     ui.row().w_fill().justify_end().children(|ui| {
                                         ui.column()
                                             .max_w(w * 0.86)
@@ -261,108 +266,116 @@ impl Deck {
                                         }
                                     });
                                 });
-                            starts.push(bubble.rect().y);
-                            let show_time = ui.local_mut("reply-hover", || false, |hover| *hover);
-                            let (_, reply) =
-                                ui.column().w_fill().gap(16).children_with_response(|ui| {
-                                    ui.row().gap(9).w_fill().children(|ui| {
-                                        ui.image(&self.logo).size(24, 24);
-                                        ui.text("CodeWhale").font_semibold();
-                                        ui.text(&turn.model).text_size(12).muted();
-                                        if !turn.imported {
-                                            ui.text("·").muted();
-                                            ui.text(turn.mode.label(l)).text_size(12).muted();
-                                        }
-                                        ui.spacer();
-                                        if running && waiting {
-                                            ui.text(
-                                                chat.live.run.as_ref().unwrap().questions[0]
-                                                    .status(l),
-                                            )
-                                            .text_size(12)
-                                            .text_color(t.ring);
-                                        } else if running {
-                                            ui.spinner().size(15);
-                                            ui.text(format!(
-                                                "{}  {}{}",
-                                                l.t("working"),
-                                                chat.live
-                                                    .run
-                                                    .as_ref()
-                                                    .unwrap()
-                                                    .started
-                                                    .elapsed()
-                                                    .as_secs(),
-                                                l.t("elapsed")
-                                            ))
-                                            .text_size(12)
-                                            .muted();
-                                        }
-                                    });
-                                    turn.activity.draw(
-                                        ui,
-                                        &turn.tools,
-                                        &turn.answer,
-                                        l,
-                                        !running && turn.error.is_empty(),
-                                        turn.duration_ms,
-                                    );
-                                    if !turn.error.is_empty() {
-                                        ui.text(&turn.error)
-                                            .text_color(t.danger)
-                                            .selectable()
-                                            .w_fill();
-                                    }
-                                    if !running {
-                                        ui.row().w_fill().gap(6).children(|ui| {
-                                            if !turn.answer.is_empty()
-                                                && icon(ui, I::Copy, l.t("copy"))
-                                            {
-                                                ui.copy_text(&turn.answer);
-                                                ui.toast(l.t("copied"));
-                                            }
-                                            if show_time
-                                                && turn.error.is_empty()
-                                                && let Some(text) = turn
-                                                    .completed_ms
-                                                    .and_then(|ms| completed_at(ms, l))
-                                            {
-                                                ui.text(text).muted().text_size(12).truncate();
+                                let show_time =
+                                    ui.local_mut("reply-hover", || false, |hover| *hover);
+                                let (_, reply) =
+                                    ui.column().w_fill().gap(16).children_with_response(|ui| {
+                                        ui.row().gap(9).w_fill().children(|ui| {
+                                            ui.image(&self.logo).size(24, 24);
+                                            ui.text("CodeWhale").font_semibold();
+                                            ui.text(&turn.model).text_size(12).muted();
+                                            if !turn.imported {
+                                                ui.text("·").muted();
+                                                ui.text(turn.mode.label(l)).text_size(12).muted();
                                             }
                                             ui.spacer();
-                                            if let Some((a, b)) = turn.usage {
+                                            if running && waiting {
+                                                ui.text(
+                                                    chat.live.run.as_ref().unwrap().questions[0]
+                                                        .status(l),
+                                                )
+                                                .text_size(12)
+                                                .text_color(t.ring);
+                                            } else if running {
+                                                ui.spinner().size(15);
                                                 ui.text(format!(
-                                                    "{} {}   ·   {} {} {}",
-                                                    l.t("token_in"),
-                                                    a,
-                                                    l.t("token_out"),
-                                                    b,
-                                                    l.t("tokens")
+                                                    "{}  {}{}",
+                                                    l.t("working"),
+                                                    chat.live
+                                                        .run
+                                                        .as_ref()
+                                                        .unwrap()
+                                                        .started
+                                                        .elapsed()
+                                                        .as_secs(),
+                                                    l.t("elapsed")
                                                 ))
-                                                .muted()
-                                                .text_size(12);
+                                                .text_size(12)
+                                                .muted();
                                             }
                                         });
-                                    }
-                                });
-                            let hovered =
-                                reply.hovered() && !running && turn.completed_ms.is_some();
-                            if hovered != show_time {
-                                ui.local_mut("reply-hover", || false, |value| *value = hovered);
-                                ui.request_repaint();
-                            }
+                                        turn.activity.draw(
+                                            ui,
+                                            &turn.tools,
+                                            &turn.answer,
+                                            l,
+                                            if running {
+                                                activity::Phase::Running
+                                            } else if turn.error.is_empty() {
+                                                activity::Phase::Completed(turn.duration_ms)
+                                            } else {
+                                                activity::Phase::Interrupted
+                                            },
+                                        );
+                                        if !turn.error.is_empty() {
+                                            ui.text(&turn.error)
+                                                .text_color(t.danger)
+                                                .selectable()
+                                                .w_fill();
+                                        }
+                                        if !running {
+                                            ui.row().w_fill().gap(6).children(|ui| {
+                                                if !turn.answer.is_empty()
+                                                    && icon(ui, I::Copy, l.t("copy"))
+                                                {
+                                                    ui.copy_text(&turn.answer);
+                                                    ui.toast(l.t("copied"));
+                                                }
+                                                if show_time
+                                                    && turn.error.is_empty()
+                                                    && let Some(text) = turn
+                                                        .completed_ms
+                                                        .and_then(|ms| completed_at(ms, l))
+                                                {
+                                                    ui.text(text).muted().text_size(12).truncate();
+                                                }
+                                                ui.spacer();
+                                                if let Some((a, b)) = turn.usage {
+                                                    ui.text(format!(
+                                                        "{} {}   ·   {} {} {}",
+                                                        l.t("token_in"),
+                                                        a,
+                                                        l.t("token_out"),
+                                                        b,
+                                                        l.t("tokens")
+                                                    ))
+                                                    .muted()
+                                                    .text_size(12);
+                                                }
+                                            });
+                                        }
+                                    });
+                                let hovered =
+                                    reply.hovered() && !running && turn.completed_ms.is_some();
+                                if hovered != show_time {
+                                    ui.local_mut("reply-hover", || false, |value| *value = hovered);
+                                    ui.request_repaint();
+                                }
+                            });
                         });
                     });
-                }
             });
-        if self.end {
+        if let Some(row) = chat.live.jump.take() {
+            ui.set_top_row(&area, row, 0.);
+            self.end = false;
+        } else if self.end {
             ui.scroll_to_end(&area);
             self.end = false;
         }
         ui.key(
             ("outline", chat.session.as_deref(), chat.stamp, count),
             |ui| {
-                outline::draw(ui, &area, &chat.turns, &starts, l, busy);
+                outline::draw(ui, &area, &chat.turns, l, busy);
             },
         );
         if recall && let Some(run) = &mut chat.live.run {

@@ -1,10 +1,9 @@
-//! In-chat navigation. Positions come from the laid-out prompt bubbles, not estimated turn heights.
+//! Navigate the virtual conversation by turn index, including unmeasured rows.
 use crate::{Lang, Response, Ui, hit, state::Turn};
 use cpui::{Align, Place, Rect, Scrollbar, Side};
 
 const STEP: f32 = 10.;
 const WIDTH: f32 = 30.;
-pub const TOP: f32 = 20.;
 
 fn snippet(text: &str, limit: usize) -> String {
     let flat = text.chars().take(limit + 1).collect::<String>();
@@ -67,7 +66,7 @@ fn preview(
         });
 }
 
-pub fn draw(ui: &mut Ui<'_>, area: &Response, turns: &[Turn], starts: &[f32], l: Lang, busy: bool) {
+pub fn draw(ui: &mut Ui<'_>, area: &Response, turns: &[Turn], l: Lang, busy: bool) {
     if turns.len() < 2 {
         return;
     }
@@ -78,28 +77,23 @@ pub fn draw(ui: &mut Ui<'_>, area: &Response, turns: &[Turn], starts: &[f32], l:
         return;
     }
     let count = turns.len();
-    let end = metrics.max_offset();
-    let offset = metrics.offset;
-    // Several short turns can share the same clamped position at the end.
+    let bottom = metrics.offset >= metrics.max_offset() - 1.;
+    // Several of the last rows may share the same clamped position.
     let selected = ui.local_mut(
         "jump",
-        || None::<(usize, f32)>,
+        || None::<usize>,
         |last| {
-            if last.is_some_and(|(i, at)| i >= count || (at - offset).abs() > 1.) {
+            if !bottom {
                 *last = None;
             }
-            last.map(|(i, _)| i)
+            *last
         },
     );
-    let active = selected.unwrap_or_else(|| {
-        if offset >= end - 1. {
-            count - 1
-        } else {
-            starts
-                .partition_point(|&y| y <= view.y + TOP + 32.)
-                .saturating_sub(1)
-        }
-    });
+    let active = if bottom {
+        selected.unwrap_or(count - 1)
+    } else {
+        ui.top_row(area).0.min(count - 1)
+    };
     let previous = ui.local_mut(
         "active",
         || usize::MAX,
@@ -115,51 +109,40 @@ pub fn draw(ui: &mut Ui<'_>, area: &Response, turns: &[Turn], starts: &[f32], l:
         .w(WIDTH)
         .h(height)
         .children(|ui| {
-            let (_, rail) = ui
-                .scroll()
+            let rail = ui
+                .list(count)
+                .row_height(STEP)
                 .fill()
                 .scrollbar(Scrollbar::Never)
-                .gap(0)
-                .children_with_response(|ui| {
-                    for i in 0..count {
-                        let marker = ui
-                            .canvas(WIDTH, STEP)
-                            .aria_label(l.t("jump_turn").replace("{n}", &(i + 1).to_string()))
-                            .paint(|p| {
-                                let t = p.theme();
-                                let (width, color) = if p.response().hovered() {
-                                    (23., t.foreground)
-                                } else if i == active {
-                                    (14., t.foreground)
-                                } else {
-                                    (6., t.muted_foreground.alpha(0.48))
-                                };
-                                p.rect(Rect::new(4., 4., width, 2.), color);
-                            });
-                        if hit(ui, marker) {
-                            jump = Some(i);
-                        }
-                        if marker.hovered() {
-                            hover = Some((i, marker));
-                        }
+                .show(|ui, i| {
+                    let marker = ui
+                        .canvas(WIDTH, STEP)
+                        .aria_label(l.t("jump_turn").replace("{n}", &(i + 1).to_string()))
+                        .paint(|p| {
+                            let t = p.theme();
+                            let (width, color) = if p.response().hovered() {
+                                (23., t.foreground)
+                            } else if i == active {
+                                (14., t.foreground)
+                            } else {
+                                (6., t.muted_foreground.alpha(0.48))
+                            };
+                            p.rect(Rect::new(4., 4., width, 2.), color);
+                        });
+                    if hit(ui, marker) {
+                        jump = Some(i);
+                    }
+                    if marker.hovered() {
+                        hover = Some((i, marker));
                     }
                 });
             if previous != active && height < count as f32 * STEP {
-                let y = active as f32 * STEP;
-                let top = ui.scroll_offset(&rail);
-                if y < top || y + STEP > top + height {
-                    ui.set_scroll_offset(&rail, (y - (height - STEP) * 0.5).max(0.));
-                }
+                ui.scroll_to_row(&rail, active);
             }
         });
     if let Some(i) = jump {
-        let target = (offset + starts[i] - view.y - TOP).clamp(0., end);
-        ui.set_scroll_offset(area, target);
-        ui.local_mut(
-            "jump",
-            || None::<(usize, f32)>,
-            |last| *last = Some((i, target)),
-        );
+        ui.set_top_row(area, i, 0.);
+        ui.local_mut("jump", || None::<usize>, |last| *last = Some(i));
         ui.request_repaint();
     } else if let Some((i, marker)) = hover {
         preview(ui, &marker, &turns[i], i, count, l, busy && i + 1 == count);

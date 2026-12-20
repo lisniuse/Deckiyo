@@ -630,5 +630,16 @@
   "jobs_wait": "正在读取后台程序…",
   "jobs_running": "运行中",
   "jobs_port": "端口",
-  "jobs_open_error": "无法打开本地地址"
+  "jobs_open_error": "无法打开本地地址",
+  "fonts": "字体与字号",
+  "font_ui": "界面字体",
+  "font_chat": "聊天字体",
+  "font_code": "代码字体",
+  "font_size": "字号",
+  "font_reset": "恢复默认字体和字号",
+  "font_default": "系统默认",
+  "font_note": "输入字体名称可搜索。字号立即生效，字体重启后生效。",
+  "font_preview": "预览",
+  "font_sample": "明天再见，PilotDeck 123",
+  "font_loading": "正在读取本机字体…"
 }

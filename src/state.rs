@@ -117,6 +117,7 @@ pub struct Store {
     pub projects: Vec<PathBuf>,
     pub editors: Vec<crate::folder_actions::Editor>,
     pub withdrawn: std::collections::BTreeMap<String, std::collections::BTreeMap<usize, String>>,
+    pub fonts: crate::fonts::Fonts,
     pub sidebar_width: Option<u16>,
     pub closed_folders: std::collections::BTreeSet<String>,
     pub lang: Lang,
@@ -172,6 +173,7 @@ impl Default for Store {
             projects: vec![],
             editors: Vec::new(),
             withdrawn: Default::default(),
+            fonts: Default::default(),
             sidebar_width: None,
             closed_folders: Default::default(),
             // Resolve the executable only after deserializing the saved path.

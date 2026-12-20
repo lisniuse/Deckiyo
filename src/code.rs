@@ -302,7 +302,8 @@ fn scan(lang: &str, text: &str) -> Vec<(usize, usize)> {
     runs
 }
 
-pub fn block(ui: &mut Ui<'_>, lang: &str, text: &str, l: Lang) {
+pub fn block(ui: &mut Ui<'_>, lang: &str, text: &str, l: Lang, size: f32) {
+    let line_height = size + 7.;
     let t = ui.theme();
     let palette = chrome::THEMES
         .iter()
@@ -330,7 +331,7 @@ pub fn block(ui: &mut Ui<'_>, lang: &str, text: &str, l: Lang) {
         line(ui);
         ui.row()
             .w_fill()
-            .h(count as f32 * 20. + 22.)
+            .h(count as f32 * line_height + 22.)
             .items_stretch()
             .pt(10)
             .pb(12)
@@ -338,17 +339,17 @@ pub fn block(ui: &mut Ui<'_>, lang: &str, text: &str, l: Lang) {
             .gap(12)
             .children(|ui| {
                 ui.text(numbers.as_str())
-                    .w(10 + count.to_string().len() as i32 * 9)
+                    .w(10. + count.to_string().len() as f32 * (size * 0.7).ceil())
                     .text_align(cpui::Align::End)
                     .mono()
-                    .text_size(13)
-                    .line_height(20)
+                    .text_size(size)
+                    .line_height(line_height)
                     .muted();
                 ui.column().w(1).bg(t.border_strong);
                 ui.scroll()
                     .flex_row()
                     .w_fill()
-                    .h(count as f32 * 20.)
+                    .h(count as f32 * line_height)
                     .children(|ui| {
                         ui.rich_text::<String>(|spans| {
                             let mut start = 0;
@@ -360,8 +361,8 @@ pub fn block(ui: &mut Ui<'_>, lang: &str, text: &str, l: Lang) {
                                 start = end;
                             }
                         })
-                        .text_size(13)
-                        .line_height(20)
+                        .text_size(size)
+                        .line_height(line_height)
                         .selectable();
                     });
             });

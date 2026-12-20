@@ -51,6 +51,7 @@ pub struct Preferences {
     login: Option<Option<bool>>,
     editor: Option<EditorForm>,
     output: Option<output::Form>,
+    fonts: crate::fonts::Picker,
 }
 
 fn tint(t: Theme, light: f32, dark: f32) -> Color {
@@ -511,6 +512,22 @@ impl Deck {
                 {
                     found = true;
                     ui.column().w_fill().gap(8).children(|ui| self.palette(ui));
+                }
+                if matches(
+                    q,
+                    &["fonts", "font_ui", "font_chat", "font_code", "font_size"],
+                ) {
+                    found = true;
+                    group(ui, l.t("fonts"), |ui| {
+                        if self.prefs.fonts.draw(ui, &mut self.data.fonts, l) {
+                            ui.set_themes(
+                                self.data.fonts.theme(&self.data, false),
+                                self.data.fonts.theme(&self.data, true),
+                            );
+                            self.save_preferences();
+                            ui.request_repaint();
+                        }
+                    });
                 }
             }
             Page::Engine => {

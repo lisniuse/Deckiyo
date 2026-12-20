@@ -738,7 +738,10 @@ impl Deck {
                 .rounded(7)
                 .hover(|s| s.bg(t.muted))
                 .children_with_response(|ui| {
-                    ui.text(l.t(key)).text_size(12).font_semibold().muted();
+                    ui.text(l.t(key))
+                        .text_size(t.font_size_sm)
+                        .font_semibold()
+                        .muted();
                     ui.icon(if open {
                         I::ChevronDown
                     } else {
@@ -819,7 +822,7 @@ impl Deck {
                         ui.icon(I::Edit).size(12).text_color(t.muted_foreground);
                     }
                     ui.text(&chat.title)
-                        .text_size(13)
+                        .text_size(t.font_size - 1.)
                         .text_color(if selected { t.ring } else { t.foreground })
                         .w_fill()
                         .truncate();
@@ -920,7 +923,7 @@ impl Deck {
                 ui.text(&group.label)
                     .w_fill()
                     .font_medium()
-                    .text_size(13)
+                    .text_size(t.font_size - 1.)
                     .truncate();
                 if !open && busy {
                     ui.spinner().size(12);

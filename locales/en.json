@@ -630,5 +630,16 @@
   "jobs_wait": "Loading processes…",
   "jobs_running": "Running",
   "jobs_port": "Port",
-  "jobs_open_error": "Could not open local address"
+  "jobs_open_error": "Could not open local address",
+  "fonts": "Fonts and sizes",
+  "font_ui": "Interface",
+  "font_chat": "Chat text",
+  "font_code": "Code blocks",
+  "font_size": "Font size",
+  "font_reset": "Reset font and size",
+  "font_default": "System default",
+  "font_note": "Type to find a font. Sizes apply immediately. Restart to apply font families.",
+  "font_preview": "Preview",
+  "font_sample": "Welcome to PilotDeck 123",
+  "font_loading": "Reading installed fonts…"
 }

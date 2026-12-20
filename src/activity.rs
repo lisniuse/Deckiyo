@@ -336,9 +336,10 @@ impl Activity {
         ui: &mut Ui<'_>,
         legacy: &[String],
         answer: &str,
-        l: Lang,
+        style: crate::fonts::ChatStyle,
         phase: Phase,
     ) {
+        let l = style.lang;
         if self.tools.is_empty() && !legacy.is_empty() {
             self.tools = legacy
                 .iter()
@@ -353,7 +354,7 @@ impl Activity {
         let has_process = !self.tools.is_empty() || !self.thinking.trim().is_empty();
         if !has_process {
             if !answer.is_empty() {
-                crate::markdown_view::draw(ui, answer, l);
+                crate::markdown_view::chat(ui, answer, style);
             }
             return;
         }
@@ -392,14 +393,14 @@ impl Activity {
                 .restore_focus(&trigger)
                 .children(|ui, shown| {
                     ui.column().w_fill().gap(16).opacity(shown).children(|ui| {
-                        self.draw_process(ui, answer, l, ordered, last, false);
+                        self.draw_process(ui, answer, style, ordered, last, false);
                     });
                 });
         } else {
             self.draw_process(
                 ui,
                 answer,
-                l,
+                style,
                 ordered,
                 last,
                 matches!(phase, Phase::Running),
@@ -407,14 +408,14 @@ impl Activity {
         }
         if let Some(index) = last {
             ui.key(("activity", index), |ui| {
-                crate::markdown_view::draw(
+                crate::markdown_view::chat(
                     ui,
                     answer[self.parts[index].range.clone()].trim_start_matches(['\r', '\n']),
-                    l,
+                    style,
                 );
             });
         } else if !ordered && !answer.is_empty() {
-            crate::markdown_view::draw(ui, answer, l);
+            crate::markdown_view::chat(ui, answer, style);
         }
     }
 
@@ -422,11 +423,12 @@ impl Activity {
         &mut self,
         ui: &mut Ui<'_>,
         answer: &str,
-        l: Lang,
+        style: crate::fonts::ChatStyle,
         ordered: bool,
         last: Option<usize>,
         follow: bool,
     ) {
+        let l = style.lang;
         if ordered {
             let count = self.parts.len();
             for (index, part) in self.parts.iter_mut().enumerate() {
@@ -437,7 +439,7 @@ impl Activity {
                     Stream::Text => {
                         let text = answer[part.range.clone()].trim_start_matches(['\r', '\n']);
                         if !text.trim().is_empty() {
-                            crate::markdown_view::draw(ui, text, l);
+                            crate::markdown_view::chat(ui, text, style);
                         }
                     }
                     Stream::Thought => {

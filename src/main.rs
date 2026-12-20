@@ -8,6 +8,7 @@ mod conversation;
 mod effort;
 mod engine;
 mod folder_actions;
+mod fonts;
 mod history;
 mod hub;
 mod i18n;
@@ -65,14 +66,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn window_options(app: &Deck) -> Options {
     app.layout.options(
         Options::new("PilotDeck")
+            .fonts(app.data.fonts.set())
             .size(1180, 790)
             .min_size(740, 550)
             .centered()
             .decorations(cfg!(target_os = "macos") || app.native_bar)
             .integrated_title_bar(cfg!(target_os = "macos") && !app.native_bar)
             .themes(
-                chrome::chosen(&app.data, false).skin(),
-                chrome::chosen(&app.data, true).skin(),
+                app.data.fonts.theme(&app.data, false),
+                app.data.fonts.theme(&app.data, true),
             )
             .appearance(appearance(app.data.dark))
             .locale(app.data.lang.native())

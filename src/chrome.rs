@@ -142,8 +142,8 @@ impl Deck {
             self.data.day_theme = p.id.clone();
         }
         ui.set_themes(
-            chosen(&self.data, false).skin(),
-            chosen(&self.data, true).skin(),
+            self.data.fonts.theme(&self.data, false),
+            self.data.fonts.theme(&self.data, true),
         );
         ui.set_appearance(appearance(p.dark));
         self.save_preferences();

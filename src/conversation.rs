@@ -80,32 +80,42 @@ impl Deck {
             .focus_within(|s| s.border(1, t.ring))
             .children_with_response(|ui| {
                 self.file_chips(ui);
-                ui.column().w_fill().px(3).pt(3).pb(9).children(|ui| {
-                    let hint = l.t(if self.selected.is_some() {
-                        "follow_up"
-                    } else {
-                        "placeholder"
-                    });
-                    let before = self.draft.clone();
-                    let field = ui
-                        .textarea(&mut self.draft)
-                        .multiline(if compact { 2 } else { 3 })
-                        .max_rows(if compact { 3 } else { 6 })
-                        .placeholder(format!("{hint}   ·   {}", l.t("keys")))
-                        .aria_label(hint)
-                        .unframed()
+                let mut editor_theme = ui.theme();
+                editor_theme.font_size = self.data.fonts.chat(l).size;
+                ui.with_theme(editor_theme, |ui| {
+                    ui.column()
+                        .font(crate::fonts::CHAT)
                         .w_fill()
-                        .response();
-                    if field.pasted() && !modal {
-                        self.pasted(ui, before);
-                        ui.request_repaint();
-                    }
-                    self.focused = field.focused();
-                    if self.focus && !modal {
-                        ui.focus(&field);
-                        self.focused = true;
-                        self.focus = false;
-                    }
+                        .px(3)
+                        .pt(3)
+                        .pb(9)
+                        .children(|ui| {
+                            let hint = l.t(if self.selected.is_some() {
+                                "follow_up"
+                            } else {
+                                "placeholder"
+                            });
+                            let before = self.draft.clone();
+                            let field = ui
+                                .textarea(&mut self.draft)
+                                .multiline(if compact { 2 } else { 3 })
+                                .max_rows(if compact { 3 } else { 6 })
+                                .placeholder(format!("{hint}   ·   {}", l.t("keys")))
+                                .aria_label(hint)
+                                .unframed()
+                                .w_fill()
+                                .response();
+                            if field.pasted() && !modal {
+                                self.pasted(ui, before);
+                                ui.request_repaint();
+                            }
+                            self.focused = field.focused();
+                            if self.focus && !modal {
+                                ui.focus(&field);
+                                self.focused = true;
+                                self.focus = false;
+                            }
+                        })
                 });
                 ui.row().w_fill().gap(5).children(|ui| {
                     if ui
@@ -204,6 +214,7 @@ impl Deck {
         let l = self.data.lang;
         let t = ui.theme();
         let busy = self.current_run().is_some();
+        let style = self.data.fonts.chat(l);
         let chat = &mut self.data.chats[self.selected.unwrap()];
         let waiting = chat
             .live
@@ -246,7 +257,7 @@ impl Deck {
                                                     ui,
                                                     turn,
                                                     &self.uploads,
-                                                    l,
+                                                    style,
                                                     &mut self.file_preview,
                                                 );
                                             });
@@ -322,7 +333,7 @@ impl Deck {
                                             ui,
                                             &turn.tools,
                                             &turn.answer,
-                                            l,
+                                            style,
                                             if running {
                                                 activity::Phase::Running
                                             } else if turn.error.is_empty() {

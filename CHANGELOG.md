@@ -4,6 +4,9 @@
 
 ## [0.2.1](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.1) — 2026-12-20
 
+- Manage CodeWhale background programs from the title bar. Inspect port hints, open the source chat or confirm stopping the process.
+- Restore the last window, sidebar, page and reading position on a normal exit.
+- Choose separate interface, conversation and code block fonts and sizes under Appearance.
 - Show average output tokens per second beside each reply's input and output totals when duration and usage are available.
 - Remember reasoning effort per conversation across switches and restarts. Show how CodeWhale 0.10.5 maps Medium to High on DeepSeek.
 - Add native ARM64 packages for Windows and Linux, including architecture-specific automatic updates. The macOS universal package supports Intel and Apple Silicon.

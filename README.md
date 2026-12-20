@@ -145,6 +145,12 @@ Choose a light and a dark theme from 16 built-in palettes. Switch between them i
 | --- | --- |
 | ![General settings with language, permissions, providers and close behavior](docs/screenshots/settings-en.png) | ![Eight light and eight dark theme previews](docs/screenshots/themes-en.png) |
 
+Choose separate fonts and sizes for the interface, chat text and code blocks in **Settings → Appearance → Fonts and sizes**. Search installed fonts by name. Sizes apply immediately, and a preview shows your choices before you restart to load the new families. Inline code uses the code font at the surrounding text size.
+
+The server icon in the title bar lists running AI background processes managed by the current CodeWhale service. Jump to a conversation, open or copy a local address, or confirm stopping a job and its children. Ports are hints from launch arguments or program output. Detached processes outside CodeWhale's job list are not shown.
+
+On normal exit PilotDeck remembers the window size, position, maximized state, sidebar, last page, saved chat and reading position in `~/.pilot-deck/window.json`. Wayland controls window placement. Temporary chats, drafts, confirmation dialogs and execution permissions are excluded. No message is resent.
+
 ## Startup and updates
 
 These controls are available starting with **0.2.0**. If you use 0.1.0, wait for running tasks to finish, quit PilotDeck from the tray, then manually replace the executable with the one from the [latest release](https://github.com/lisniuse/PilotDeck/releases/latest). Keep your existing `~/.pilot-deck/` folder.

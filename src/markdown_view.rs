@@ -33,13 +33,32 @@ impl Document {
 }
 
 pub fn draw(ui: &mut Ui<'_>, text: &str, l: Lang) {
+    render(ui, text, l, 13.);
+}
+
+pub fn chat(ui: &mut Ui<'_>, text: &str, style: crate::fonts::ChatStyle) {
+    let mut theme = ui.theme();
+    theme.font_size = style.size;
+    ui.with_theme(theme, |ui| {
+        ui.column()
+            .w_fill()
+            .font(crate::fonts::CHAT)
+            .children(|ui| render(ui, text, style.lang, style.code));
+    });
+}
+
+fn render(ui: &mut Ui<'_>, text: &str, l: Lang, code_size: f32) {
     // Each turn is keyed by the conversation view. Reparse only when its source changes.
     let doc = ui.local(("markdown", text), || Document::parse(text).map(Rc::new));
     let Some(doc) = doc else {
         ui.text(text).w_fill().selectable();
         return;
     };
-    let view = View { l, refs: &doc.refs };
+    let view = View {
+        l,
+        refs: &doc.refs,
+        code_size,
+    };
     ui.column()
         .gap(10)
         .w_fill()
@@ -54,6 +73,7 @@ struct Style<'a> {
     url: Option<&'a str>,
 }
 struct View<'a> {
+    code_size: f32,
     l: Lang,
     refs: &'a HashMap<String, String>,
 }
@@ -239,6 +259,7 @@ impl View<'_> {
                     code.lang.as_deref().unwrap_or_default(),
                     &code.value,
                     self.l,
+                    self.code_size,
                 ),
                 Node::FootnoteDefinition(note) => {
                     ui.row().w_fill().items_start().gap(6).children(|ui| {

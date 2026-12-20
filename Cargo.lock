@@ -2076,6 +2076,7 @@ dependencies = [
  "chrono",
  "cpui",
  "cpui-desktop",
+ "cpui-render",
  "flate2",
  "getrandom 0.4.4",
  "libc",

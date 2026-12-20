@@ -379,16 +379,25 @@ pub fn bubble(
     ui: &mut Ui<'_>,
     turn: &crate::state::Turn,
     uploads: &Uploads,
-    l: Lang,
+    style: crate::fonts::ChatStyle,
     preview: &mut Option<Preview>,
 ) {
+    let l = style.lang;
     if turn.attachments.is_empty() {
-        ui.text(display(&turn.prompt)).line_height(22).selectable();
+        ui.text(display(&turn.prompt))
+            .font(crate::fonts::CHAT)
+            .text_size(style.size)
+            .line_height(style.size + 8.)
+            .selectable();
         return;
     }
     let text = user_text(turn);
     if !text.is_empty() {
-        ui.text(text).line_height(22).selectable();
+        ui.text(text)
+            .font(crate::fonts::CHAT)
+            .text_size(style.size)
+            .line_height(style.size + 8.)
+            .selectable();
     }
     let color = ui.theme().ring;
     for (i, link) in turn.attachments.iter().enumerate() {

@@ -68,10 +68,10 @@ PilotDeck ships as a single executable for each platform. CodeWhale runs in the 
 | --- | --- |
 | Run another task in parallel | Select **New chat** or press **Ctrl + N** while an answer streams. Each chat runs one turn at a time. Use the sidebar to follow active chats and unread replies. |
 | Attach files and screenshots | Drop files on the message box, press **Ctrl + V** (**Command + V** on macOS) or select the paperclip. Remove an item with **×**. Images require a vision-capable model. Other files require file tools. |
-| Copy a message or check the time | Copy your own message below its bubble. Hover over a reply for the local completion date and time when available. |
+| Copy a message or check the time | Copy your own message below its bubble. Hover over a reply for the local completion date and time. When usage and timing are available, the footer shows average output tokens per second for the whole turn, including reasoning and tool waits. |
 | Resume a conversation | Open **Pinned**, **Projects** or **Recent**. Select a session to reopen its workspace and continue with its session ID. |
 | Review a long answer | Follow the streaming Markdown, expand tool calls or available reasoning, and use the marks beside the chat to jump between turns. |
-| Change models | Click the model beside Send. Choose a model and adjust reasoning effort. The ∞ button selects CodeWhale's **Auto** mode. |
+| Change models | Click the model beside Send. Choose a model and adjust reasoning effort. The ∞ button selects CodeWhale's **Auto** mode. Effort is remembered per chat until you reset it to the default. Temporary chats keep this setting in memory only. |
 | Correct a running request | Click the pencil below your message to stop the task and return the prompt to the editor. Existing draft text stays below it. |
 | Inspect changes | Open the receipt in the chat header for a summary of files changed, approvals, failures, and token usage. |
 | Check your setup | Open **Configuration** and select **Check config** to review credential and endpoint issues. |

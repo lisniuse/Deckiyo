@@ -64,6 +64,7 @@ pub struct Live {
     pub unread: bool,
     pub draft_only: bool,
     pub jump: Option<usize>,
+    pub effort: Option<crate::effort::Effort>,
     pub(crate) revision: Option<crate::history::Revision>,
     pub(crate) needs_details: bool,
 }
@@ -78,6 +79,7 @@ impl Default for Live {
             unread: false,
             draft_only: false,
             jump: None,
+            effort: None,
             revision: None,
             needs_details: false,
         }
@@ -106,6 +108,8 @@ pub struct Store {
     pub hidden: Vec<String>,
     pub schedule_read: std::collections::BTreeMap<String, String>,
     pub task_sessions: std::collections::BTreeSet<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub session_efforts: std::collections::BTreeMap<String, crate::effort::Effort>,
     pub pinned_sessions: std::collections::BTreeSet<String>,
     pub pinned_folders: std::collections::BTreeSet<String>,
     pub closed_sections: std::collections::BTreeSet<String>,
@@ -160,6 +164,7 @@ impl Default for Store {
             hidden: Vec::new(),
             schedule_read: Default::default(),
             task_sessions: Default::default(),
+            session_efforts: Default::default(),
             pinned_sessions: Default::default(),
             pinned_folders: Default::default(),
             closed_sections: Default::default(),
@@ -557,7 +562,16 @@ impl Deck {
             None => self.new_drafts.remove(&self.data.cwd).unwrap_or_default(),
         };
         self.mode_override = None;
-        self.effort = None;
+        self.effort = idx.and_then(|i| {
+            let chat = &self.data.chats[i];
+            if let Some(id) = &chat.session
+                && !self.workspaces.temporary(&chat.cwd)
+            {
+                self.data.session_efforts.get(id).copied()
+            } else {
+                chat.live.effort
+            }
+        });
         self.focus = true;
         self.end = true;
     }
@@ -743,6 +757,7 @@ impl Deck {
             run.files = std::mem::take(&mut self.files);
             run.original = Some(std::mem::take(&mut self.draft));
         }
+        chat.live.effort = self.effort;
         chat.live.run = Some(run);
         chat.live.unread = false;
         chat.live.draft_only = false;
@@ -856,6 +871,17 @@ impl Deck {
                         {
                             self.data.pinned_sessions.insert(s.clone());
                         }
+                        // A background turn can receive its session ID after
+                        // the user has already switched to a different chat.
+                        if !self.workspaces.temporary(&chat.cwd) {
+                            let previous = chat
+                                .session
+                                .as_ref()
+                                .and_then(|id| self.data.session_efforts.remove(id));
+                            if let Some(level) = chat.live.effort.or(previous) {
+                                self.data.session_efforts.insert(s.clone(), level);
+                            }
+                        }
                         chat.session = Some(s);
                     }
                     Event::Tool(call) => {
@@ -905,6 +931,7 @@ impl Deck {
                         && !self.data.hidden.contains(&id)
                     {
                         self.data.pinned_sessions.remove(&id);
+                        self.data.session_efforts.remove(&id);
                         self.data.hidden.push(id);
                     }
                     // An off-screen recall keeps a draft row until the user

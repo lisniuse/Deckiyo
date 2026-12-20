@@ -23,15 +23,33 @@ class Model(BaseHTTPRequestHandler):
                     "pilotdeck_mcp", "pilotdeck_model"} <= tools, tools
         text = json.dumps(data["messages"])
         replies = [m for m in data["messages"] if m["role"] == "tool"]
-        if "--output" in sys.argv:
+        if "--jobs" in sys.argv:
+            assert "bash" in tools
+            if replies:
+                delta, finish = dict(content="started"), "stop"
+            else:
+                args = dict(command=f"python -m http.server {Model.port} --bind 127.0.0.1",
+                            background=True, description="Serve the empty fixture project")
+                call = dict(index=0, id="fixture-job", type="function",
+                            function=dict(name="bash", arguments=json.dumps(args)))
+                delta, finish = dict(tool_calls=[call]), "tool_calls"
+        elif "--output" in sys.argv:
             cap = data.get("max_tokens", data.get("max_completion_tokens"))
             Model.output_attempts += 1
             attempt = Model.output_attempts
-            if "output-retry" in text:
-                assert cap == 131072 and attempt <= 2, (cap, attempt)
+            if "resume-low" in text:
+                assert data.get("reasoning_effort") == "low", data.get("reasoning_effort")
+                assert cap == 131072 and attempt == 3, (cap, attempt)
             else:
-                assert "output-stop" in text and cap == 8192 and attempt == 3, (cap, attempt)
-            if attempt == 2:
+                # CodeWhale 0.10.5 maps Medium to High on the DeepSeek wire.
+                assert data.get("reasoning_effort") == "high", data.get("reasoning_effort")
+                if "output-retry" in text:
+                    assert cap == 131072 and attempt <= 2, (cap, attempt)
+                else:
+                    assert "output-stop" in text and cap == 8192 and attempt == 4, (cap, attempt)
+            if attempt == 3:
+                delta, finish = dict(content="resumed"), "stop"
+            elif attempt == 2:
                 delta, finish = dict(content="recovered"), "stop"
             else:
                 delta, finish = dict(reasoning_content="checking"), "length"
@@ -56,7 +74,7 @@ class Model(BaseHTTPRequestHandler):
             assert "scheduled" in text and "edit" in tools
         else:
             assert "read" in tools and "edit" not in tools and "shell" not in tools
-        if schedules or "--output" in sys.argv or "deny-question" in text:
+        if schedules or "--output" in sys.argv or "--jobs" in sys.argv or "deny-question" in text:
             pass
         elif "resume-question" in text:
             delta, finish = dict(content="resumed"), "stop"
@@ -118,11 +136,18 @@ def main():
                           else "questions::tests::native_questions")
                 if "--output" in sys.argv:
                     target = "preferences::output::tests::native_output"
+                if "--jobs" in sys.argv:
+                    import socket
+                    with socket.socket() as sock:
+                        sock.bind(("127.0.0.1", 0))
+                        Model.port = sock.getsockname()[1]
+                    env["PILOTDECK_JOB_PORT"] = str(Model.port)
+                    target = "manage::jobs::tests::native_job"
                 result = subprocess.run([exe, "--ignored", "--exact", target,
                                         "--nocapture"], env=env, cwd=root, capture_output=True)
                 print((result.stdout + result.stderr).decode("utf8", "replace"), flush=True)
                 if "--output" in sys.argv and not result.returncode:
-                    assert Model.output_attempts == 3
+                    assert Model.output_attempts == 4
                 return result.returncode
             finally:
                 server.shutdown()

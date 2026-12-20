@@ -215,6 +215,50 @@ fn cli_parallel() {
 }
 
 #[test]
+fn effort_follows_each_chat_across_background_capture_reload_and_reset() {
+    use effort::Effort;
+    let mut app = Deck::new();
+    let root = tempfile::tempdir().unwrap();
+    app.file = Some(root.path().to_owned());
+    app.configured_effort = Some(Effort::Auto);
+    let (a, _) = start_fake(&mut app, "A");
+    app.set_effort(Some(Effort::Medium));
+    app.switch(None);
+    assert_eq!(app.effort, None);
+    let (b, _) = start_fake(&mut app, "B");
+    app.set_effort(Some(Effort::Low));
+    for (tx, id) in [(a, "alpha"), (b, "beta")] {
+        tx.send(Event::Session(id.into())).unwrap();
+        tx.send(Event::End(false)).unwrap();
+    }
+    app.poll();
+    assert_eq!(app.effort, Some(Effort::Low));
+    app.switch(Some(1));
+    assert_eq!(app.effort, Some(Effort::Medium));
+    let load = || -> state::Store {
+        serde_json::from_slice(&std::fs::read(root.path().join("config.json")).unwrap()).unwrap()
+    };
+    let mut reopened = Deck::new();
+    reopened.file = app.file.clone();
+    reopened.data = load();
+    reopened.data.chats =
+        serde_json::from_slice(&std::fs::read(root.path().join("history.json")).unwrap()).unwrap();
+    reopened.switch(Some(1));
+    assert_eq!(reopened.effort, Some(Effort::Medium));
+    reopened.set_effort(Some(Effort::Auto));
+    assert_eq!(load().session_efforts["alpha"], Effort::Auto);
+    reopened.switch(Some(0));
+    assert_eq!(reopened.effort, Some(Effort::Low));
+    reopened.switch(Some(1));
+    reopened.set_effort(None);
+    assert!(!load().session_efforts.contains_key("alpha"));
+    assert_eq!(load().session_efforts["beta"], Effort::Low);
+    reopened.switch(Some(0));
+    reopened.switch(Some(1));
+    assert_eq!(reopened.effort, None);
+}
+
+#[test]
 fn pin_survives_session_capture_and_reordering() {
     let mut app = Deck::new();
     let (a, _) = start_fake(&mut app, "A");

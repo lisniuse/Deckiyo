@@ -2,6 +2,20 @@ use super::*;
 use chrono::{DateTime, Local, Utc};
 use cpui::Key;
 
+fn output_rate(output: u64, elapsed_ms: Option<u64>, l: Lang) -> Option<String> {
+    let ms = elapsed_ms.filter(|&ms| ms > 0)?;
+    if output == 0 {
+        return None;
+    }
+    let rate = output as f64 * 1000. / ms as f64;
+    let value = if rate < 0.05 {
+        "<0.1".into()
+    } else {
+        format!("{rate:.1}")
+    };
+    Some(format!("{value} {}", l.t("token_rate")))
+}
+
 fn completed_at(ms: i64, l: Lang) -> Option<String> {
     Some(
         DateTime::<Utc>::from_timestamp_millis(ms)?
@@ -341,6 +355,16 @@ impl Deck {
                                                 }
                                                 ui.spacer();
                                                 if let Some((a, b)) = turn.usage {
+                                                    if let Some(rate) =
+                                                        output_rate(b, turn.duration_ms, l)
+                                                    {
+                                                        let (_, r) =
+                                                            ui.row().children_with_response(|ui| {
+                                                                ui.text(rate).muted().text_size(12);
+                                                            });
+                                                        ui.tooltip(&r, l.t("token_rate_hint"));
+                                                        ui.text("·").muted().text_size(12);
+                                                    }
                                                     ui.text(format!(
                                                         "{} {}   ·   {} {} {}",
                                                         l.t("token_in"),
@@ -402,6 +426,25 @@ impl Deck {
                 }
             });
     }
+}
+
+#[test]
+fn rate_uses_total_output_and_unrounded_milliseconds() {
+    assert_eq!(
+        output_rate(1773, Some(18000), Lang::Zh).as_deref(),
+        Some("98.5 词元/秒")
+    );
+    assert_eq!(
+        output_rate(12, Some(125), Lang::En).as_deref(),
+        Some("96.0 tokens/s")
+    );
+    assert_eq!(
+        output_rate(1, Some(60000), Lang::En).as_deref(),
+        Some("<0.1 tokens/s")
+    );
+    assert!(output_rate(1, None, Lang::En).is_none());
+    assert!(output_rate(1, Some(0), Lang::En).is_none());
+    assert!(output_rate(0, Some(1), Lang::En).is_none());
 }
 
 #[test]

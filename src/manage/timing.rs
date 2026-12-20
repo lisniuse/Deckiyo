@@ -3,7 +3,12 @@
 use super::*;
 use crate::state::Chat;
 
-type Records = Vec<Option<(String, u64)>>;
+pub(super) struct Record {
+    answer: String,
+    ms: u64,
+    usage: Option<(u64, u64)>,
+}
+type Records = Vec<Option<Record>>;
 
 #[derive(Default)]
 pub(super) struct Lookup {
@@ -22,7 +27,14 @@ pub(super) fn records(snap: &V) -> Records {
             }
             let ms = turn["duration_ms"].as_u64()?;
             let parts = messages.get(val(turn, "id"))?;
-            Some((history::fingerprint(&parts.join("\n\n")), ms))
+            let usage = &turn["usage"];
+            Some(Record {
+                answer: history::fingerprint(&parts.join("\n\n")),
+                ms,
+                usage: usage["input_tokens"]
+                    .as_u64()
+                    .zip(usage["output_tokens"].as_u64()),
+            })
         })
         .collect()
 }
@@ -33,12 +45,14 @@ pub(super) fn apply(chat: &mut Chat, records: Records) {
         return;
     }
     for (turn, record) in chat.turns.iter_mut().zip(records) {
-        if turn.duration_ms.is_none()
-            && let Some((answer, ms)) = record
+        if (turn.duration_ms.is_none() || turn.usage.is_none())
+            && let Some(record) = record
+            && turn.error.is_empty()
             && !turn.answer.trim().is_empty()
-            && history::fingerprint(&turn.answer) == answer
+            && history::fingerprint(&turn.answer) == record.answer
         {
-            turn.duration_ms = Some(ms);
+            turn.duration_ms = turn.duration_ms.or(Some(record.ms));
+            turn.usage = turn.usage.or(record.usage);
         }
     }
 }
@@ -85,7 +99,9 @@ impl Deck {
             .strip_prefix("thr_")
             .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
             || !chat.turns.iter().any(|t| {
-                t.duration_ms.is_none() && (!t.tools.is_empty() || !t.activity.thinking.is_empty())
+                t.error.is_empty()
+                    && !t.answer.is_empty()
+                    && (t.duration_ms.is_none() || t.usage.is_none())
             })
         {
             return;
@@ -110,8 +126,8 @@ impl Deck {
 #[test]
 fn only_restore_matching_completed_turns() {
     let snap = json!({"turns":[
-        {"id":"a","status":"completed","duration_ms":1400},
-        {"id":"b","status":"completed","duration_ms":2300},
+        {"id":"a","status":"completed","duration_ms":1400,"usage":{"input_tokens":122,"output_tokens":78}},
+        {"id":"b","status":"completed","duration_ms":2300,"usage":{"input_tokens":9,"output_tokens":11}},
         {"id":"c","status":"completed","duration_ms":3200},
         {"id":"d","status":"completed","duration_ms":4000,"imported_history":true}],
         "items":[
@@ -130,6 +146,8 @@ fn only_restore_matching_completed_turns() {
         .collect();
     chat.turns[2].duration_ms = Some(10);
     apply(&mut chat, records(&snap));
+    assert_eq!(chat.turns[0].usage, Some((122, 78)));
+    assert!(chat.turns[1].usage.is_none());
     assert_eq!(
         chat.turns.iter().map(|t| t.duration_ms).collect::<Vec<_>>(),
         [Some(1400), None, Some(10), None]

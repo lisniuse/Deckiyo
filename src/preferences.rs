@@ -556,7 +556,6 @@ impl Deck {
                                         if self.save_preferences() {
                                             self.hub = Default::default();
                                             self.mode_override = None;
-                                            self.effort = None;
                                             self.data.model.clear();
                                             self.center = Default::default();
                                             self.probe();

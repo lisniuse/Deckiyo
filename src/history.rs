@@ -1319,6 +1319,7 @@ impl Deck {
                 && !self.workspaces.temporary(&chat.cwd)
             {
                 self.data.pinned_sessions.remove(sid);
+                self.data.session_efforts.remove(sid);
                 self.titles.remove(sid);
                 self.data.withdrawn.remove(sid);
                 if !self.data.hidden.contains(sid) {

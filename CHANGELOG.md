@@ -4,6 +4,8 @@
 
 ## [0.2.1](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.1) — 2026-12-20
 
+- Show average output tokens per second beside each reply's input and output totals when duration and usage are available.
+- Remember reasoning effort per conversation across switches and restarts. Show how CodeWhale 0.10.5 maps Medium to High on DeepSeek.
 - Add native ARM64 packages for Windows and Linux, including architecture-specific automatic updates. The macOS universal package supports Intel and Apple Silicon.
 - Configure the output allowance, retry on an empty output-limit response and the shared retry count under Settings → CodeWhale. Restart the service from settings when idle.
 - Render long chats, the sidebar, search results and the turn navigator near the viewport. Open a search result at the matching turn.

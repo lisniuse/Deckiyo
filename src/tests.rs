@@ -209,8 +209,8 @@ fn cli_roundtrip() {
                 .position(|c| c.session == last_id)
                 .unwrap();
             app.switch(Some(found));
-            assert_eq!(app.effort, None);
-            app.effort = Some(effort::Effort::Max);
+            assert_eq!(app.effort, Some(effort::Effort::High));
+            app.set_effort(Some(effort::Effort::Max));
             assert_eq!(app.data.chats[found].turns.len(), 1);
             assert!(app.data.chats[found].external);
             assert!(app.data.chats[found].turns[0].completed_ms.is_some());
@@ -1987,7 +1987,8 @@ fn message_actions_and_hover_time() {
             prompt: prompt.into(),
             answer: "项目使用 **CPUI** 构建原生桌面界面，入口位于 `src/main.rs`。".into(),
             model: "deepseek-flash".into(),
-            usage: Some((10254, 283)),
+            duration_ms: Some(18_000),
+            usage: Some((107984, 1773)),
             completed_ms: Some(completed),
             ..Default::default()
         }],

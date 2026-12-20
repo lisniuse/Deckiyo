@@ -542,7 +542,19 @@ mod tests {
         };
         app.data.chats.push(chat());
         app.merge_history(vec![chat()]);
+        app.switch(Some(0));
+        app.set_effort(Some(crate::effort::Effort::Medium));
+        app.switch(None);
+        app.switch(Some(0));
+        assert_eq!(app.effort, Some(crate::effort::Effort::Medium));
+        app.switch(None);
         app.save();
+        assert!(app.data.session_efforts.is_empty());
+        assert!(
+            !fs::read_to_string(root.join("config.json"))
+                .unwrap()
+                .contains(ID)
+        );
         assert_eq!(app.data.chats.len(), 1);
         assert_eq!(fs::read_to_string(root.join("history.json")).unwrap(), "[]");
         assert!(

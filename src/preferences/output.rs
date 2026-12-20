@@ -565,6 +565,7 @@ mod tests {
             ready(&mut app);
             assert!(!app.output_pending());
             app.switch(None);
+            app.set_effort(Some(crate::effort::Effort::Medium));
             app.draft = prompt.into();
             app.send();
             app.output_changed();
@@ -580,6 +581,23 @@ mod tests {
             let turn = &app.data.chats[0].turns[0];
             if enabled {
                 assert_eq!(turn.answer, "recovered", "{}", turn.error);
+                app.switch(None);
+                app.switch(Some(0));
+                assert_eq!(app.effort, Some(crate::effort::Effort::Medium));
+                app.set_effort(Some(crate::effort::Effort::Low));
+                app.switch(None);
+                app.switch(Some(0));
+                app.draft = "resume-low".into();
+                app.send();
+                for _ in 0..600 {
+                    app.poll();
+                    if !app.any_running() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                assert!(!app.any_running());
+                assert_eq!(app.data.chats[0].turns.last().unwrap().answer, "resumed");
             } else {
                 assert!(turn.error.contains("output limit"), "{}", turn.error);
             }

@@ -1,7 +1,8 @@
 use crate::{Deck, I, Lang, Ui};
 use cpui::{Align, CursorIcon, Key, Rect, Side, Sizing};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[repr(usize)]
 pub enum Effort {
     Auto,
@@ -40,13 +41,49 @@ impl Effort {
 }
 
 impl Deck {
-    fn model_menu(&mut self, ui: &mut Ui<'_>, model: &cpui::Response) {
-        let l = self.data.lang;
-        let provider = self
-            .selected
+    pub(crate) fn set_effort(&mut self, value: Option<Effort>) {
+        self.effort = value;
+        let Some(i) = self.selected else { return };
+        let chat = &mut self.data.chats[i];
+        chat.live.effort = value;
+        let Some(id) = chat.session.as_ref() else {
+            return;
+        };
+        if self.workspaces.temporary(&chat.cwd) {
+            return;
+        }
+        if let Some(level) = value {
+            self.data.session_efforts.insert(id.clone(), level);
+        } else {
+            self.data.session_efforts.remove(id);
+        }
+        if self.file.is_some() {
+            self.save_preferences();
+        }
+    }
+
+    fn effort_provider(&self) -> &str {
+        self.selected
             .map(|i| self.data.chats[i].provider.as_str())
             .filter(|v| !v.is_empty())
-            .unwrap_or(&self.routes.active);
+            .unwrap_or(&self.routes.active)
+    }
+
+    fn effort_description(&self, level: Option<Effort>) -> &'static str {
+        let l = self.data.lang;
+        if level == Some(Effort::Medium)
+            && self.version == "0.10.5"
+            && self.effort_provider().eq_ignore_ascii_case("deepseek")
+        {
+            l.t("effort_deepseek_medium")
+        } else {
+            level.map(|e| e.label(l)).unwrap_or(l.t("effort_default"))
+        }
+    }
+
+    fn model_menu(&mut self, ui: &mut Ui<'_>, model: &cpui::Response) {
+        let l = self.data.lang;
+        let provider = self.effort_provider().to_owned();
         let mut manage = false;
         ui.dropdown_menu(model)
             .side(Side::Top)
@@ -67,7 +104,7 @@ impl Deck {
                 {
                     self.data.model.clear();
                 }
-                for id in self.routes.options(provider, &self.models) {
+                for id in self.routes.options(&provider, &self.models) {
                     if ui
                         .menu_item(id)
                         .icon(if self.data.model == *id {
@@ -86,7 +123,7 @@ impl Deck {
                     .icon(I::RotateCcw)
                     .clicked()
                 {
-                    self.effort = None;
+                    self.set_effort(None);
                 }
                 manage = ui.menu_item(l.t("routes")).icon(I::Gear).clicked();
             });
@@ -102,6 +139,7 @@ impl Deck {
             .current_run()
             .map_or(self.effort.or(self.configured_effort), |run| run.effort);
         let label = level.map(|e| e.label(l)).unwrap_or(l.t("effort_default"));
+        let description = self.effort_description(level);
         let name = self.model().to_owned();
         let max = if w < 600. {
             16
@@ -126,7 +164,7 @@ impl Deck {
                 .ghost()
                 .disabled(self.current_run().is_some())
                 .tooltip(format!(
-                    "{} · {name}\n{} · {label}",
+                    "{} · {name}\n{} · {description}",
                     l.t("model"),
                     l.t("reasoning_effort")
                 ))
@@ -142,7 +180,7 @@ impl Deck {
                 .children(|ui| {
                     ui.column().w_fill().gap(7).children(|ui| {
                         ui.column().w_fill().items_center().children(|ui| {
-                            ui.text(label)
+                            ui.text(description)
                                 .font_semibold()
                                 .text_size(15)
                                 .text_color(theme.ring);
@@ -173,7 +211,7 @@ impl Deck {
                                     .tooltip(l.t("effort_auto"))
                                     .clicked()
                                 {
-                                    self.effort = Some(Effort::Auto);
+                                    self.set_effort(Some(Effort::Auto));
                                     ui.request_repaint();
                                 }
                             });
@@ -246,7 +284,7 @@ impl Deck {
         if slider.hovered() || slider.pressed() {
             ui.set_cursor(CursorIcon::Pointer);
             if let Some((x, _)) = ui.pointer() {
-                ui.tooltip(&slider, Effort::ALL[at(x)].label(l));
+                ui.tooltip(&slider, self.effort_description(Some(Effort::ALL[at(x)])));
             }
         }
         let n = level.unwrap_or(Effort::Auto) as usize;
@@ -268,7 +306,7 @@ impl Deck {
         if let Some(n) = choice
             && self.effort != Some(Effort::ALL[n])
         {
-            self.effort = Some(Effort::ALL[n]);
+            self.set_effort(Some(Effort::ALL[n]));
             ui.request_repaint();
         }
     }

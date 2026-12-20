@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Open the active workspace in a file manager, terminal or configured editor from the title bar.
+- Manage provider authentication, routing, headers, transport security and per-model context windows. Test a model through CodeWhale without changing the active provider.
+
 - Edit global AGENTS.md, manage CodeWhale's additional instruction files in load order and inspect the bundled CodeWhale 0.10.5 prompt in Settings.
 
 ## [0.2.2](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.2) — 2026-12-20

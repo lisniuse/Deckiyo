@@ -1,3 +1,7 @@
+mod advanced;
+mod probe;
+#[cfg(test)]
+mod tests;
 type ModelFetch = Receiver<(bool, Result<Vec<String>, String>)>;
 use super::*;
 use crate::engine::command;
@@ -27,6 +31,9 @@ struct Provider {
     api_key: bool,
     custom: bool,
     configured: bool,
+    advanced: advanced::Advanced,
+    advanced_changed: bool,
+    revision: Option<[u8; 32]>,
 }
 const WIRE_KEYS: [&str; 5] = ["wire", "api_style", "protocol", "wire_format", "dialect"];
 fn canonical_wire(wire: &str) -> &str {
@@ -178,7 +185,10 @@ pub struct Routes {
     fetching: Option<ModelFetch>,
     saving: Option<Receiver<Result<(), String>>>,
     pending: Option<Change>,
+    pending_activation: bool,
     switch_to: Option<Option<usize>>,
+    advanced: bool,
+    test: probe::Test,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
@@ -285,7 +295,8 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
                 continue;
             }
             let param = |key: &str| entry.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-            if !items.iter().any(|x| x.id == id) && param("kind") == "openai-compatible" {
+            let same = |x: &Provider| x.id == id || (!x.custom && advanced::table_id(&x.id) == id);
+            if !items.iter().any(same) && param("kind") == "openai-compatible" {
                 items.push(Provider {
                     id: id.into(),
                     name: id.into(),
@@ -295,7 +306,14 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
                     ..Default::default()
                 });
             }
-            if let Some(p) = items.iter_mut().find(|p| p.id == id) {
+            if let Some(p) = items.iter_mut().find(|p| same(p)) {
+                p.advanced = advanced::Advanced::read(entry);
+                p.revision = p.fingerprint(&doc);
+                for model in p.advanced.models() {
+                    if !p.models.contains(model) {
+                        p.models.push(model.clone());
+                    }
+                }
                 if !param("model").is_empty() {
                     p.model = param("model").into();
                 }
@@ -404,6 +422,13 @@ fn save(exe: &Path, p: &Provider, secret: &str, what: Change, l: Lang) -> Result
             }
         })
         .map_err(|_| fail())?;
+    let current = std::str::from_utf8(&before)
+        .map_err(|_| fail())?
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| fail())?;
+    if p.fingerprint(&current) != p.revision {
+        return Err(l.t("route_conflict").into());
+    }
     // Let CodeWhale perform its own migrations and validation on a private copy first.
     let temp = tempfile::Builder::new()
         .prefix(".pilotdeck-")
@@ -423,10 +448,7 @@ fn save(exe: &Path, p: &Provider, secret: &str, what: Change, l: Lang) -> Result
             return Err(fail());
         }
         // This CLI version accepts "unset providers.<id>" without removing its table.
-        let mut data = std::str::from_utf8(&before)
-            .map_err(|_| fail())?
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|_| fail())?;
+        let mut data = current;
         let providers = data
             .get_mut("providers")
             .and_then(toml_edit::Item::as_table_like_mut)
@@ -442,46 +464,16 @@ fn save(exe: &Path, p: &Provider, secret: &str, what: Change, l: Lang) -> Result
         fs::write(&staged, data.to_string()).map_err(|_| fail())?;
         apply(&["config", "get", "provider"])?;
     } else {
-        if p.custom {
-            apply(&["config", "set", &key("kind"), "openai-compatible"])?;
-        }
-        let url_key = key("base_url");
-        if p.wire_changed {
-            if !p.choices().contains(&p.selected_wire.as_str()) {
-                return Err(fail());
-            }
-            // Normalize historical aliases on the staged copy only. An
-            // explicit Responses profile must not leak into another dialect.
-            let mut doc = fs::read_to_string(&staged)
-                .map_err(|_| fail())?
-                .parse::<toml_edit::DocumentMut>()
-                .map_err(|_| fail())?;
-            if let Some(table) = doc
-                .get_mut("providers")
-                .and_then(|r| r.get_mut(&p.id))
-                .and_then(toml_edit::Item::as_table_like_mut)
-            {
-                for k in WIRE_KEYS {
-                    table.remove(k);
-                }
-                if p.selected_wire != "responses" && table.get("responses_profile").is_some() {
-                    return Err(l.t("protocol_profile_conflict").into());
-                }
-                fs::write(&staged, doc.to_string()).map_err(|_| fail())?;
-            }
-            if !p.selected_wire.is_empty() {
-                apply(&["config", "set", &key("wire"), &p.selected_wire])?;
-                if apply(&["config", "get", &key("wire")])? != p.selected_wire {
-                    return Err(fail());
-                }
-            }
-        }
-        if p.url != p.endpoint() && !p.url.is_empty() {
-            apply(&["config", "set", &url_key, &p.url])?;
-        } else if !p.custom && apply(&["config", "get", &url_key]).is_ok() {
-            apply(&["config", "unset", &url_key])?;
-        }
+        let mut doc = current;
+        p.stage_provider(&mut doc, l)?;
+        fs::write(&staged, doc.to_string()).map_err(|_| fail())?;
         apply(&["config", "set", &key("model"), &p.model])?;
+        if p.wire_changed
+            && !p.selected_wire.is_empty()
+            && apply(&["config", "get", &key("wire")])? != p.selected_wire
+        {
+            return Err(fail());
+        }
         if what == Change::Activate {
             apply(&["config", "set", "provider", &p.id])?;
             if apply(&["config", "get", "provider"])? != p.id
@@ -518,6 +510,7 @@ impl Routes {
     pub fn load(&mut self, exe: &Path) {
         let exe = exe.to_owned();
         let (tx, rx) = mpsc::channel();
+        self.test.reset();
         self.loading = Some(rx);
         thread::spawn(move || {
             let _ = tx.send(catalog(&exe));
@@ -534,6 +527,8 @@ impl Routes {
     fn select(&mut self, index: Option<usize>, exe: &Path) {
         self.error.clear();
         self.search.clear();
+        self.test.reset();
+        self.advanced = false;
         self.secret.clear();
         self.dirty = false;
         self.idx = index;
@@ -566,31 +561,50 @@ impl Routes {
             self.form.id = self.form.id.trim().to_string();
             self.form.model = self.form.model.trim().to_string();
             self.form.url = self.form.url.trim().to_string();
+            if self.form.advanced_changed
+                && let Err(e) = self.form.advanced.validate(l)
+            {
+                self.error = e;
+                self.advanced = true;
+                return;
+            }
+            if self.form.advanced.keyless() && !self.secret.trim().is_empty() {
+                self.error = l.t("route_bad_auth").into();
+                self.advanced = false;
+                return;
+            }
             let url = &self.form.url;
             if !valid_id(&self.form.id)
                 || self.form.model.is_empty()
                 || self.form.model.starts_with('-')
+                || self
+                    .form
+                    .model
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
                 || (self.form.custom && url.is_empty())
                 || (!url.is_empty()
                     && url != &self.form.default_url
                     && (!(url.starts_with("https://") || url.starts_with("http://"))
                         || url.contains('@')
-                        || url.contains('?')
+                        || url.contains(['?', '#'])
                         || url.chars().any(char::is_whitespace)))
             {
                 self.error = l.t("route_invalid").into();
                 return;
             }
             if self.idx.is_none()
-                && self
-                    .items
-                    .iter()
-                    .any(|p| p.id.eq_ignore_ascii_case(&self.form.id))
+                && self.items.iter().any(|p| {
+                    p.id.eq_ignore_ascii_case(&self.form.id)
+                        || (!p.custom
+                            && advanced::table_id(&p.id).eq_ignore_ascii_case(&self.form.id))
+                })
             {
                 self.error = l.t("route_duplicate").into();
                 return;
             }
         }
+        self.test.reset();
         self.pending = Some(what);
         ui.open_dialog("route-save");
     }
@@ -599,6 +613,7 @@ impl Routes {
         let p = self.form.clone();
         let key = std::mem::take(&mut self.secret);
         let (tx, rx) = mpsc::channel();
+        self.pending_activation = what == Change::Activate;
         self.saving = Some(rx);
         thread::spawn(move || {
             let _ = tx.send(save(&exe, &p, key.trim(), what, l));
@@ -622,6 +637,7 @@ impl Deck {
     pub fn poll_routes(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
         let r = &mut self.routes;
+        r.test.poll(ui);
         if let Some(rx) = &r.loading
             && let Ok(result) = rx.try_recv()
         {
@@ -630,6 +646,10 @@ impl Deck {
                 Ok(data) => {
                     r.active = data.active;
                     r.model = data.model;
+                    if r.dirty && r.idx.is_some() {
+                        r.idx = data.items.iter().position(|item| item.id == r.form.id);
+                        r.switch_to = None;
+                    }
                     r.items = data.items;
                     r.path = data.path;
                     if !r.dirty && self.hub.page == "routes" {
@@ -671,12 +691,18 @@ impl Deck {
                     ui.toast(l.t("route_saved"));
                 }
                 Err(e) => {
+                    if e == l.t("route_pending") {
+                        // The provider was written even though key storage failed.
+                        r.dirty = false;
+                    }
                     r.error = e.clone();
                     ui.toast(e);
                 }
             }
             if refresh {
-                self.data.model.clear();
+                if r.form.id == r.active || r.pending_activation {
+                    self.data.model.clear();
+                }
                 self.hub = Default::default();
                 self.hub.page = "routes";
                 self.save_preferences();
@@ -838,7 +864,10 @@ impl Deck {
                 let active = r.form.id == r.active;
                 let mut change = None;
                 let mut fetch = false;
-                ui.key(("provider", r.idx), |ui| {
+                let mut test_model = None;
+                let can_test = r.can_test();
+                let mut edited = false;
+                ui.key(("provider", r.idx, r.advanced), |ui| {
                     ui.scroll().fill().p(pad).gap(12).children(|ui| {
                         let f = &mut r.form;
                         ui.row().w_fill().gap(9).children(|ui| {
@@ -857,16 +886,39 @@ impl Deck {
                                     .text_size(12)
                                     .text_color(t.success);
                             }
+                            if ui
+                                .button(l.t(if r.advanced {
+                                    "route_basic"
+                                } else {
+                                    "route_advanced"
+                                }))
+                                .small()
+                                .outline()
+                                .icon(if r.advanced {
+                                    I::ArrowLeft
+                                } else {
+                                    I::Settings
+                                })
+                                .clicked()
+                            {
+                                r.advanced = !r.advanced;
+                                r.error.clear();
+                                ui.request_repaint();
+                            }
                         });
+                        if r.advanced {
+                            edited |= f.advanced_form(ui, l);
+                            return;
+                        }
                         if r.idx.is_none() {
                             ui.text(l.t("route_id")).font_medium();
-                            r.dirty |= ui
+                            edited |= ui
                                 .text_input(&mut f.id)
                                 .w_fill()
                                 .placeholder("my-provider")
                                 .changed();
                         }
-                        r.dirty |= f.protocol_picker(ui, l);
+                        edited |= f.protocol_picker(ui, l);
                         ui.column()
                             .w_fill()
                             .gap(9)
@@ -886,10 +938,10 @@ impl Deck {
                                             .clicked()
                                     {
                                         f.url = f.endpoint().to_owned();
-                                        r.dirty = true;
+                                        edited = true;
                                     }
                                 });
-                                r.dirty |= ui
+                                edited |= ui
                                     .text_input(&mut f.url)
                                     .w_fill()
                                     .placeholder("https://api.example.com/v1")
@@ -897,8 +949,12 @@ impl Deck {
                                     .changed();
                                 ui.row().w_fill().gap(6).children(|ui| {
                                     ui.icon(I::Key).size(14).text_color(t.muted_foreground);
-                                    ui.text(l.t(if f.stored {
+                                    ui.text(l.t(if f.advanced.keyless() {
+                                        "route_auth_off"
+                                    } else if f.stored {
                                         "connected"
+                                    } else if f.advanced.uses_env() {
+                                        "route_env_set"
                                     } else if f.keyless {
                                         "no_key"
                                     } else if f.api_key {
@@ -920,8 +976,8 @@ impl Deck {
                                         change = Some(Change::Clear);
                                     }
                                 });
-                                if f.api_key {
-                                    r.dirty |= ui
+                                if f.api_key && (!f.advanced.keyless() || !r.secret.is_empty()) {
+                                    edited |= ui
                                         .text_input(&mut r.secret)
                                         .password()
                                         .revealable()
@@ -957,7 +1013,7 @@ impl Deck {
                                         fetch = true;
                                     }
                                 });
-                                r.dirty |= ui
+                                edited |= ui
                                     .text_input(&mut f.model)
                                     .placeholder(l.t("model_id"))
                                     .w_fill()
@@ -993,6 +1049,19 @@ impl Deck {
                                                         .text_size(13)
                                                         .w_fill()
                                                         .truncate();
+                                                    if can_test
+                                                        && !r.test.running()
+                                                        && ui
+                                                            .button(l.t("route_test_model"))
+                                                            .small()
+                                                            .ghost()
+                                                            .icon(I::Play)
+                                                            .icon_only()
+                                                            .tooltip(l.t("route_test_model"))
+                                                            .clicked()
+                                                    {
+                                                        test_model = Some(model.clone());
+                                                    }
                                                     if selected {
                                                         ui.icon(I::Check)
                                                             .size(15)
@@ -1000,9 +1069,9 @@ impl Deck {
                                                     }
                                                 })
                                                 .1;
-                                            if hit(ui, resp) {
+                                            if hit(ui, resp) && test_model.is_none() {
                                                 f.model.clone_from(model);
-                                                r.dirty = true;
+                                                edited = true;
                                             }
                                         }
                                     });
@@ -1022,11 +1091,23 @@ impl Deck {
                         }
                     })
                 });
+                if edited {
+                    r.dirty = true;
+                    r.error.clear();
+                    r.test.reset();
+                }
+                if let Some(model) = test_model
+                    && r.can_test()
+                {
+                    r.run_test(&self.data.exe, model);
+                    ui.request_repaint();
+                }
                 if fetch {
                     r.fetch(&self.data.exe, true);
                 }
                 line(ui);
                 ui.column().w_fill().px(pad).py(12).gap(8).children(|ui| {
+                    r.test_controls(ui, &self.data.exe, l);
                     ui.text(l.t(if running { "config_busy" } else { "route_warn" }))
                         .w_fill()
                         .muted()
@@ -1104,7 +1185,13 @@ impl Deck {
             let note = match action {
                 Change::Clear => l.t("clear_key_ask"),
                 Change::Remove => l.t("route_delete_hint"),
-                _ if r.idx.is_some_and(|i| r.items[i].url != p.url) => l.t("route_url_warn"),
+                _ if r
+                    .idx
+                    .and_then(|i| r.items.get(i))
+                    .is_some_and(|item| item.url != p.url) =>
+                {
+                    l.t("route_url_warn")
+                }
                 _ => l.t("route_key_warn"),
             };
             let desc = format!(
@@ -1118,6 +1205,11 @@ impl Deck {
                     l.t("route_setkey")
                 }
             );
+            let mut desc = desc;
+            if matches!(action, Change::Activate | Change::Save) && p.advanced.insecure() {
+                desc.push_str("\n\n");
+                desc.push_str(l.t("route_insecure"));
+            }
             if ui
                 .alert_dialog("route-save", l.t("route_apply"))
                 .description(desc)
@@ -1196,6 +1288,12 @@ fn route_roundtrip() {
     new.model = "gpt-5.5".into();
     save(&exe, &new, "", Change::Save, Lang::En).unwrap();
     assert_eq!(catalog(&exe).unwrap().active, before.active);
+    let new = catalog(&exe)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|p| p.id == new.id)
+        .unwrap();
     save(&exe, &new, "", Change::Activate, Lang::En).unwrap();
     let check = catalog(&exe).unwrap();
     assert_eq!(check.active, new.id);
@@ -1229,6 +1327,12 @@ fn route_roundtrip() {
     };
     save(&exe, &demo, "", Change::Save, Lang::En).unwrap();
     for protocol in ["responses", "anthropic", "generate-content", "openai", ""] {
+        demo = catalog(&exe)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|p| p.id == demo.id)
+            .unwrap();
         demo.selected_wire = protocol.into();
         demo.wire_changed = true;
         save(&exe, &demo, "", Change::Save, Lang::En).unwrap();
@@ -1243,9 +1347,21 @@ fn route_roundtrip() {
             protocol
         );
     }
+    let demo = catalog(&exe)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|p| p.id == demo.id)
+        .unwrap();
     save(&exe, &demo, "", Change::Remove, Lang::En).unwrap();
     assert!(!catalog(&exe).unwrap().items.iter().any(|r| r.id == demo.id));
-    save(&exe, &before.items[0], "", Change::Activate, Lang::En).unwrap();
+    let original = catalog(&exe)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|p| p.id == before.active)
+        .unwrap();
+    save(&exe, &original, "", Change::Activate, Lang::En).unwrap();
     assert_eq!(catalog(&exe).unwrap().active, before.active);
     assert_eq!(
         output(&exe, None, &["config", "get", "allow_shell"]).unwrap(),
@@ -1254,15 +1370,27 @@ fn route_roundtrip() {
 }
 
 impl Routes {
-    pub fn options<'a>(&'a self, id: &str, default: &'a [String]) -> &'a [String] {
-        if id.is_empty() || id == self.active {
-            return default;
-        }
-        self.items
+    pub fn options<'a>(
+        &'a self,
+        id: &str,
+        default: &'a [String],
+    ) -> impl Iterator<Item = &'a String> {
+        let active = id.is_empty() || id == self.active;
+        let provider = self
+            .items
             .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.models.as_slice())
-            .unwrap_or(&[])
+            .find(|p| p.id == if active { &self.active } else { id });
+        let base = if active {
+            default
+        } else {
+            provider.map(|p| p.models.as_slice()).unwrap_or_default()
+        };
+        base.iter().chain(
+            provider
+                .into_iter()
+                .flat_map(|p| p.advanced.models())
+                .filter(move |m| !base.contains(m)),
+        )
     }
 }
 

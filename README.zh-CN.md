@@ -86,6 +86,8 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 「供应商与模型」中的「API 协议」作用于该供应商下的所有模型。自定义接口可选 Chat Completions、Responses、Anthropic Messages 和 Gemini GenerateContent。内置供应商的可选范围由 CodeWhale 决定。
 
+在「高级配置」中可以设置供应商默认上下文窗口，按模型 ID 单独指定窗口大小，管理鉴权、路由、自定义请求头和传输安全。CodeWhale 以明文保存自定义请求头。保存连接后，点击「测试模型」或模型行右侧的播放按钮即可测试，无需切换默认供应商。在线测试可能产生少量费用或唤醒本地模型。
+
 ## 新建会话与置顶
 
 点击「新建会话」选择工作方式。

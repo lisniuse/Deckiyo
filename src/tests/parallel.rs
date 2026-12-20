@@ -378,7 +378,42 @@ fn pin_survives_session_capture_and_reordering() {
 }
 
 #[test]
-fn long_live_thought_stays_open_until_manually_collapsed() {
+fn compacting_is_transient_and_does_not_open_the_live_heading() {
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    app.data.cwd = "PilotDeck".into();
+    app.version = "0.10.5".into();
+    let (tx, _) = start_fake(&mut app, "检查会话恢复逻辑");
+    let mut ctx = Context::new(chrome::chosen(&app.data, true).skin());
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let draw = |ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck| {
+        for _ in 0..5 {
+            ctx.frame(canvas, app);
+        }
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| [n.label(), n.value()].contains(&Some(Lang::Zh.t("compacting"))))
+    };
+    tx.send(Event::Thinking("sample".into())).unwrap();
+    assert!(!draw(&mut ctx, &mut canvas, &mut app));
+    click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
+    assert!(app.data.chats[0].turns[0].activity.parts[0].open);
+    click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
+    tx.send(Event::Compacting(true)).unwrap();
+    assert!(draw(&mut ctx, &mut canvas, &mut app));
+    preview(&canvas, "compacting");
+    assert!(!app.data.chats[0].turns[0].activity.parts[0].open);
+    tx.send(Event::Compacting(false)).unwrap();
+    tx.send(Event::Text("已完成检查。".into())).unwrap();
+    assert!(!draw(&mut ctx, &mut canvas, &mut app));
+    assert_eq!(app.data.chats[0].turns[0].answer, "已完成检查。");
+}
+
+#[test]
+fn thoughts_have_no_preview_and_only_open_on_click() {
     let mut app = Deck::new();
     app.data.cwd = "PilotDeck".into();
     app.data.lang = Lang::Zh;
@@ -388,15 +423,31 @@ fn long_live_thought_stays_open_until_manually_collapsed() {
     skin.motion = 0.;
     let mut ctx = Context::new(skin);
     let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let visible = |ctx: &mut Context| {
+        ctx.accessibility().nodes.into_iter().any(|(_, n)| {
+            [n.label(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.contains("sample"))
+        })
+    };
     for chunk in ["sample".into(), "line\n".repeat(80)] {
         tx.send(Event::Thinking(chunk)).unwrap();
         for _ in 0..4 {
             ctx.frame(&mut canvas, &mut app);
         }
-        assert!(app.data.chats[0].turns[0].activity.parts[0].open);
+        assert!(!app.data.chats[0].turns[0].activity.parts[0].open);
+        assert!(!visible(&mut ctx));
     }
     click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
     tx.send(Event::Thinking("more".into())).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(app.data.chats[0].turns[0].activity.parts[0].open);
+    assert!(visible(&mut ctx));
+    click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
+    tx.send(Event::Thinking("still hidden".into())).unwrap();
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
@@ -498,14 +549,58 @@ fn interleaved_activity_keeps_independent_folds() {
     click_control(&mut ctx, &mut canvas, &mut app, "commands_ran_one");
     let parts = &app.data.chats[0].turns[0].activity.parts;
     assert!(!parts[1].open && parts[4].open);
+    assert!(!parts[2].open && !parts[5].open);
     ctx.input.pointer = None;
     ctx.frame(&mut canvas, &mut app);
     preview(&canvas, "timelineopen");
     click_control(&mut ctx, &mut canvas, &mut app, "thoughts");
     let parts = &app.data.chats[0].turns[0].activity.parts;
-    assert!(!parts[2].open && parts[5].open && parts[4].open);
+    assert_ne!(parts[2].open, parts[5].open);
+    assert!(parts[4].open);
     click_named(&mut ctx, &mut canvas, &mut app, &label);
     assert!(!shown(&mut ctx));
     click_named(&mut ctx, &mut canvas, &mut app, &label);
     assert!(app.data.chats[0].turns[0].activity.parts[4].open);
+}
+
+#[test]
+fn checkpoint_error_keeps_reply_and_diagnostic_without_resending() {
+    let mut app = Deck::new();
+    let root = tempfile::tempdir().unwrap();
+    app.file = Some(root.path().to_owned());
+    app.data.cwd = "PilotDeck".into();
+    app.data.lang = Lang::Zh;
+    app.version = "0.10.5".into();
+    let (tx, _) = start_fake(&mut app, "检查项目文件");
+    let err = "Failed to reconcile thread source accounting: session cost has no exact legacy/source decomposition";
+    tx.send(Event::Text("检查已完成。".into())).unwrap();
+    tx.send(Event::Error(err.into())).unwrap();
+    tx.send(Event::End(false)).unwrap();
+    let mut skin = theme(false);
+    skin.motion = 0.;
+    let mut ctx = Context::new(skin);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..5 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let visible = |ctx: &mut Context, s: &str| {
+        ctx.accessibility().nodes.iter().any(|(_, n)| {
+            [n.label(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.contains(s))
+        })
+    };
+    preview(&canvas, "costwarning");
+    assert!(app.data.chats[0].turns[0].accounting_failed());
+    assert!(visible(&mut ctx, "分项费用"));
+    assert!(!visible(&mut ctx, "source accounting"));
+    click_control(&mut ctx, &mut canvas, &mut app, "error_details");
+    assert!(visible(&mut ctx, "source accounting"));
+    assert!(!app.any_running());
+    let saved: Vec<state::Chat> =
+        serde_json::from_slice(&std::fs::read(root.path().join("history.json")).unwrap()).unwrap();
+    assert_eq!(saved[0].turns.len(), 1);
+    assert_eq!(saved[0].turns[0].answer, "检查已完成。");
+    assert_eq!(saved[0].turns[0].error, err);
 }

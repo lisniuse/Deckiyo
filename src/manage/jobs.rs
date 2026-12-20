@@ -292,7 +292,7 @@ impl Deck {
                                     .p(9)
                                     .gap(5)
                                     .rounded(10)
-                                    .bg(t.muted)
+                                    .bg(crate::chrome::panel_fill(t))
                                     .children(|ui| {
                                         ui.row().w_fill().gap(7).children(|ui| {
                                             ui.row().size(7, 7).rounded(4).bg(t.success);

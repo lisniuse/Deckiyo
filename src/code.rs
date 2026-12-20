@@ -319,7 +319,8 @@ pub fn block(ui: &mut Ui<'_>, lang: &str, text: &str, l: Lang, size: f32) {
                 .join("\n"),
         )
     });
-    ui.column().w_fill().rounded(10).bg(t.muted).children(|ui| {
+    let fill = crate::chrome::panel_fill(t);
+    ui.column().w_fill().rounded(10).bg(fill).children(|ui| {
         ui.row().w_fill().h(38).pl(14).pr(8).gap(7).children(|ui| {
             ui.icon(I::Code).size(15).text_color(t.muted_foreground);
             ui.text(lang).muted().text_size(12).w_fill().truncate();

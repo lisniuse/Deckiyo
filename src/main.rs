@@ -12,6 +12,7 @@ mod fonts;
 mod history;
 mod hub;
 mod i18n;
+mod images;
 mod instance;
 mod layout;
 mod manage;
@@ -467,6 +468,7 @@ impl Deck {
             }
         });
         self.attachment_preview(ui);
+        self.images.dialog(ui, self.data.lang);
         self.directory_dialog(ui);
         self.search_dialog(ui);
         self.permission_dialogs(ui);
@@ -533,6 +535,7 @@ impl App for Deck {
             "close-pilotdeck",
             "rename-chat",
             "attachment-preview",
+            images::DIALOG,
             "directory",
             "find",
             "prefs",

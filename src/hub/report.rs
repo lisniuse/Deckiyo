@@ -192,7 +192,7 @@ fn draw_receipt(ui: &mut Ui<'_>, l: Lang, v: &V, height: f32) {
                 .w_fill()
                 .p(10)
                 .gap(4)
-                .bg(t.muted)
+                .bg(crate::chrome::panel_fill(t))
                 .rounded(8)
                 .children(|ui| {
                     ui.text(l.t(key)).muted().text_size(12);

@@ -643,5 +643,17 @@
   "font_note": "输入字体名称可搜索。字号立即生效，字体重启后生效。",
   "font_preview": "预览",
   "font_sample": "明天再见，PilotDeck 123",
-  "font_loading": "正在读取本机字体…"
+  "font_loading": "正在读取本机字体…",
+  "jump_latest": "回到最新消息",
+  "compacting": "正在压缩上下文 · 可能需要几分钟",
+  "preview_image": "预览图片",
+  "image_loading": "正在载入图片…",
+  "image_missing": "无法预览图片。请检查文件位置、大小和格式。",
+  "zoom_in": "放大",
+  "zoom_out": "缩小",
+  "fit_image": "适应窗口",
+  "image_actual": "原始大小",
+  "image_controls": "滚轮缩放 · 拖动平移 · 双击切换原始大小",
+  "cost_save_error": "CodeWhale 未能核对历史费用和分项费用，本轮会话保存失败。请先复制需要保留的内容，继续对话时可能缺少本轮上下文。",
+  "error_details": "错误详情"
 }

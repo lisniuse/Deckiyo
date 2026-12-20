@@ -9,7 +9,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
+pub(crate) const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
 pub struct Attachment {
     path: PathBuf,
     image: bool,
@@ -248,7 +248,7 @@ impl Deck {
                     .gap(9)
                     .h(40)
                     .rounded(9)
-                    .bg(t.muted)
+                    .bg(crate::chrome::panel_fill(t))
                     .children_with_response(|ui| {
                         if let Some(bitmap) = &item.preview {
                             let (w, h) = bitmap.size();
@@ -381,6 +381,7 @@ pub fn bubble(
     uploads: &Uploads,
     style: crate::fonts::ChatStyle,
     preview: &mut Option<Preview>,
+    images: &mut crate::images::Images,
 ) {
     let l = style.lang;
     if turn.attachments.is_empty() {
@@ -421,22 +422,11 @@ pub fn bubble(
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if matches!(
+                if crate::images::supported(&path) {
+                    images.open(ui, path, None);
+                } else if matches!(
                     ext.as_str(),
-                    "png"
-                        | "jpg"
-                        | "jpeg"
-                        | "webp"
-                        | "gif"
-                        | "bmp"
-                        | "pdf"
-                        | "docx"
-                        | "xlsx"
-                        | "pptx"
-                        | "mp3"
-                        | "mp4"
-                        | "wav"
-                        | "mov"
+                    "pdf" | "docx" | "xlsx" | "pptx" | "mp3" | "mp4" | "wav" | "mov"
                 ) {
                     if open::that_detached(&path).is_err() {
                         ui.toast(l.t("attachment_open_error"));

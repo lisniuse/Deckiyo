@@ -32,6 +32,13 @@ pub struct Turn {
     pub model: String,
     pub mode: Mode,
 }
+impl Turn {
+    pub(crate) fn accounting_failed(&self) -> bool {
+        self.error
+            .starts_with("Failed to reconcile thread source accounting:")
+    }
+}
+
 // The receiver travels with its conversation even before CodeWhale assigns
 // a session ID. Moving a row to the top must never redirect a stream.
 pub struct RunningTurn {
@@ -41,6 +48,7 @@ pub struct RunningTurn {
     pub questions: Vec<crate::questions::Form>,
     pub started: Instant,
     pub recalling: bool,
+    pub compacting: bool,
     pub effort: Option<crate::effort::Effort>,
 }
 impl RunningTurn {
@@ -52,6 +60,7 @@ impl RunningTurn {
             files: Vec::new(),
             original: None,
             recalling: false,
+            compacting: false,
             effort,
         }
     }
@@ -336,6 +345,7 @@ pub struct Deck {
     pub desktop: crate::tray::Desktop,
     pub notifications: crate::notifications::Notifications,
     pub file_preview: Option<attachments::Preview>,
+    pub images: crate::images::Images,
     pub logo: Bitmap,
     pub helm: Bitmap,
     pub send_icon: Bitmap,
@@ -438,6 +448,7 @@ impl Deck {
             desktop: Default::default(),
             notifications: Default::default(),
             file_preview: None,
+            images: Default::default(),
             logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
             helm: Bitmap::from_png(include_bytes!("../assets/helm-view.png")).unwrap(),
             // CPUI button icons take bitmaps. This is the 4x rendering of send.svg.
@@ -936,6 +947,7 @@ impl Deck {
                         turn.activity.append(call);
                     }
                     Event::Thinking(text) => turn.activity.think(&text),
+                    Event::Compacting(active) => run.compacting = active,
                     Event::Snapshot(activity) => turn.activity.supplement(activity, &turn.answer),
                     Event::Usage(a, b) => turn.usage = Some((a, b)),
                     Event::Error(s) => {
@@ -950,7 +962,11 @@ impl Deck {
                         } else if turn.error.is_empty() && turn.answer.is_empty() {
                             turn.error = self.data.lang.t("no_reply").into();
                         }
-                        if !stopped && chat.session.is_none() && !turn.answer.is_empty() {
+                        if !stopped
+                            && turn.error.is_empty()
+                            && chat.session.is_none()
+                            && !turn.answer.is_empty()
+                        {
                             turn.error = self.data.lang.t("no_session").into();
                         }
                         done = Some(stopped);

@@ -47,7 +47,12 @@ impl Palette {
         t.accent_foreground = c(0xffffff);
         t.accent_hover = t.accent.mix(ink, 0.095);
         t.accent_active = t.accent.mix(c(0), 0.17);
-        t.muted = t.background.mix(ink, if self.dark { 0.05 } else { 0.045 });
+        // CPUI draws menu indicators on the popup surface, including text edit menus.
+        t.muted = if self.dark {
+            t.surface.mix(ink, 0.145).mix(t.ring, 0.07)
+        } else {
+            t.background.mix(ink, 0.045)
+        };
         t.secondary = t.background.mix(ink, if self.dark { 0.085 } else { 0.05 });
         t.secondary_foreground = t.foreground;
         t.border = t.background.mix(ink, if self.dark { 0.07 } else { 0.09 });
@@ -74,6 +79,15 @@ pub fn chosen(s: &Store, dark: bool) -> &'static Palette {
         .find(|p| p.id == *id && p.dark == dark)
         .unwrap_or_else(|| &THEMES[usize::from(dark) * 8 + usize::from(alt)])
 }
+// Static panels retain their subtle fill independently of the menu hover color.
+pub fn panel_fill(t: Theme) -> Color {
+    if t.is_dark() {
+        t.background.mix(c(0xffffff), 0.05)
+    } else {
+        t.muted
+    }
+}
+
 pub fn selected(t: Theme) -> Color {
     t.background
         .mix(t.accent, if t.is_dark() { 0.32 } else { 0.16 })

@@ -129,7 +129,11 @@ impl Question {
                         .items_center()
                         .justify_center()
                         .rounded(if self.multi_select { 5 } else { 11 })
-                        .bg(if on { t.ring } else { t.muted })
+                        .bg(if on {
+                            t.ring
+                        } else {
+                            crate::chrome::panel_fill(t)
+                        })
                         .children(|ui| {
                             if on {
                                 ui.icon(I::Check).size(14).text_color(t.surface);

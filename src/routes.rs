@@ -779,7 +779,11 @@ impl Deck {
                                         .size(27, 27)
                                         .rounded(7)
                                         .center()
-                                        .bg(if selected { t.accent } else { t.muted })
+                                        .bg(if selected {
+                                            t.accent
+                                        } else {
+                                            crate::chrome::panel_fill(t)
+                                        })
                                         .children(|ui| {
                                             ui.text(
                                                 item.name

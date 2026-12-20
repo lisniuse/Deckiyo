@@ -25,6 +25,43 @@ fn completed_at(ms: i64, l: Lang) -> Option<String> {
     )
 }
 
+fn turn_error(ui: &mut Ui<'_>, turn: &state::Turn, l: Lang) {
+    let danger = ui.theme().danger;
+    if !turn.accounting_failed() {
+        ui.text(&turn.error)
+            .text_color(danger)
+            .selectable()
+            .w_fill();
+        return;
+    }
+    ui.text(l.t("cost_save_error"))
+        .text_color(danger)
+        .selectable()
+        .w_fill();
+    let show = ui.local_mut("error-detail", || false, |v| *v);
+    if ui
+        .button(l.t("error_details"))
+        .small()
+        .ghost()
+        .icon_end(if show {
+            I::ChevronDown
+        } else {
+            I::ChevronRight
+        })
+        .clicked()
+    {
+        ui.local_mut("error-detail", || false, |v| *v = !show);
+        ui.request_repaint();
+    }
+    if show {
+        ui.text(&turn.error)
+            .muted()
+            .text_size(12)
+            .selectable()
+            .w_fill();
+    }
+}
+
 impl Deck {
     pub fn composer(&mut self, ui: &mut Ui<'_>, w: f32, compact: bool) {
         let l = self.data.lang;
@@ -221,6 +258,8 @@ impl Deck {
             .run
             .as_ref()
             .is_some_and(|r| !r.questions.is_empty() && !r.job.stopping());
+        let stopping = chat.live.run.as_ref().is_some_and(|r| r.job.stopping());
+        let compacting = !stopping && chat.live.run.as_ref().is_some_and(|r| r.compacting);
         let count = chat.turns.len();
         let mut recall = false;
         // CPUI measures rows as they appear and preserves the reading position
@@ -259,6 +298,7 @@ impl Deck {
                                                     &self.uploads,
                                                     style,
                                                     &mut self.file_preview,
+                                                    &mut self.images,
                                                 );
                                             });
                                     });
@@ -334,19 +374,25 @@ impl Deck {
                                             &turn.tools,
                                             &turn.answer,
                                             style,
-                                            if running {
+                                            if running && (compacting || waiting || stopping) {
+                                                activity::Phase::Paused
+                                            } else if running {
                                                 activity::Phase::Running
                                             } else if turn.error.is_empty() {
                                                 activity::Phase::Completed(turn.duration_ms)
                                             } else {
                                                 activity::Phase::Interrupted
                                             },
+                                            &mut crate::images::Inline {
+                                                root: &chat.cwd,
+                                                images: &mut self.images,
+                                            },
                                         );
+                                        if running && compacting {
+                                            activity::compaction(ui, l);
+                                        }
                                         if !turn.error.is_empty() {
-                                            ui.text(&turn.error)
-                                                .text_color(t.danger)
-                                                .selectable()
-                                                .w_fill();
+                                            turn_error(ui, turn, l);
                                         }
                                         if !running {
                                             ui.row().w_fill().gap(6).children(|ui| {

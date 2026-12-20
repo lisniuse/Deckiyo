@@ -97,7 +97,11 @@ Right-click a folder or chat to pin or unpin it. Each sidebar section collapses 
 
 Drop a folder anywhere in the main window to add it under **Projects** without sending a message. Select an empty folder to start a chat there. Right-click a folder in **Projects** or **Pinned** and choose **New chat** to start a conversation there. The same menu can open the folder in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument.
 
-Replies show progress updates, visible reasoning and tool calls in the order CodeWhale reports them. Live reasoning follows the newest text. Scroll up to pause and return to the bottom to resume. When the turn finishes, the progress details collapse into a single elapsed-time row above the final reply. Click it to revisit the steps and expand individual groups of calls. Reopening a chat restores this order when CodeWhale has the original messages.
+Click the down arrow above the composer to jump back to the newest message and resume following the reply. A moving highlight marks active reasoning and tool calls. A temporary status line appears while the CodeWhale service reports context compaction.
+
+Expand a successful image read to see a thumbnail from the current workspace. Click it or a sent image attachment to zoom and pan in PilotDeck. The preview reads the current local file, which can change after the tool call.
+
+Replies show progress updates, visible reasoning and tool calls in the order CodeWhale reports them. Reasoning sections start collapsed with only the heading visible. Expand a live section to follow new text. Scroll up to pause and return to the bottom to resume. When the turn finishes, the progress details collapse into a single elapsed-time row above the final reply. Click it to revisit the steps and expand individual groups of calls. Reopening a chat restores this order when CodeWhale has the original messages.
 
 ## Find a conversation
 

@@ -6,6 +6,7 @@ use crate::{
     manage::runtime::{Api, Connection},
     questions::{Form, Reply},
 };
+pub(crate) use interactive::completed_image;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -208,6 +209,7 @@ pub enum Event {
     Text(String),
     Tool(Tool),
     Thinking(String),
+    Compacting(bool),
     Snapshot(Activity),
     Session(String),
     Interrupted(String, usize),

@@ -433,7 +433,7 @@ impl Hub {
                                         .gap(6)
                                         .w_fill()
                                         .rounded(8)
-                                        .bg(t.muted)
+                                        .bg(crate::chrome::panel_fill(t))
                                         .children(|ui| {
                                             ui.text(key).mono().text_size(12).selectable().w_fill();
                                             ui.text(format!(

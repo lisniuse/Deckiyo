@@ -3,7 +3,7 @@
 use super::*;
 use crate::manage::{assistant, segment};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::RecvTimeoutError;
 
 fn settings(req: &Request) -> Value {
@@ -53,12 +53,35 @@ fn visible(v: &Value) -> bool {
     !matches!(field(v, "visibility"), "internal" | "hidden" | "private") && v["redacted"] != true
 }
 
+pub(crate) fn completed_image(item: &Value) -> Option<Tool> {
+    let meta = &item["metadata"];
+    let name = field(meta, "tool_name");
+    if !visible(item)
+        || !visible(meta)
+        || meta["response_redacted"] == true
+        || meta["is_error"] == true
+        || !matches!(name, "read" | "read_file" | "view_image")
+        || item["status"] != "completed"
+    {
+        return None;
+    }
+    let mut tool = Tool::start(
+        field(item, "id").into(),
+        name.into(),
+        meta["tool_input"].clone(),
+    );
+    tool.image.as_ref()?;
+    tool.status = Status::Success;
+    Some(tool)
+}
+
 #[derive(Default)]
 struct Output {
     // Item details are cumulative on replay. Keep byte offsets so reconnecting
     // or receiving a final item after deltas cannot repeat the response.
     seen: HashMap<String, usize>,
     tools: HashMap<String, Status>,
+    compactions: HashSet<String>,
     has_text: [bool; 2],
 }
 impl Output {
@@ -96,6 +119,24 @@ impl Output {
         let id = field(item, "id");
         let detail = field(item, "detail");
         let kind = field(item, "kind");
+        if kind == "context_compaction" {
+            // Snapshots can replay completed items while a later compaction is active.
+            let active = !self.compactions.is_empty();
+            match field(item, "status") {
+                "in_progress" => {
+                    self.compactions.insert(id.to_owned());
+                }
+                "completed" | "failed" | "interrupted" | "canceled" | "cancelled" => {
+                    self.compactions.remove(id);
+                }
+                _ => return,
+            }
+            let now_active = !self.compactions.is_empty();
+            if active != now_active {
+                let _ = tx.send(Event::Compacting(now_active));
+            }
+            return;
+        }
         if kind != "tool_call" {
             self.text(tx, id, kind, detail, false);
             return;
@@ -113,12 +154,16 @@ impl Output {
         };
         let old = self.tools.insert(id.into(), status);
         if old.is_none() {
-            let input = if status == Status::Running && name != "request_user_input" {
-                serde_json::from_str(detail).unwrap_or_default()
-            } else {
-                Value::Null
-            };
-            let _ = tx.send(Event::Tool(Tool::start(id.into(), name.into(), input)));
+            let mut call = completed_image(item).unwrap_or_else(|| {
+                let input = if status == Status::Running && name != "request_user_input" {
+                    serde_json::from_str(detail).unwrap_or_default()
+                } else {
+                    Value::Null
+                };
+                Tool::start(id.into(), name.into(), input)
+            });
+            call.status = Status::Running;
+            let _ = tx.send(Event::Tool(call));
         }
         if status != Status::Running && old != Some(status) {
             let output = if name == "request_user_input" || meta["response_redacted"] == true {
@@ -277,9 +322,8 @@ impl Turn<'_> {
                         field(p, "delta"),
                         true,
                     ),
-                    "item.started" | "item.completed" | "item.failed" | "item.interrupted" => {
-                        out.item(self.tx, &p["item"], l)
-                    }
+                    "item.started" | "item.completed" | "item.failed" | "item.interrupted"
+                    | "item.canceled" | "item.cancelled" => out.item(self.tx, &p["item"], l),
                     "user_input.required"
                     | "user_input.answered"
                     | "user_input.canceled"
@@ -527,6 +571,25 @@ impl Turn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compaction_tracks_live_items_across_snapshots_and_terminal_events() {
+        let (tx, rx) = mpsc::channel();
+        let mut out = Output::default();
+        let mut item = |id: &str, status: &str| {
+            out.item(&tx, &json!({"id":id, "kind":"context_compaction","status":status,"detail":"private summary"}), Lang::En);
+        };
+        for end in ["completed", "failed", "interrupted", "canceled"] {
+            item("live", "in_progress");
+            item("live", "in_progress");
+            item("previous", "completed");
+            item("live", end);
+            item("live", end);
+            assert_eq!(
+                rx.try_iter().collect::<Vec<_>>(),
+                [Event::Compacting(true), Event::Compacting(false)]
+            );
+        }
+    }
     #[test]
     fn replay_reconciles_stream_without_exposing_answers() {
         let mut out = Output::default();

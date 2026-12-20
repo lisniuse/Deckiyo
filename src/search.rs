@@ -471,7 +471,7 @@ impl Deck {
                         .h(21)
                         .rounded(5)
                         .border(1, t.border)
-                        .bg(t.muted)
+                        .bg(crate::chrome::panel_fill(t))
                         .children(|ui| {
                             ui.text(l.t(key)).text_size(11);
                         });

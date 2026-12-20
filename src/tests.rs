@@ -50,7 +50,7 @@ pub(crate) fn click_control(
     let name = app.data.lang.t(key);
     click_named(ctx, canvas, app, name);
 }
-fn click_named(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, name: &str) {
+pub(crate) fn click_named(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, name: &str) {
     use cpui::accesskit::Role;
     click_role(
         ctx,
@@ -1104,6 +1104,16 @@ fn secondary_click(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, x:
     }
 }
 #[test]
+fn dark_menu_hover_stands_out_from_popup() {
+    for palette in chrome::THEMES.iter() {
+        let t = palette.skin();
+        if t.is_dark() {
+            assert!(t.muted.g - t.surface.g >= 0.11, "{}", palette.id);
+            assert!(t.foreground.g - t.muted.g > 0.32, "{}", palette.id);
+        }
+    }
+}
+#[test]
 fn recent_menus() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = Deck::new();
@@ -1149,6 +1159,13 @@ fn recent_menus() {
     }
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 392.);
     preview(&canvas, "foldermenu");
+    ctx.input.pointer = Some((180., 443.));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "folderhover");
+    let folder_hover = canvas.snapshot().pixels[443 * 1180 + 290];
+    assert_ne!(folder_hover, canvas.snapshot().pixels[409 * 1180 + 290]);
     click_menu_item(&mut ctx, &mut canvas, &mut app, "new");
     assert!(app.selected.is_none() && app.draft.is_empty());
     assert_eq!(app.data.cwd, temp.path().join("PilotDeck"));
@@ -1184,6 +1201,12 @@ fn recent_menus() {
     }
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 425.);
     preview(&canvas, "chatmenu");
+    ctx.input.pointer = Some((190., 476.));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "chathover");
+    assert_eq!(folder_hover, canvas.snapshot().pixels[476 * 1180 + 290]);
     click(&mut ctx, &mut canvas, &mut app, 190., 476.);
     preview(&canvas, "rename");
     assert!(matches!(
@@ -2249,6 +2272,51 @@ fn long_chat_fixture() -> Deck {
         turns,
     });
     app
+}
+
+#[test]
+fn jump_to_latest_resumes_following_for_single_and_virtual_chats() {
+    for count in [1, 500] {
+        let mut app = long_chat_fixture();
+        app.data.chats[0].turns.truncate(count);
+        if count == 1 {
+            app.data.chats[0].turns[0].answer = "A long paragraph.\n\n".repeat(60);
+        }
+        app.switch(Some(0));
+        let mut t = theme(false);
+        t.motion = 0.;
+        let mut ctx = Context::new(t);
+        let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+        let draw = |ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck| {
+            for _ in 0..6 {
+                ctx.frame(canvas, app);
+            }
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(app.data.lang.t("jump_latest")))
+        };
+        assert!(!draw(&mut ctx, &mut canvas, &mut app));
+        ctx.input.pointer = Some((700., 300.));
+        ctx.input.scroll = -475.;
+        assert!(draw(&mut ctx, &mut canvas, &mut app));
+        app.data.chats[0]
+            .turns
+            .last_mut()
+            .unwrap()
+            .answer
+            .push_str("\n\nMore output");
+        assert!(draw(&mut ctx, &mut canvas, &mut app));
+        click_control(&mut ctx, &mut canvas, &mut app, "jump_latest");
+        assert!(!draw(&mut ctx, &mut canvas, &mut app));
+        app.data.chats[0]
+            .turns
+            .last_mut()
+            .unwrap()
+            .answer
+            .push_str(&"\n\nNew output".repeat(10));
+        assert!(!draw(&mut ctx, &mut canvas, &mut app));
+    }
 }
 
 #[test]

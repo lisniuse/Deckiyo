@@ -1,4 +1,5 @@
 //! Transient, per-turn activity. Details come from CodeWhale, never from the answer.
+use crate::images::Inline;
 use crate::{I, Lang, Ui, icon, state::short};
 use serde_json::Value;
 
@@ -7,6 +8,7 @@ const DETAIL_GAP: f32 = 6.;
 #[derive(Clone, Copy)]
 pub enum Phase {
     Running,
+    Paused,
     Completed(Option<u64>),
     Interrupted,
 }
@@ -27,6 +29,7 @@ pub struct Tool {
     pub name: String,
     pub input: String,
     pub target: String,
+    pub image: Option<std::path::PathBuf>,
     pub output: String,
     pub status: Status,
     pub ms: Option<u64>,
@@ -55,7 +58,6 @@ pub(crate) struct Part {
     pub(crate) stream: Stream,
     pub(crate) range: std::ops::Range<usize>,
     pub(crate) open: bool,
-    preview: bool,
 }
 fn confidential(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace('-', "_");
@@ -165,7 +167,6 @@ impl Activity {
                 stream,
                 range: start..end,
                 open: false,
-                preview: stream == Stream::Thought,
             });
         }
     }
@@ -260,7 +261,6 @@ impl Activity {
                     .find(|old| old.stream == part.stream && old.range.start == part.range.start)
                 {
                     part.open = previous.open;
-                    part.preview = previous.preview;
                 }
             }
             self.parts = source.parts;
@@ -296,6 +296,9 @@ impl Activity {
                 }
                 if current.target.is_empty() {
                     current.target = call.target;
+                }
+                if current.image.is_none() {
+                    current.image = call.image;
                 }
                 if current.input.is_empty() {
                     current.input = call.input;
@@ -338,6 +341,7 @@ impl Activity {
         answer: &str,
         style: crate::fonts::ChatStyle,
         phase: Phase,
+        pictures: &mut Inline<'_>,
     ) {
         let l = style.lang;
         if self.tools.is_empty() && !legacy.is_empty() {
@@ -393,7 +397,7 @@ impl Activity {
                 .restore_focus(&trigger)
                 .children(|ui, shown| {
                     ui.column().w_fill().gap(16).opacity(shown).children(|ui| {
-                        self.draw_process(ui, answer, style, ordered, last, false);
+                        self.draw_process(ui, answer, style, (ordered, last), false, pictures);
                     });
                 });
         } else {
@@ -401,9 +405,9 @@ impl Activity {
                 ui,
                 answer,
                 style,
-                ordered,
-                last,
+                (ordered, last),
                 matches!(phase, Phase::Running),
+                pictures,
             );
         }
         if let Some(index) = last {
@@ -424,9 +428,9 @@ impl Activity {
         ui: &mut Ui<'_>,
         answer: &str,
         style: crate::fonts::ChatStyle,
-        ordered: bool,
-        last: Option<usize>,
+        (ordered, last): (bool, Option<usize>),
         follow: bool,
+        pictures: &mut Inline<'_>,
     ) {
         let l = style.lang;
         if ordered {
@@ -445,20 +449,17 @@ impl Activity {
                     Stream::Thought => {
                         let text = self.thinking[part.range.clone()].trim();
                         if !text.is_empty() {
-                            // While this block is streaming, crossing the preview
-                            // limit must not close it or override a manual fold.
-                            let live = follow && index + 1 == count;
-                            if part.preview {
-                                part.open = live || text.chars().nth(120).is_none();
-                            }
-                            if thought(ui, text, &mut part.open, part.preview, live, l) {
-                                part.preview = false;
-                            }
+                            thought(ui, text, &mut part.open, follow && index + 1 == count, l);
                         }
                     }
-                    Stream::Tools => {
-                        tools(ui, &mut self.tools[part.range.clone()], &mut part.open, l)
-                    }
+                    Stream::Tools => tools(
+                        ui,
+                        &mut self.tools[part.range.clone()],
+                        &mut part.open,
+                        follow,
+                        l,
+                        pictures,
+                    ),
                 });
             }
             return;
@@ -467,19 +468,19 @@ impl Activity {
         ui.column().w_fill().gap(3).children(|ui| {
             if !self.thinking.trim().is_empty() {
                 ui.key("thinking", |ui| {
-                    thought(
-                        ui,
-                        &self.thinking,
-                        &mut self.thinking_open,
-                        false,
-                        follow,
-                        l,
-                    );
+                    thought(ui, &self.thinking, &mut self.thinking_open, follow, l);
                 });
             }
             if !self.tools.is_empty() {
                 ui.key("tools", |ui| {
-                    tools(ui, &mut self.tools, &mut self.tools_open, l)
+                    tools(
+                        ui,
+                        &mut self.tools,
+                        &mut self.tools_open,
+                        follow,
+                        l,
+                        pictures,
+                    )
                 });
             }
         });
@@ -508,33 +509,9 @@ pub(crate) fn duration_label(ms: Option<u64>, l: Lang) -> String {
     l.t("turn_duration").replace("{time}", &units.join(" "))
 }
 
-fn thought(
-    ui: &mut Ui<'_>,
-    text: &str,
-    open: &mut bool,
-    preview: bool,
-    follow: bool,
-    l: Lang,
-) -> bool {
-    let before = *open;
-    let t = ui.theme();
+fn thought(ui: &mut Ui<'_>, text: &str, open: &mut bool, follow: bool, l: Lang) {
     ui.column().w_fill().gap(3).children(|ui| {
-        let trigger = heading(ui, I::Lightbulb, l.t("thoughts"), open);
-        if preview && !*open && before == *open {
-            let excerpt = text.chars().take(121).collect::<String>();
-            let excerpt = short(&excerpt, 120)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            branch(ui, 1., |ui| {
-                ui.text(excerpt)
-                    .w_fill()
-                    .text_size(13)
-                    .line_height(21)
-                    .text_color(t.muted_foreground)
-                    .selectable();
-            });
-        }
+        let trigger = heading(ui, I::Lightbulb, l.t("thoughts"), open, follow);
         ui.reveal("body", *open)
             .restore_focus(&trigger)
             .children(|ui, shown| {
@@ -543,7 +520,6 @@ fn thought(
                 });
             });
     });
-    before != *open
 }
 
 fn thought_body(ui: &mut Ui<'_>, text: &str, follow: bool) -> cpui::Response {
@@ -563,23 +539,37 @@ fn thought_body(ui: &mut Ui<'_>, text: &str, follow: bool) -> cpui::Response {
         .1
 }
 
-fn tools(ui: &mut Ui<'_>, calls: &mut [Tool], open: &mut bool, l: Lang) {
+fn tools(
+    ui: &mut Ui<'_>,
+    calls: &mut [Tool],
+    open: &mut bool,
+    live: bool,
+    l: Lang,
+    pictures: &mut Inline<'_>,
+) {
     ui.column().w_fill().gap(3).children(|ui| {
-        let (symbol, title) = summary(calls, l);
-        let trigger = heading(ui, symbol, &title, open);
+        let (symbol, title, active) = summary(calls, l);
+        let trigger = heading(ui, symbol, &title, open, live && active);
         ui.reveal("body", *open)
             .restore_focus(&trigger)
             .children(|ui, shown| {
                 branch(ui, shown, |ui| {
                     for (index, tool) in calls.iter_mut().enumerate() {
-                        ui.key(index, |ui| tool.draw(ui, l));
+                        ui.key(index, |ui| {
+                            tool.draw(ui, l);
+                            if tool.status == Status::Success
+                                && let Some(path) = &tool.image
+                            {
+                                pictures.thumbnail(ui, path, l);
+                            }
+                        });
                     }
                 });
             });
     });
 }
 
-fn summary(calls: &[Tool], l: Lang) -> (I, String) {
+fn summary(calls: &[Tool], l: Lang) -> (I, String, bool) {
     let n = calls.len();
     let shell = calls.iter().all(|t| t.kind() == Kind::Command);
     let active = calls.iter().any(|t| t.status == Status::Running);
@@ -593,7 +583,7 @@ fn summary(calls: &[Tool], l: Lang) -> (I, String) {
         } else {
             "tools_denied"
         };
-        return (I::Lock, l.t(key).replace("{n}", &n.to_string()));
+        return (I::Lock, l.t(key).replace("{n}", &n.to_string()), false);
     }
     let key = match (shell, active, n) {
         (true, false, _) if failed > 0 => "commands_attempted",
@@ -611,26 +601,109 @@ fn summary(calls: &[Tool], l: Lang) -> (I, String) {
     if failed > 0 {
         title.push_str(&format!("  ·  {failed} {}", l.t("calls_failed")));
     }
-    (if shell { I::Terminal } else { I::Wrench }, title)
+    (if shell { I::Terminal } else { I::Wrench }, title, active)
 }
 
-fn heading(ui: &mut Ui<'_>, symbol: I, title: &str, open: &mut bool) -> cpui::Response {
+// Use the live turn's existing repaint cadence. No animation timer survives a turn.
+fn highlight(ui: &mut Ui<'_>, title: &str, standalone: bool) {
+    let t = ui.theme();
+    let font = cpui::Font::ui(14.);
+    let metrics = ui.font_system().metrics(font);
+    let width = ui.font_system().measure(font, title).ceil();
+    let height = (metrics.ascent + metrics.descent).ceil();
+    // The theme's two text tones can be nearly identical. Push the crest to
+    // full contrast and tint its shoulders, especially on short CJK labels.
+    let dark = t.is_dark();
+    let base = t
+        .muted_foreground
+        .mix(t.background, if dark { 0.13 } else { 0.12 });
+    let crest = crate::c(if dark { 0xffffff } else { 0x050914 });
+    let shoulder = base.mix(t.ring, 0.86);
+    let radius = (width * 0.28).clamp(24., 56.);
+    let phase = (ui.elapsed().as_millis() % 1500) as f32 / 1500.;
+    let center = phase * (width + radius) - radius * 0.5;
+    // Explicit advances keep adjacent fallback glyphs separate on CJK systems.
+    let canvas = ui.canvas(width, height).pointer_events_none();
+    let canvas = if standalone {
+        canvas.aria_label(title)
+    } else {
+        canvas
+    };
+    canvas.paint(|p| {
+        let mut x = 0.;
+        for (start, c) in title.char_indices() {
+            let glyph = &title[start..start + c.len_utf8()];
+            let advance = p.measure(font, glyph);
+            let distance = ((x + advance * 0.5 - center) / radius).abs().min(1.);
+            let weight = 0.5 + 0.5 * (distance * std::f32::consts::PI).cos();
+            let core = ((weight - 0.42) / 0.5).clamp(0., 1.);
+            let tone = base.mix(shoulder, weight / 0.42).mix(crest, core);
+            p.text(font, (x, 0.), glyph, tone);
+            if core > 0. && !c.is_whitespace() {
+                // Add weight without changing the measured advance or moving the chevron.
+                let bold = font.bold();
+                let offset = (advance - p.measure(bold, glyph)) * 0.5;
+                p.text(bold, (x + offset, 0.), glyph, crest.alpha(core * 0.85));
+            }
+            x += advance;
+        }
+    });
+}
+
+pub fn compaction(ui: &mut Ui<'_>, l: Lang) {
+    let t = ui.theme();
+    ui.row().items_center().gap(6).px(10).py(6).children(|ui| {
+        ui.icon(I::Shrink).size(16).text_color(t.muted_foreground);
+        if t.motion > 0. {
+            highlight(ui, l.t("compacting"), true);
+        } else {
+            ui.text(l.t("compacting")).text_size(14.).muted();
+        }
+    });
+}
+
+fn heading(
+    ui: &mut Ui<'_>,
+    symbol: I,
+    title: &str,
+    open: &mut bool,
+    active: bool,
+) -> cpui::Response {
     let mut theme = ui.theme();
-    theme.foreground = theme.muted_foreground;
+    let animate = active && theme.motion > 0.;
+    let fg = theme.muted_foreground;
+    let chevron = if *open {
+        I::ChevronDown
+    } else {
+        I::ChevronRight
+    };
+    theme.foreground = if animate { fg.alpha(0.) } else { fg };
     theme.font_size_sm = 14.;
     theme.control_height_sm = 28.;
     theme.muted = theme.background.mix(theme.muted, 0.6);
-    let trigger = ui.with_theme(theme, |ui| {
-        ui.button(title)
-            .small()
-            .ghost()
-            .icon(symbol)
-            .icon_end(if *open {
-                I::ChevronDown
-            } else {
-                I::ChevronRight
-            })
-            .response()
+    let trigger = ui.row().children(|ui| {
+        // Keep the native button's layout, accessible name and focus target.
+        let button = ui.with_theme(theme, |ui| {
+            ui.button(title)
+                .small()
+                .ghost()
+                .icon(symbol)
+                .icon_end(chevron)
+                .response()
+        });
+        if animate {
+            ui.row()
+                .absolute()
+                .inset(0)
+                .center()
+                .gap(theme.spacing * 0.75)
+                .children(|ui| {
+                    ui.icon(symbol).size(16).text_color(fg);
+                    highlight(ui, title, false);
+                    ui.icon(chevron).size(16).text_color(fg);
+                });
+        }
+        button
     });
     if trigger.clicked() {
         *open = !*open;
@@ -762,6 +835,15 @@ impl Tool {
         } else {
             input
         };
+        // The display label is normalized and truncated. Keep the actual path separate.
+        if tool.kind() == Kind::Read {
+            tool.image = ["path", "file_path", "file"]
+                .iter()
+                .find_map(|k| input[*k].as_str())
+                .or_else(|| input.as_str())
+                .map(std::path::PathBuf::from)
+                .filter(|p| crate::images::supported(p));
+        }
         tool.target = tool.kind().target(&input);
         tool.input = pretty(input);
         tool
@@ -769,7 +851,7 @@ impl Tool {
     fn kind(&self) -> Kind {
         match self.name.as_str() {
             "bash" | "shell" | "exec_command" | "powershell" | "run_command" => Kind::Command,
-            "read" | "read_file" => Kind::Read,
+            "read" | "read_file" | "view_image" => Kind::Read,
             "write" | "write_file" => Kind::Write,
             "edit" | "edit_file" | "apply_patch" => Kind::Edit,
             "list_dir" => Kind::List,
@@ -907,7 +989,7 @@ impl Tool {
                                     .px(10)
                                     .pb(9)
                                     .rounded(7)
-                                    .bg(t.muted)
+                                    .bg(crate::chrome::panel_fill(t))
                                     .children(|ui| {
                                         ui.row().w_fill().children(|ui| {
                                             ui.text(l.t(id)).font_medium().text_size(12).muted();
@@ -1091,4 +1173,86 @@ fn thought_follows_until_scrolled_away() {
     log.text.push_str("last\n");
     draw(&mut log, 0.);
     assert!(log.bottom && log.offset > initial);
+}
+
+#[test]
+fn only_live_headings_highlight_and_respect_reduced_motion() {
+    use cpui::{App, Context, Offscreen};
+    struct Sample(bool);
+    impl App for Sample {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let bg = ui.theme().background;
+            ui.column().fill().items_start().bg(bg).children(|ui| {
+                heading(
+                    ui,
+                    I::Terminal,
+                    Lang::Zh.t("commands_active"),
+                    &mut false,
+                    self.0,
+                );
+                heading(ui, I::Lightbulb, Lang::Zh.t("thoughts"), &mut false, self.0);
+                heading(ui, I::Lightbulb, Lang::En.t("thoughts"), &mut false, self.0);
+                if self.0 {
+                    compaction(ui, Lang::Zh);
+                }
+            });
+        }
+    }
+    for palette in crate::chrome::THEMES.iter() {
+        for (active, motion) in [(true, 1.), (false, 1.), (true, 0.)] {
+            let mut skin = palette.skin();
+            skin.motion = motion;
+            let mut ctx = Context::new(skin);
+            let mut canvas = Offscreen::new(400., 120., 1.).unwrap();
+            let mut sample = Sample(active);
+            let epoch = std::time::Instant::now();
+            let preview = active
+                && motion > 0.
+                && matches!(palette.id.as_str(), "winc-paper" | "midnight")
+                && std::env::var_os("PILOTDECK_PREVIEWS").is_some();
+            let frames: Vec<_> = if preview {
+                (0..1500).step_by(50).collect()
+            } else {
+                vec![0, 400, 1100]
+            };
+            let mut first = Vec::new();
+            let mut next = Vec::new();
+            for ms in frames {
+                ctx.input.time = Some(epoch + std::time::Duration::from_millis(ms));
+                ctx.frame(&mut canvas, &mut sample);
+                if preview {
+                    crate::tests::preview(&canvas, &format!("sweep{}{ms}", palette.id));
+                }
+                match ms {
+                    400 => first = canvas.snapshot().pixels[..400 * 84].to_vec(),
+                    1100 => next = canvas.snapshot().pixels[..400 * 84].to_vec(),
+                    _ => {}
+                }
+            }
+            for (a, b) in first
+                .as_chunks::<{ 400 * 28 }>()
+                .0
+                .iter()
+                .zip(next.as_chunks::<{ 400 * 28 }>().0)
+            {
+                let delta = a
+                    .iter()
+                    .zip(b)
+                    .map(|(x, y)| x.to_le_bytes()[1].abs_diff(y.to_le_bytes()[1]))
+                    .max()
+                    .unwrap();
+                if active && motion > 0. {
+                    assert!(delta >= 75, "{} contrast delta {delta}", palette.id);
+                } else {
+                    assert_eq!(delta, 0);
+                }
+            }
+            // Check the second half of the Chinese label, before the chevron.
+            assert!((0..28).any(|y| {
+                first[y * 400 + 65..y * 400 + 100]
+                    .iter()
+                    .any(|pixel| *pixel != first[0])
+            }));
+        }
+    }
 }

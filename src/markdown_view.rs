@@ -298,7 +298,7 @@ impl View<'_> {
                         line(ui);
                     }
                     let bg = if r == 0 {
-                        t.muted
+                        crate::chrome::panel_fill(t)
                     } else if r % 2 == 0 {
                         t.background.mix(t.foreground, 0.018)
                     } else {

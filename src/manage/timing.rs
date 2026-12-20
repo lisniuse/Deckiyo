@@ -1,10 +1,11 @@
-//! Read timing for an opened CodeWhale thread without resuming the session.
+//! Recover timing and missing image references without resuming a session.
 //! Journal timestamps can be assigned in a single batch when saving a chat.
 use super::*;
 use crate::state::Chat;
 
 pub(super) struct Record {
     answer: String,
+    images: Vec<(usize, activity::Tool)>,
     ms: u64,
     usage: Option<(u64, u64)>,
 }
@@ -18,6 +19,22 @@ pub(super) struct Lookup {
 
 pub(super) fn records(snap: &V) -> Records {
     let messages = delivery::messages(snap);
+    // A failed checkpoint leaves the reply and tool names in PilotDeck, but the
+    // saved session may lack that turn. Only recover visible, successful reads.
+    let mut indices = std::collections::HashMap::new();
+    let mut images = std::collections::HashMap::<_, Vec<_>>::new();
+    for item in rows(&snap["items"])
+        .iter()
+        .filter(|i| i["kind"] == "tool_call")
+    {
+        let id = val(item, "turn_id");
+        let index = indices.entry(id).or_insert(0usize);
+        let position = *index;
+        *index += 1;
+        if let Some(tool) = engine::completed_image(item) {
+            images.entry(id).or_default().push((position, tool));
+        }
+    }
     rows(&snap["turns"])
         .iter()
         .filter(|turn| turn["routing_settlement"] != true)
@@ -30,6 +47,7 @@ pub(super) fn records(snap: &V) -> Records {
             let usage = &turn["usage"];
             Some(Record {
                 answer: history::fingerprint(&parts.join("\n\n")),
+                images: images.remove(val(turn, "id")).unwrap_or_default(),
                 ms,
                 usage: usage["input_tokens"]
                     .as_u64()
@@ -45,12 +63,41 @@ pub(super) fn apply(chat: &mut Chat, records: Records) {
         return;
     }
     for (turn, record) in chat.turns.iter_mut().zip(records) {
-        if (turn.duration_ms.is_none() || turn.usage.is_none())
-            && let Some(record) = record
-            && turn.error.is_empty()
-            && !turn.answer.trim().is_empty()
-            && history::fingerprint(&turn.answer) == record.answer
+        if !turn.accounting_failed()
+            && (!turn.error.is_empty() || (turn.duration_ms.is_some() && turn.usage.is_some()))
         {
+            continue;
+        }
+        let Some(record) = record else { continue };
+        if turn.answer.trim().is_empty() || history::fingerprint(&turn.answer) != record.answer {
+            continue;
+        }
+        if turn.accounting_failed()
+            && !record.images.is_empty()
+            && turn.usage.is_some()
+            && turn.usage == record.usage
+        {
+            if turn.activity.tools.is_empty() {
+                turn.activity.tools = turn
+                    .tools
+                    .iter()
+                    .map(|name| activity::Tool {
+                        name: name.clone(),
+                        status: activity::Status::Unknown,
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+            for (index, image) in record.images {
+                if let Some(old) = turn.activity.tools.get_mut(index)
+                    && old.status == activity::Status::Unknown
+                    && old.name == image.name
+                {
+                    *old = image;
+                }
+            }
+        }
+        if turn.error.is_empty() {
             turn.duration_ms = turn.duration_ms.or(Some(record.ms));
             turn.usage = turn.usage.or(record.usage);
         }
@@ -99,9 +146,9 @@ impl Deck {
             .strip_prefix("thr_")
             .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
             || !chat.turns.iter().any(|t| {
-                t.error.is_empty()
-                    && !t.answer.is_empty()
-                    && (t.duration_ms.is_none() || t.usage.is_none())
+                !t.answer.is_empty()
+                    && ((t.error.is_empty() && (t.duration_ms.is_none() || t.usage.is_none()))
+                        || (t.accounting_failed() && !t.tools.is_empty()))
             })
         {
             return;
@@ -152,4 +199,28 @@ fn only_restore_matching_completed_turns() {
         chat.turns.iter().map(|t| t.duration_ms).collect::<Vec<_>>(),
         [Some(1400), None, Some(10), None]
     );
+}
+
+#[test]
+fn failed_checkpoint_restores_visible_images_only_for_matching_turns() {
+    let snap = json!({"turns":[{"id":"a","status":"completed","duration_ms":1250,"usage":{"input_tokens":300,"output_tokens":22}}],
+    "items":[
+        {"turn_id":"a","kind":"agent_message","detail":"reply"},
+        {"turn_id":"a","kind":"tool_call","status":"completed","metadata":{"tool_name":"read","tool_input":{"path":"first.png"}}},
+        {"turn_id":"a","kind":"tool_call","status":"completed","metadata":{"tool_name":"read","tool_input":{"path":"second.png"},"response_redacted":true}}
+    ]});
+    let mut chat: Chat =
+        serde_json::from_value(json!({"title":"test","cwd":"fixture","turns":[]})).unwrap();
+    chat.turns.push(state::Turn{
+        error:"Failed to reconcile thread source accounting: session cost has no exact legacy/source decomposition".into(),
+        answer:"different".into(),usage:Some((300,22)),tools:vec!["read".into(),"read".into()],..Default::default()
+    });
+    apply(&mut chat, records(&snap));
+    assert!(chat.turns[0].activity.tools.is_empty());
+    chat.turns[0].answer = "reply".into();
+    apply(&mut chat, records(&snap));
+    let tools = &chat.turns[0].activity.tools;
+    assert_eq!(tools[0].image.as_deref(), Some(Path::new("first.png")));
+    assert!(tools[1].image.is_none());
+    assert!(chat.turns[0].accounting_failed());
 }

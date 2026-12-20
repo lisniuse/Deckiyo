@@ -114,9 +114,14 @@ fn skill_heading(ui: &mut Ui<'_>, item: &V, source: &str) {
                 .text_size(15)
                 .truncate();
         });
-        ui.row().px(8).h(22).bg(t.muted).rounded(6).children(|ui| {
-            ui.text(source).muted().text_size(12).truncate();
-        });
+        ui.row()
+            .px(8)
+            .h(22)
+            .bg(crate::chrome::panel_fill(t))
+            .rounded(6)
+            .children(|ui| {
+                ui.text(source).muted().text_size(12).truncate();
+            });
     });
 }
 fn skill_location(ui: &mut Ui<'_>, l: Lang, item: &V) -> bool {

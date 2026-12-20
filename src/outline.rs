@@ -67,9 +67,6 @@ fn preview(
 }
 
 pub fn draw(ui: &mut Ui<'_>, area: &Response, turns: &[Turn], l: Lang, busy: bool) {
-    if turns.len() < 2 {
-        return;
-    }
     let (Some(view), Some(metrics)) = (ui.scroll_viewport(area), ui.scroll_metrics(area)) else {
         return;
     };
@@ -78,6 +75,40 @@ pub fn draw(ui: &mut Ui<'_>, area: &Response, turns: &[Turn], l: Lang, busy: boo
     }
     let count = turns.len();
     let bottom = metrics.offset >= metrics.max_offset() - 1.;
+    if !bottom {
+        ui.key("jump-latest", |ui| {
+            let mut t = ui.theme();
+            let size = 36.;
+            t.control_height = size;
+            t.radius = size * 0.5;
+            ui.column()
+                .absolute()
+                .left((view.w - size) * 0.5)
+                .top(view.h - size - 12.)
+                .size(size, size)
+                .rounded(t.radius)
+                .bg(t.surface)
+                .shadow(10, 3, t.shadow)
+                .children(|ui| {
+                    ui.with_theme(t, |ui| {
+                        if ui
+                            .button(l.t("jump_latest"))
+                            .icon(crate::I::ArrowDown)
+                            .icon_only()
+                            .outline()
+                            .tooltip(l.t("jump_latest"))
+                            .clicked()
+                        {
+                            ui.scroll_to_end(area);
+                            ui.request_repaint();
+                        }
+                    });
+                });
+        });
+    }
+    if count < 2 {
+        return;
+    }
     // Several of the last rows may share the same clamped position.
     let selected = ui.local_mut(
         "jump",

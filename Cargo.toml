@@ -1,6 +1,6 @@
 [package]
 name = "deckiyo"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "Native desktop client for the CodeWhale coding agent"
 license = "GPL-3.0-or-later"

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.5](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.5) — 2026-12-21
+
+- Show files delivered by the CodeWhale `present` tool below replies in live chats, history and scheduled reports. Open files with the system default app, open the containing folder or copy their paths.
+- Add a skill discovery switch under Configuration → Settings → Extensions. Keep CodeWhale skills and explicit `skills_dir` paths while skipping shared directories. Restart the local service when idle to apply.
+- Refresh English and Chinese documentation and screenshots.
+
 ## [0.2.4](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.4) — 2026-12-20
 
 - Introduce the Deckiyo name, a split D icon and a matching abstract welcome graphic. Keep the existing profile in `~/.pilot-deck/`. Download this release manually when upgrading from PilotDeck. Future updates use the Deckiyo repository.

@@ -1628,14 +1628,14 @@ fn readme_previews() {
                 });
             }
             let prompt = if zh {
-                "帮我检查一下构建流程。每个平台要发布哪些文件？"
+                "帮我检查一下发布流程。每个平台需要哪些文件？"
             } else {
-                "Check the build workflow. Which files should we ship for each platform?"
+                "Check the release workflow. Which files should we ship for each platform?"
             };
             let answer = if zh {
-                "## 桌面版发布清单\n\n工作流会构建 **三个桌面版本**。每个压缩包只需包含一个可执行文件。\n\n| 平台 | 架构 | 文件 |\n|:---|:---|:---|\n| Windows | x64 | `PilotDeck.exe` |\n| macOS | Intel 和 Apple Silicon | `pilotdeck` |\n| Linux | x64 | `pilotdeck` |\n\n在创建版本标签前，先运行测试并检查锁定的依赖。\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
+                "## 桌面版发布清单\n\n为三个平台准备 **五个发布包**。每个包包含一个可执行文件和许可声明。\n\n| 平台 | 架构 | 文件 |\n|:---|:---|:---|\n| Windows | x64 / ARM64 | `PilotDeck.exe` |\n| macOS | Intel 和 Apple Silicon | `pilotdeck` |\n| Linux | x64 / ARM64 | `pilotdeck` |\n\n创建版本标签前，使用锁定的依赖运行测试并构建。\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
             } else {
-                "## Desktop release checklist\n\nThe workflow builds **three desktop versions**. Each archive needs just one executable.\n\n| Platform | Architecture | Executable |\n|:---|:---|:---|\n| Windows | x64 | `PilotDeck.exe` |\n| macOS | Intel and Apple Silicon | `pilotdeck` |\n| Linux | x64 | `pilotdeck` |\n\nBefore tagging the release, run the tests and build with the locked dependencies.\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
+                "## Desktop release checklist\n\nShip **five packages** for three platforms. Each includes one executable and license notices.\n\n| Platform | Architecture | Executable |\n|:---|:---|:---|\n| Windows | x64 / ARM64 | `PilotDeck.exe` |\n| macOS | Intel and Apple Silicon | `pilotdeck` |\n| Linux | x64 / ARM64 | `pilotdeck` |\n\nBefore tagging the release, run the tests and build with the locked dependencies.\n\n~~~sh\ncargo test --release --locked\ncargo build --release --locked\n~~~"
             };
             app.data.chats.push(state::Chat {
                 local_pin: false,
@@ -1758,6 +1758,58 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guideupdates{suffix}"));
+
+        // Use the settings search to show complete sections in both languages.
+        app.preview_output_settings(demo.path().join("config.toml"));
+        app.prefs.query = lang.t("output_group").into();
+        for _ in 0..5 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guideoutput{suffix}"));
+
+        app.data.fonts = serde_json::from_value(serde_json::json!({
+            "interface":{"family":"Segoe UI","size":14},
+            "chat":{"family":if zh {"Microsoft YaHei"} else {"Georgia"},"size":18},
+            "code":{"family":"Cascadia Mono","size":15}
+        }))
+        .unwrap();
+        let _ = cpui_render::installed_fonts();
+        app.prefs.query = lang.t("fonts").into();
+        for _ in 0..40 {
+            ctx.frame(&mut canvas, &mut app);
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        preview(&canvas, &format!("guidefonts{suffix}"));
+
+        app.data.fonts = Default::default();
+        app.data.dark = true;
+        app.data.chats[1].title = if zh {
+            "预览本地文档"
+        } else {
+            "Preview documentation"
+        }
+        .into();
+        app.data.chats[2].title = if zh {
+            "启动开发服务器"
+        } else {
+            "Start the dev server"
+        }
+        .into();
+        app.preview_background_jobs();
+        // Leave a clear area beneath the title bar for the process popover.
+        let mut canvas = Offscreen::new(1180., 1280., 1.).unwrap();
+        let mut t = chrome::chosen(&app.data, true).skin();
+        t.motion = 0.;
+        let mut ctx = Context::new(t);
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        click_control(&mut ctx, &mut canvas, &mut app, "jobs_title");
+        ctx.input.pointer = None;
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guidejobs{suffix}"));
     }
 }
 

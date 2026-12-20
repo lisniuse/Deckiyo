@@ -14,7 +14,7 @@
 
 Open a project, pick up a CodeWhale session, and see which files the agent reads or changes as it works. Manage chats, providers, permissions, and model settings in one native window on Windows, macOS, and Linux.
 
-![PilotDeck in dark mode with workspace history, tool calls, a Markdown table and a code block](docs/screenshots/chat-en.png)
+![Dark chat showing a release checklist, collapsed activity, numbered code and average output speed](docs/screenshots/chat-en.png)
 
 ## Performance
 
@@ -113,6 +113,8 @@ Under **Settings → CodeWhale → Output and retries**, leave the per-request t
 
 Enable **Retry at the output limit** to retry an exhausted response with no answer or tool call. The retry count also applies to reasoning-only responses. It defaults to 2 and accepts 0 to disable retries. Both settings update the shared CodeWhale configuration. Retries can incur additional charges. Save the settings and restart the local service when idle, or wait for its next launch.
 
+![Example output settings with a 131072-token limit and one retry](docs/screenshots/output-en.png)
+
 ## Manage CodeWhale from chat
 
 Try “Schedule a weekday project summary. Ask me which time and what to include.” A model with tool support can ask questions, wait for your choices or text, and continue the same turn. Switch chats without losing answers. Skip a question to continue without that answer, or stop the turn to cancel.
@@ -137,17 +139,23 @@ Under **Settings → General → Task notifications**, choose a desktop banner a
 
 Fenced code blocks have line numbers and theme-aware syntax colors for common languages. Copying a block copies only the code.
 
+## Manage background processes
+
+The server icon in the title bar lists running AI background processes managed by the current CodeWhale service. Jump to a conversation, open or copy a local address, or confirm stopping a job and its children. Ports are hints from launch arguments or program output. Detached processes outside CodeWhale's job list are not shown.
+
+![Background processes in the title bar showing two local servers, their ports and stop controls](docs/screenshots/jobs-en.png)
+
 ## Make it yours
 
 Choose a light and a dark theme from 16 built-in palettes. Switch between them in the title bar. English is the default for new installations. Switch to Simplified Chinese in **Settings → General → Language**.
 
 | General settings | Appearance |
 | --- | --- |
-| ![General settings with language, permissions, providers and close behavior](docs/screenshots/settings-en.png) | ![Eight light and eight dark theme previews](docs/screenshots/themes-en.png) |
+| ![General settings with language, permissions, providers and notifications](docs/screenshots/settings-en.png) | ![Eight light and eight dark theme previews](docs/screenshots/themes-en.png) |
 
 Choose separate fonts and sizes for the interface, chat text and code blocks in **Settings → Appearance → Fonts and sizes**. Search installed fonts by name. Sizes apply immediately, and a preview shows your choices before you restart to load the new families. Inline code uses the code font at the surrounding text size.
 
-The server icon in the title bar lists running AI background processes managed by the current CodeWhale service. Jump to a conversation, open or copy a local address, or confirm stopping a job and its children. Ports are hints from launch arguments or program output. Detached processes outside CodeWhale's job list are not shown.
+![Separate font families and sizes for the interface, chat and code, with a preview](docs/screenshots/fonts-en.png)
 
 On normal exit PilotDeck remembers the window size, position, maximized state, sidebar, last page, saved chat and reading position in `~/.pilot-deck/window.json`. Wayland controls window placement. Temporary chats, drafts, confirmation dialogs and execution permissions are excluded. No message is resent.
 

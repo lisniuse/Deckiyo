@@ -394,6 +394,20 @@ mod tests {
     use super::*;
     use crate::tests::{click_control, preview};
 
+    impl Deck {
+        pub(crate) fn preview_output_settings(&mut self, path: PathBuf) {
+            let mut form = Form::new(&self.data);
+            form.loaded(Source {
+                path,
+                saved: Retry::default(),
+            });
+            form.cap = "131072".into();
+            form.enabled = true;
+            form.count = "1".into();
+            self.prefs.output = Some(form);
+        }
+    }
+
     #[test]
     fn saves_output_from_settings_and_resets_without_touching_other_keys() {
         let temp = tempfile::tempdir().unwrap();

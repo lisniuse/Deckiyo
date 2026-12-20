@@ -419,6 +419,20 @@ mod tests {
         "cwd":"Demo","elapsed_ms":162125,"started_at":"2026-12-20T00:00:00Z"})
     }
 
+    impl Deck {
+        pub(crate) fn preview_background_jobs(&mut self) {
+            self.center.fixture = true;
+            self.data.chats[1].session = Some("thr_demo".into());
+            self.data.chats[2].session = Some("thr_dev".into());
+            let mut dev = sample();
+            dev["thread_id"] = json!("thr_dev");
+            dev["job_id"] = json!("job-b");
+            dev["command"] = json!("npm run dev -- --port 5173");
+            dev["elapsed_ms"] = json!(27000);
+            self.center.jobs.items = vec![process(&sample()).unwrap(), process(&dev).unwrap()];
+        }
+    }
+
     #[test]
     fn only_live_agent_jobs_and_local_endpoints() {
         let mut row = sample();

@@ -1,4 +1,4 @@
-PilotDeck third-party notices
+Deckiyo third-party notices
 =============================
 
 Rust dependencies for the desktop targets in Cargo.lock, including build tools.

@@ -1,8 +1,8 @@
-# PilotDeck contributor instructions
+# Deckiyo contributor instructions
 
 ## Scope
 
-These instructions apply to the entire repository. PilotDeck is a native Rust and CPUI desktop client for CodeWhale. Keep engine behavior and settings distinct from PilotDeck preferences.
+These instructions apply to the entire repository. Deckiyo is a native Rust and CPUI desktop client for CodeWhale. Keep engine behavior and settings distinct from Deckiyo preferences.
 
 ## Commits
 

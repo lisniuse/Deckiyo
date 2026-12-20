@@ -1,12 +1,12 @@
 ---
 name: Bug report
-about: Report a reproducible problem in PilotDeck
+about: Report a reproducible problem in Deckiyo
 title: ""
 ---
 
 **Environment**
 
-- PilotDeck version
+- Deckiyo version
 - CodeWhale version
 - OS and architecture
 - Permission mode and interface language

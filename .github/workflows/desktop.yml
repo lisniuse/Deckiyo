@@ -17,23 +17,23 @@ jobs:
       matrix:
         include:
           - runner: windows-latest
-            artifact: PilotDeck-windows-x64
-            file: target/release/pilotdeck.exe
+            artifact: Deckiyo-windows-x64
+            file: target/release/deckiyo.exe
           - runner: windows-11-arm
-            artifact: PilotDeck-windows-arm64
-            file: target/release/pilotdeck.exe
+            artifact: Deckiyo-windows-arm64
+            file: target/release/deckiyo.exe
           - runner: ubuntu-22.04
-            artifact: PilotDeck-linux-x64
-            file: target/release/pilotdeck
+            artifact: Deckiyo-linux-x64
+            file: target/release/deckiyo
           - runner: ubuntu-22.04-arm
-            artifact: PilotDeck-linux-arm64
-            file: target/release/pilotdeck
+            artifact: Deckiyo-linux-arm64
+            file: target/release/deckiyo
           - runner: macos-15-intel
-            artifact: PilotDeck-macos-intel-tests
+            artifact: Deckiyo-macos-intel-tests
             tests_only: true
           - runner: macos-latest
-            artifact: PilotDeck-macos-universal
-            file: target/universal/pilotdeck
+            artifact: Deckiyo-macos-universal
+            file: target/universal/deckiyo
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,10 +74,10 @@ jobs:
           cargo build --locked --release
           cargo build --locked --release --target "$other"
           mkdir -p target/universal
-          lipo -create target/release/pilotdeck "target/$other/release/pilotdeck" -output target/universal/pilotdeck
-          codesign --force --sign - target/universal/pilotdeck
-          codesign --verify --strict target/universal/pilotdeck
-          lipo target/universal/pilotdeck -verify_arch arm64 x86_64
+          lipo -create target/release/deckiyo "target/$other/release/deckiyo" -output target/universal/deckiyo
+          codesign --force --sign - target/universal/deckiyo
+          codesign --verify --strict target/universal/deckiyo
+          lipo target/universal/deckiyo -verify_arch arm64 x86_64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.tests_only != true
         with:

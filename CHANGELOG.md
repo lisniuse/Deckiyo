@@ -1,19 +1,21 @@
 # Changelog
 
-## Unreleased
+## [0.2.4](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.4) — 2026-12-20
 
-- Introduce the Deckiyo name, a split D icon and a matching abstract welcome graphic. Keep the existing profile and update channel.
+- Introduce the Deckiyo name, a split D icon and a matching abstract welcome graphic. Keep the existing profile in `~/.pilot-deck/`. Download this release manually when upgrading from PilotDeck. Future updates use the Deckiyo repository.
 - Configure tool approvals and missed runs for each schedule. Review pending tool calls from the title bar, handle missed occurrences, inspect failures and retry a task.
 - Check for active background work before quitting, stopping the service or switching executables.
+- Keep internal tool status messages out of restored chats and search results. Rejoin cached replies split by these messages when the original snapshot confirms the match.
+- Soften active reasoning and tool animations, combine the workspace menu icon and refresh screenshots in both guides.
 
-## [0.2.3](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.3) — 2026-12-20
+## [0.2.3](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.3) — 2026-12-20
 
 - Add model IDs individually or in batches to a custom provider, choose a default and switch between saved models in chat.
 - Configure provider authentication, routing, headers, transport security and per-model context windows. Test a model through CodeWhale without changing the active provider.
 - Edit global AGENTS.md, manage additional instruction files in load order and inspect the bundled CodeWhale 0.10.5 prompt in Settings.
 - Open the current workspace in a file manager, terminal or configured editor from the title bar.
 
-## [0.2.2](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.2) — 2026-12-20
+## [0.2.2](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.2) — 2026-12-20
 
 - Preview workspace images from successful read calls and open sent images in a built-in viewer with zoom, pan and fit-to-window controls.
 - Keep reasoning sections collapsed until opened. Highlight active reasoning and tool calls, show context compaction progress and jump back to the latest message with one click.
@@ -22,7 +24,7 @@
 - Default the requested output allowance to 512K (524,288 tokens) when no limit is configured. Existing custom values are preserved. The engine, model and available context can impose lower limits.
 - Explain CodeWhale cost reconciliation failures when saving a session. Keep the original diagnostic and recover image references from matching runtime records when available.
 
-## [0.2.1](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.1) — 2026-12-20
+## [0.2.1](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.1) — 2026-12-20
 
 - Manage CodeWhale background programs from the title bar. Inspect port hints, open the source chat or confirm stopping the process.
 - Restore the last window, sidebar, page and reading position on a normal exit.
@@ -37,7 +39,7 @@
 - Launch the local CodeWhale process in the background and skip redundant profile writes and executable searches during startup.
 - Start a chat directly from the context menu of a project or pinned folder.
 
-## [0.2.0](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.0) — 2026-12-19
+## [0.2.0](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.0) — 2026-12-19
 
 ### Conversations
 
@@ -82,7 +84,7 @@
 - Show the view from a sailboat helm on the home screen.
 - Document Windows startup and memory measurements with a reproducible PowerShell benchmark.
 
-## [0.1.0](https://github.com/lisniuse/PilotDeck/releases/tag/v0.1.0) — 2026-12-19
+## [0.1.0](https://github.com/lisniuse/Deckiyo/releases/tag/v0.1.0) — 2026-12-19
 
 First public release.
 

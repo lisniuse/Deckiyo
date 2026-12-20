@@ -845,7 +845,8 @@ impl Deck {
                         "app_auto_install",
                         "app_releases",
                     ],
-                ) || "pilotdeck".contains(q)
+                ) || "deckiyo".contains(q)
+                    || "pilotdeck".contains(q)
                 {
                     found = true;
                     ui.column()

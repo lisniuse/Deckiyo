@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 # Run a release build with an isolated profile, no CLI and no network checks.
 param(
-    [string]$Binary = "$PSScriptRoot/../target/release/pilotdeck.exe",
+    [string]$Binary = "$PSScriptRoot/../target/release/deckiyo.exe",
     [ValidateRange(3, 100)][int]$Runs = 10,
     [string]$Scratch = [IO.Path]::GetTempPath()
 )
@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'This benchmark requires Windows.' }
 $exe = Get-Item -LiteralPath $Binary
 $root = (Resolve-Path -LiteralPath $Scratch).Path
-$profileName = 'pilotdeck-bench-' + [guid]::NewGuid().ToString('N')
+$profileName = 'deckiyo-bench-' + [guid]::NewGuid().ToString('N')
 $profilePath = Join-Path $root $profileName
 $dir = New-Item -ItemType Directory -Path $profilePath
 function Get-SampleMedian([double[]]$Numbers) {
@@ -36,7 +36,7 @@ try {
             do {
                 $app.Refresh()
                 if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 12) { throw 'Window did not open' }
-                if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'PilotDeck') { break }
+                if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'Deckiyo') { break }
                 [Threading.Thread]::Sleep(2)
             } while ($true)
             $elapsed = $timer.Elapsed.TotalMilliseconds

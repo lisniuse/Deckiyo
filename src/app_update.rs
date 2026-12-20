@@ -1,4 +1,4 @@
-//! PilotDeck stable releases. CodeWhale has a separate CLI update check.
+//! Deckiyo stable releases. CodeWhale has a separate CLI update check.
 use crate::Deck;
 use cpui::Waker;
 use semver::Version;
@@ -14,8 +14,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const API: &str = "https://api.github.com/repos/lisniuse/PilotDeck/releases/latest";
-pub const RELEASES: &str = "https://github.com/lisniuse/PilotDeck/releases";
+const API: &str = "https://api.github.com/repos/lisniuse/Deckiyo/releases/latest";
+pub const RELEASES: &str = "https://github.com/lisniuse/Deckiyo/releases";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const ARCHIVE_LIMIT: u64 = 64 * 1024 * 1024;
 const BINARY_LIMIT: u64 = 128 * 1024 * 1024;
@@ -59,7 +59,7 @@ fn parse(bytes: &[u8]) -> Result<(Version, Option<Asset>)> {
     let Some(platform) = package(env::consts::OS, env::consts::ARCH) else {
         return Ok((v, None));
     };
-    let name = format!("PilotDeck-{tag}-{platform}");
+    let name = format!("Deckiyo-{tag}-{platform}");
     let url = format!("{RELEASES}/download/{tag}/{name}");
     let asset = r.assets.into_iter().find(|a| {
         a.name == name
@@ -78,7 +78,7 @@ fn fetch(url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>> {
         .https_only(true)
         .max_redirects(5)
         .timeout_global(Some(Duration::from_secs(seconds)))
-        .user_agent(concat!("PilotDeck/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Deckiyo/", env!("CARGO_PKG_VERSION")))
         .build();
     let mut response = ureq::Agent::new_with_config(cfg)
         .get(url)
@@ -123,9 +123,9 @@ fn unpack(data: &[u8], out: &mut NamedTempFile) -> Result<()> {
     let mut archive =
         zip::ZipArchive::new(io::Cursor::new(data)).map_err(|_| "app_integrity_error")?;
     let file = archive
-        .by_name("PilotDeck.exe")
+        .by_name("Deckiyo.exe")
         .map_err(|_| "app_integrity_error")?;
-    if !file.is_file() || file.name_raw() != b"PilotDeck.exe" {
+    if !file.is_file() || file.name_raw() != b"Deckiyo.exe" {
         return Err("app_integrity_error");
     }
     let size = file.size();
@@ -137,7 +137,7 @@ fn unpack(data: &[u8], out: &mut NamedTempFile) -> Result<()> {
     let mut archive = tar::Archive::new(stream);
     for item in archive.entries().map_err(|_| "app_integrity_error")? {
         let file = item.map_err(|_| "app_integrity_error")?;
-        if file.path_bytes().as_ref() == b"pilotdeck" && file.header().entry_type().is_file() {
+        if file.path_bytes().as_ref() == b"deckiyo" && file.header().entry_type().is_file() {
             let size = file.size();
             return copy_binary(file, out, size);
         }
@@ -173,7 +173,7 @@ fn replace(file: NamedTempFile) -> io::Result<()> {
         let exe = env::current_exe()?;
         let parent = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let backup = tempfile::tempdir_in(parent)?;
-        let old = backup.path().join("PilotDeck.exe");
+        let old = backup.path().join("Deckiyo.exe");
         fs::copy(&exe, &old)?;
         if let Err(error) = self_replace::self_replace(file.path()) {
             if !exe.exists() && fs::rename(old, &exe).is_err() {
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn stable_feed_only() {
         let suffix = package(env::consts::OS, env::consts::ARCH).unwrap();
-        let name = format!("PilotDeck-v2.0.0-{suffix}");
+        let name = format!("Deckiyo-v2.0.0-{suffix}");
         let mut r = json!({"tag_name":"v2.0.0","draft":false,"prerelease":false,
             "assets":[{"name":name,"browser_download_url":format!("{RELEASES}/download/v2.0.0/{name}"),"size":3,"digest":format!("sha256:{:x}",Sha256::digest(b"abc"))}]});
         let (version, asset) = parse(&serde_json::to_vec(&r).unwrap()).unwrap();
@@ -426,12 +426,12 @@ mod tests {
     }
     #[test]
     #[ignore = "uses the public GitHub API and downloads the release to a temporary directory"]
-    fn live_pilotdeck_release() {
+    fn live_deckiyo_release() {
         let (version, asset) = lookup().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = stage(&asset.unwrap(), dir.path()).unwrap();
         eprintln!(
-            "Verified and staged PilotDeck {version}, {} bytes",
+            "Verified and staged Deckiyo {version}, {} bytes",
             file.as_file().metadata().unwrap().len()
         );
     }

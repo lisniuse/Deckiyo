@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="README.md">English</a> · 简体中文 ·
-  <a href="https://github.com/lisniuse/PilotDeck/releases">下载</a> ·
+  <a href="https://github.com/lisniuse/Deckiyo/releases">下载</a> ·
   <a href="docs/guide.zh-CN.md">使用指南</a>
 </p>
 
@@ -55,7 +55,7 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 按表中的文件名后缀选择发布包。从 0.2.1 起，Windows 和 Linux 提供 ARM64 原生版。自动更新会沿用当前程序的架构。在 ARM64 设备上使用 x64 模拟运行的用户，需手动换一次 ARM64 包。Intel Mac 和 Apple 芯片 Mac 共用一个通用包。
 
-1. 从 [Deckiyo 发布页](https://github.com/lisniuse/PilotDeck/releases) 下载对应平台的版本，或者[从源码构建](#从源码构建)。
+1. 从 [Deckiyo 发布页](https://github.com/lisniuse/Deckiyo/releases) 下载对应平台的版本，或者[从源码构建](#从源码构建)。
 2. 首次启动默认使用英文。点击左下角齿轮，在 **Settings → General → Language** 中选择「简体中文」。
 3. 安装 [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases)。Deckiyo 会从 `PATH` 和常用安装目录查找程序。若未找到，可以在「设置 → CodeWhale」中下载，解压后选择可执行文件并保存路径。
 4. 打开「设置 → 通用 → 供应商与模型」，确认要使用的供应商和模型。这里保存的修改会更新 CodeWhale 自己的配置。可以为支持 API Key 的供应商填写密钥，也可以沿用 CodeWhale 已有的登录凭据。
@@ -184,7 +184,7 @@ Deckiyo 默认自动启动 CodeWhale 本地服务，供交互聊天、技能管�
 
 ## 开机自启与软件更新
 
-以下功能从 **0.2.0** 开始提供。使用 0.1.0 的用户，请等正在运行的任务结束后，从托盘退出 Deckiyo，再用 [最新发布包](https://github.com/lisniuse/PilotDeck/releases/latest) 中的可执行文件手动替换旧版。保留原有的 `~/.pilot-deck/` 文件夹。
+**从 PilotDeck 0.2.3 或更早版本升级**时，旧版更新器会校验旧仓库地址。首次升级请手动下载对应平台的 [Deckiyo 发布包](https://github.com/lisniuse/Deckiyo/releases/latest)，等运行中的任务完成，从托盘退出 PilotDeck，再启动新版。保留 `~/.pilot-deck/` 即可沿用配置和会话。如果可执行文件路径改变，请更新快捷方式。此前开启过登录自启的用户还需在新版中重新开启。
 
 - 在「设置 → 通用」中开启「登录时启动 Deckiyo」，只对当前系统用户生效，默认关闭。建议先把程序放到固定目录。
 - 在「设置 → 关于」查看当前版本，手动检查 GitHub 最新稳定版。默认启动时检查一次，此后运行期间每 24 小时检查一次。关闭自动检查后仍可手动检查。
@@ -209,12 +209,12 @@ Deckiyo 默认自动启动 CodeWhale 本地服务，供交互聊天、技能管�
 安装 Git、稳定版 Rust 和 Cargo。Windows 需要 MSVC 与 Windows SDK，macOS 需要 Xcode Command Line Tools。Linux 需要 X11 或 Wayland 桌面环境和系统字体，托盘功能需要桌面支持 StatusNotifier。
 
 ```sh
-git clone https://github.com/lisniuse/PilotDeck.git
-cd PilotDeck
+git clone https://github.com/lisniuse/Deckiyo.git
+cd Deckiyo
 cargo build --release --locked
 ```
 
-Windows 运行 `target/release/pilotdeck.exe`，macOS 和 Linux 运行 `target/release/pilotdeck`。启动时可将工作区路径作为第一个参数传入。
+Windows 运行 `target/release/deckiyo.exe`，macOS 和 Linux 运行 `target/release/deckiyo`。启动时可将工作区路径作为第一个参数传入。
 
 更多内容见[使用指南](docs/guide.zh-CN.md)、[贡献说明](CONTRIBUTING.md)、[安全问题反馈](SECURITY.md)和[更新日志](CHANGELOG.md)。
 

@@ -10,7 +10,7 @@
 
 <p align="center">
   English · <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="https://github.com/lisniuse/PilotDeck/releases">Downloads</a> ·
+  <a href="https://github.com/lisniuse/Deckiyo/releases">Downloads</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -55,7 +55,7 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 Choose the release file ending in the name above. Windows and Linux ARM64 builds start with 0.2.1. If you previously ran an x64 copy under emulation, switch to the native ARM64 package manually once. Automatic updates follow the installed executable's architecture. Both Mac architectures share one download.
 
-1. Download the build for your platform from [Deckiyo releases](https://github.com/lisniuse/PilotDeck/releases) or [build from source](#build-from-source).
+1. Download the build for your platform from [Deckiyo releases](https://github.com/lisniuse/Deckiyo/releases) or [build from source](#build-from-source).
 2. Install [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases). Deckiyo looks for the executable on your `PATH` and in common installation folders. If it cannot find it, open **Settings → CodeWhale** to download CodeWhale or select the installed program. Save the path.
 3. Open **Settings → General → Providers & models** to check your provider and model. Changes saved here update CodeWhale's own configuration. Enter an API key for a supported provider or use credentials already available to CodeWhale.
 4. Pick a project folder in the title bar. Start in **Read only** and ask, “Where does this project load its configuration?” Expand the tool calls to inspect the files CodeWhale read.
@@ -183,7 +183,7 @@ On normal exit Deckiyo remembers the window size, position, maximized state, sid
 
 ## Startup and updates
 
-These controls are available starting with **0.2.0**. If you use 0.1.0, wait for running tasks to finish, quit Deckiyo from the tray, then manually replace the executable with the one from the [latest release](https://github.com/lisniuse/PilotDeck/releases/latest). Keep your existing `~/.pilot-deck/` folder.
+**Upgrading from PilotDeck 0.2.3 or earlier?** The old updater checks the previous repository URL. For the first upgrade, download the [Deckiyo release](https://github.com/lisniuse/Deckiyo/releases/latest) for your platform. Wait for active tasks to finish, quit PilotDeck from the tray and launch the new executable. Keep `~/.pilot-deck/`. If the executable path changes, update your shortcuts and re-enable launch at login if you used it.
 
 - **Settings → General → Launch Deckiyo at login** starts the app for your account only. It is off by default. Keep the executable in a stable location.
 - **Settings → About** shows the running version and checks GitHub for a newer stable release. Automatic checks run at startup and every 24 hours while the app stays open. You can disable them and still check manually.
@@ -208,12 +208,12 @@ New installations start in **Read only**. Set a default under **Settings → Gen
 Install stable Rust with Cargo and Git. Windows builds require MSVC and the Windows SDK. On macOS install Xcode Command Line Tools. Linux needs a desktop session with X11 or Wayland and system fonts. Tray support depends on a StatusNotifier host.
 
 ```sh
-git clone https://github.com/lisniuse/PilotDeck.git
-cd PilotDeck
+git clone https://github.com/lisniuse/Deckiyo.git
+cd Deckiyo
 cargo build --release --locked
 ```
 
-Run `target/release/pilotdeck.exe` on Windows or `target/release/pilotdeck` on macOS and Linux. You can pass a workspace directory as the first argument.
+Run `target/release/deckiyo.exe` on Windows or `target/release/deckiyo` on macOS and Linux. You can pass a workspace directory as the first argument.
 
 See [Contributing](CONTRIBUTING.md) for tests, [Security](SECURITY.md) for private reporting, and the [changelog](CHANGELOG.md) for release notes.
 

@@ -8,6 +8,6 @@ title: ""
 
 **Which CodeWhale command, setting, or workflow is involved?**
 
-**How should it work in PilotDeck?**
+**How should it work in Deckiyo?**
 
 Please use synthetic examples and omit credentials and private project details.

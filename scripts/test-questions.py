@@ -136,7 +136,7 @@ def main():
                 ["cargo", "test", "--release", "--locked", "--no-run", "--message-format=json"],
                 cwd=repo, text=True)
             exe = next(obj["executable"] for obj in map(json.loads, build.splitlines())
-                       if obj.get("executable") and obj["target"]["name"] == "pilotdeck")
+                       if obj.get("executable") and obj["target"]["name"] == "deckiyo")
             try:
                 target = ("manage::tests::native_delivery" if "--schedules" in sys.argv
                           else "questions::tests::native_questions")

@@ -1,6 +1,6 @@
-# Contributing to PilotDeck
+# Contributing to Deckiyo
 
-Issues and pull requests in English or Simplified Chinese are welcome. PilotDeck is a desktop interface for CodeWhale. If a change depends on a particular CLI version, specify the version and the command or event it exposes.
+Issues and pull requests in English or Simplified Chinese are welcome. Deckiyo is a desktop interface for CodeWhale. If a change depends on a particular CLI version, specify the version and the command or event it exposes.
 
 ## Local development
 
@@ -25,7 +25,7 @@ The default test suite uses synthetic sessions and offscreen CPUI windows. The i
 | Login and desktop updates | `src/startup.rs`, `src/app_update.rs` |
 | Interface text | `locales/en.json` and `locales/zh-CN.json` |
 
-Keep UI text in both language catalogs. Preserve the distinction between PilotDeck preferences and changes to the shared CodeWhale configuration.
+Keep UI text in both language catalogs. Preserve the distinction between Deckiyo preferences and changes to the shared CodeWhale configuration.
 
 ## Commit messages
 

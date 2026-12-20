@@ -11,7 +11,7 @@ Deckiyo 是一个用 Rust 和 CPUI 开发的 CodeWhale 原生桌面客户端。�
 每个操作系统单独构建一个客户端可执行文件。应用内置图片、图标和中英文语言包，不需要 WebView、Node.js 或本地资源目录。CodeWhale 是独立运行的外部引擎，需要安装在本机，测试版本为 0.10.5。
 
 1. 首次打开后在「设置 → CodeWhale」中检查可执行程序路径。客户端自动从 PATH 和常用安装位置查找。模型与密钥由 CodeWhale 管理。
-2. 点击左上方文件夹选择项目。也可从命令行传入项目目录，例如 `pilotdeck /path/to/project`。
+2. 点击左上方文件夹选择项目。也可从命令行传入项目目录，例如 `deckiyo /path/to/project`。
 3. 选择模型和权限，输入任务后按 Enter 发送，Shift + Enter 换行。回形针会将相对路径插入输入框，模型可按需调用读取工具。
 4. 在普通会话中使用 Ctrl + N 新建、Ctrl + K 搜索、Ctrl + O 选择工作区、Ctrl + , 打开设置。macOS 使用 Command。
 
@@ -31,6 +31,8 @@ Deckiyo 是一个用 Rust 和 CPUI 开发的 CodeWhale 原生桌面客户端。�
 最小化到托盘会保留当前对话、草稿和运行中的任务。托盘菜单提供显示主窗口、最小化到托盘和退出。Windows 左键单击图标即可恢复窗口。macOS 在菜单栏显示图标。Linux 需要桌面环境提供 StatusNotifierHost，Wayland 恢复时会重建窗口。托盘初始化失败时关闭窗口仍可选择取消或退出。直接退出或使用托盘菜单退出会停止当前任务。
 
 ## 启动与更新 Deckiyo
+
+从 PilotDeck 0.2.3 或更早版本首次升级时，请手动下载 [Deckiyo 发布包](https://github.com/lisniuse/Deckiyo/releases/latest)。等任务结束并从托盘退出旧版后，启动新版即可沿用 `~/.pilot-deck/` 下的配置和会话。后续更新使用新的仓库地址。
 
 从 0.2.0 起，可在「设置 → 通用」为当前用户设置登录自启。此选项默认关闭，Windows 使用当前用户的 Run 注册表项，macOS 使用用户 LaunchAgent，Linux 使用 XDG 自动启动目录。移动程序后需在新位置重新开启。
 
@@ -264,7 +266,7 @@ cargo test --release --locked
 cargo clippy --release --all-targets -- -D warnings
 ```
 
-Windows 需要 MSVC 和 Windows SDK。Linux 需要可用的桌面会话、系统字体、fontconfig 和对应的 X11 或 Wayland 系统库。macOS 需要 Xcode Command Line Tools。原生构建输出位于 target/release/。GitHub Actions 工作流生成 Windows 和 Linux 的 x64、ARM64 原生版本，macOS 通用二进制文件同时支持 Intel 和 Apple 芯片。从模拟运行的 x64 切换到 ARM64 时，请先等任务结束并退出程序，再手动替换为 ARM64 包中的可执行文件，保留原配置目录。后续自动更新沿用当前程序的架构。macOS 使用临时签名，未公证。Unix 平台下载后若丢失可执行权限，请运行 `chmod +x pilotdeck`。
+Windows 需要 MSVC 和 Windows SDK。Linux 需要可用的桌面会话、系统字体、fontconfig 和对应的 X11 或 Wayland 系统库。macOS 需要 Xcode Command Line Tools。原生构建输出位于 target/release/。GitHub Actions 工作流生成 Windows 和 Linux 的 x64、ARM64 原生版本，macOS 通用二进制文件同时支持 Intel 和 Apple 芯片。从模拟运行的 x64 切换到 ARM64 时，请先等任务结束并退出程序，再手动替换为 ARM64 包中的可执行文件，保留原配置目录。后续自动更新沿用当前程序的架构。macOS 使用临时签名，未公证。Unix 平台下载后若丢失可执行权限，请运行 `chmod +x deckiyo`。
 
 ## 多语言
 

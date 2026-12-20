@@ -797,6 +797,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "deckiyo"
+version = "0.2.4"
+dependencies = [
+ "arboard",
+ "chrono",
+ "cpui",
+ "cpui-desktop",
+ "cpui-render",
+ "flate2",
+ "getrandom 0.4.4",
+ "image",
+ "libc",
+ "markdown",
+ "open",
+ "self-replace",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "toml_edit",
+ "tray-icon",
+ "ureq",
+ "windows-sys 0.61.2",
+ "winreg",
+ "winresource",
+ "zbus",
+ "zip",
+]
+
+[[package]]
 name = "derive_arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2126,38 +2158,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
-]
-
-[[package]]
-name = "pilotdeck"
-version = "0.2.3"
-dependencies = [
- "arboard",
- "chrono",
- "cpui",
- "cpui-desktop",
- "cpui-render",
- "flate2",
- "getrandom 0.4.4",
- "image",
- "libc",
- "markdown",
- "open",
- "self-replace",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "toml_edit",
- "tray-icon",
- "ureq",
- "windows-sys 0.61.2",
- "winreg",
- "winresource",
- "zbus",
- "zip",
 ]
 
 [[package]]

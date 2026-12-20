@@ -608,6 +608,13 @@ fn summary(calls: &[Tool], l: Lang) -> (I, String, bool) {
     (if shell { I::Terminal } else { I::Wrench }, title, active)
 }
 
+const SWEEP_SECONDS: f64 = 2.2;
+
+fn sweep_weight(distance: f32) -> f32 {
+    let x = (1. - distance).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
 // Use the live turn's existing repaint cadence. No animation timer survives a turn.
 fn highlight(ui: &mut Ui<'_>, title: &str, standalone: bool) {
     let t = ui.theme();
@@ -615,17 +622,21 @@ fn highlight(ui: &mut Ui<'_>, title: &str, standalone: bool) {
     let metrics = ui.font_system().metrics(font);
     let width = ui.font_system().measure(font, title).ceil();
     let height = (metrics.ascent + metrics.descent).ceil();
-    // The theme's two text tones can be nearly identical. Push the crest to
-    // full contrast and tint its shoulders, especially on short CJK labels.
-    let dark = t.is_dark();
-    let base = t
-        .muted_foreground
-        .mix(t.background, if dark { 0.13 } else { 0.12 });
-    let crest = crate::c(if dark { 0xffffff } else { 0x050914 });
-    let shoulder = base.mix(t.ring, 0.86);
-    let radius = (width * 0.28).clamp(24., 56.);
-    let phase = (ui.elapsed().as_millis() % 1500) as f32 / 1500.;
-    let center = phase * (width + radius) - radius * 0.5;
+    // Keep the weight constant. A wide, low-contrast crest crosses the
+    // entire title and clears both ends before the phase wraps.
+    let base = t.muted_foreground;
+    // A few palettes use almost identical muted and normal foregrounds.
+    // Shift the existing tone evenly, keeping its hue and a bounded contrast.
+    let offset = if t.is_dark() { 0.17 } else { -0.16 };
+    let crest = cpui::Color {
+        r: (base.r + offset).clamp(0., 1.),
+        g: (base.g + offset).clamp(0., 1.),
+        b: (base.b + offset).clamp(0., 1.),
+        ..base
+    };
+    let radius = (width * 0.68).clamp(42., 96.);
+    let phase = (ui.elapsed().as_secs_f64() % SWEEP_SECONDS) as f32 / SWEEP_SECONDS as f32;
+    let center = phase * (width + 2. * radius) - radius;
     // Explicit advances keep adjacent fallback glyphs separate on CJK systems.
     let canvas = ui.canvas(width, height).pointer_events_none();
     let canvas = if standalone {
@@ -638,17 +649,9 @@ fn highlight(ui: &mut Ui<'_>, title: &str, standalone: bool) {
         for (start, c) in title.char_indices() {
             let glyph = &title[start..start + c.len_utf8()];
             let advance = p.measure(font, glyph);
-            let distance = ((x + advance * 0.5 - center) / radius).abs().min(1.);
-            let weight = 0.5 + 0.5 * (distance * std::f32::consts::PI).cos();
-            let core = ((weight - 0.42) / 0.5).clamp(0., 1.);
-            let tone = base.mix(shoulder, weight / 0.42).mix(crest, core);
-            p.text(font, (x, 0.), glyph, tone);
-            if core > 0. && !c.is_whitespace() {
-                // Add weight without changing the measured advance or moving the chevron.
-                let bold = font.bold();
-                let offset = (advance - p.measure(bold, glyph)) * 0.5;
-                p.text(bold, (x + offset, 0.), glyph, crest.alpha(core * 0.85));
-            }
+            let distance = (x + advance * 0.5 - center).abs() / radius;
+            let weight = sweep_weight(distance);
+            p.text(font, (x, 0.), glyph, base.mix(crest, weight));
             x += advance;
         }
     });
@@ -1215,9 +1218,9 @@ fn only_live_headings_highlight_and_respect_reduced_motion() {
                 && matches!(palette.id.as_str(), "winc-paper" | "midnight")
                 && std::env::var_os("PILOTDECK_PREVIEWS").is_some();
             let frames: Vec<_> = if preview {
-                (0..1500).step_by(50).collect()
+                (0..=2200).step_by(50).collect()
             } else {
-                vec![0, 400, 1100]
+                vec![0, 50, 1100, 2150, 2200]
             };
             let mut first = Vec::new();
             let mut next = Vec::new();
@@ -1228,8 +1231,14 @@ fn only_live_headings_highlight_and_respect_reduced_motion() {
                     crate::tests::preview(&canvas, &format!("sweep{}{ms}", palette.id));
                 }
                 match ms {
-                    400 => first = canvas.snapshot().pixels[..400 * 84].to_vec(),
+                    50 => first = canvas.snapshot().pixels[..400 * 84].to_vec(),
                     1100 => next = canvas.snapshot().pixels[..400 * 84].to_vec(),
+                    2150 | 2200 => assert_eq!(
+                        first.as_slice(),
+                        &canvas.snapshot().pixels[..400 * 84],
+                        "wrap {}",
+                        palette.id
+                    ),
                     _ => {}
                 }
             }
@@ -1246,7 +1255,11 @@ fn only_live_headings_highlight_and_respect_reduced_motion() {
                     .max()
                     .unwrap();
                 if active && motion > 0. {
-                    assert!(delta >= 75, "{} contrast delta {delta}", palette.id);
+                    assert!(
+                        (16..=65).contains(&delta),
+                        "{} contrast delta {delta}",
+                        palette.id
+                    );
                 } else {
                     assert_eq!(delta, 0);
                 }

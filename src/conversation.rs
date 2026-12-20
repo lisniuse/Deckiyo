@@ -392,9 +392,21 @@ impl Deck {
         if let Some(row) = chat.live.jump.take() {
             ui.set_top_row(&area, row, 0.);
             self.end = false;
+        } else if let Some((id, anchor)) = self.layout.jump
+            && id == chat.live.id
+        {
+            if !chat.live.needs_details {
+                anchor.apply(ui, &area, count);
+                self.layout.jump = None;
+                self.layout.reading = Some((id, anchor));
+                ui.request_repaint();
+            }
+            self.end = false;
         } else if self.end {
             ui.scroll_to_end(&area);
             self.end = false;
+        } else if let Some(anchor) = crate::layout::Anchor::read(ui, &area) {
+            self.layout.reading = Some((chat.live.id, anchor));
         }
         ui.key(
             ("outline", chat.session.as_deref(), chat.stamp, count),

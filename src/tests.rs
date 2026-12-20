@@ -2275,3 +2275,48 @@ fn long_chat_performance() {
         costs[19]
     );
 }
+
+#[test]
+fn reopen_window_and_reading_position() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = long_chat_fixture();
+    app.file = Some(temp.path().to_owned());
+    app.data.chats[0].session = Some("12345678".into());
+    app.switch(Some(0));
+    app.collapsed = true;
+    app.data.chats[0].live.jump = Some(123);
+    app.data.chats[0].turns[123].activity.process_open = true;
+    let mut canvas = Offscreen::new(1040., 680., 1.).unwrap();
+    let mut t = theme(false);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    ctx.set_window_position(Some((77., 88.)));
+    for _ in 0..6 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    app.data.close_action = tray::CloseAction::Exit;
+    assert!(app.request_window_close());
+    let mut next = long_chat_fixture();
+    next.data.chats[0].session = Some("12345678".into());
+    next.read_layout(temp.path());
+    assert!(next.collapsed);
+    let opts = window_options(&next);
+    assert_eq!(opts.position, Some((77., 88.)));
+    assert_eq!(opts.size, (1040., 680.));
+    let mut ctx = Context::new(t);
+    for _ in 0..6 {
+        ctx.frame(&mut canvas, &mut next);
+    }
+    assert_eq!(next.selected, Some(0));
+    assert!(next.data.chats[0].turns[123].activity.process_open);
+    assert!(
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("Question 123") || n.label() == Some("Question 123"))
+    );
+    let mut missing = Deck::new();
+    missing.read_layout(temp.path());
+    ctx.frame(&mut canvas, &mut missing);
+    assert!(missing.selected.is_none());
+}

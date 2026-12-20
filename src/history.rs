@@ -1075,7 +1075,8 @@ impl Deck {
                 }
             }
         }
-        ui.list(tree.len())
+        let sidebar_area = ui
+            .list(tree.len())
             .estimated_row_height(33)
             .fill()
             .show(|ui, index| {
@@ -1179,6 +1180,16 @@ impl Deck {
                     }
                 }
             });
+        if self.layout.sidebar_pending {
+            if self.local_history.is_none() && self.syncing.is_none() {
+                if let Some(anchor) = self.layout.sidebar {
+                    anchor.apply(ui, &sidebar_area, tree.len());
+                }
+                self.layout.sidebar_pending = false;
+            }
+        } else if let Some(anchor) = crate::layout::Anchor::read(ui, &sidebar_area) {
+            self.layout.sidebar = Some(anchor);
+        }
         if let Some(target) = open_task {
             self.open_scheduled(ui, target);
         }

@@ -218,14 +218,14 @@ pub fn locate() -> PathBuf {
         .find(|p| p.is_file())
         .unwrap_or_default()
 }
-fn read<T: serde::de::DeserializeOwned + Default>(p: PathBuf) -> std::io::Result<T> {
+pub(crate) fn read<T: serde::de::DeserializeOwned + Default>(p: PathBuf) -> std::io::Result<T> {
     match fs::read(p) {
         Ok(buf) => Ok(serde_json::from_slice(&buf)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e),
     }
 }
-fn write<T: Serialize>(p: PathBuf, data: &T) -> std::io::Result<()> {
+pub(crate) fn write<T: Serialize>(p: PathBuf, data: &T) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     let mut opts = fs::OpenOptions::new();
@@ -275,6 +275,7 @@ pub struct Deck {
     pub focus: bool,
     pub focused: bool,
     pub collapsed: bool,
+    pub(crate) layout: crate::layout::Layout,
     pub end: bool,
     pub models: Vec<String>,
     pub version: String,
@@ -325,6 +326,7 @@ impl Deck {
                     }
                 }
                 app.data = config;
+                app.read_layout(&dir);
                 app.start_local_history(dir.join("history.json"));
                 app.file = Some(dir);
                 if let Some(workspace) = env::args_os()
@@ -332,6 +334,7 @@ impl Deck {
                     .map(PathBuf::from)
                     .filter(|p| p.is_dir())
                 {
+                    app.layout.pending = false;
                     app.data.cwd = env::current_dir().unwrap_or_default().join(workspace);
                     save_config = true;
                 }
@@ -373,6 +376,7 @@ impl Deck {
             focus: false,
             focused: false,
             collapsed: false,
+            layout: Default::default(),
             end: false,
             models: Vec::new(),
             version: String::new(),
@@ -532,6 +536,8 @@ impl Deck {
         self.new_drafts.insert(self.data.cwd.clone(), draft);
     }
     pub fn switch(&mut self, idx: Option<usize>) {
+        self.layout.pending = false;
+        self.layout.jump = None;
         if let Some(i) = self.selected {
             (self.data.chats[i].live.draft, self.data.chats[i].live.files) = self.take_draft();
         } else if idx.is_some() {

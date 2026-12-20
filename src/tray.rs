@@ -140,6 +140,9 @@ impl Deck {
         }
     }
     fn exit_app(&mut self) {
+        if !self.desktop.exiting {
+            self.save_layout();
+        }
         self.desktop.exiting = true;
         for run in self.data.chats.iter().filter_map(|c| c.live.run.as_ref()) {
             run.job.cancel();
@@ -281,6 +284,7 @@ impl Deck {
             }
             match action {
                 Tray => {
+                    self.save_layout();
                     self.desktop.hidden = true;
                     if let Some(tray) = &mut self.desktop.tray {
                         tray.refresh(l, true);

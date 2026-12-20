@@ -12,6 +12,7 @@ mod history;
 mod hub;
 mod i18n;
 mod instance;
+mod layout;
 mod manage;
 mod markdown_view;
 mod notifications;
@@ -62,19 +63,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn window_options(app: &Deck) -> Options {
-    Options::new("PilotDeck")
-        .size(1180, 790)
-        .min_size(740, 550)
-        .centered()
-        .decorations(cfg!(target_os = "macos") || app.native_bar)
-        .integrated_title_bar(cfg!(target_os = "macos") && !app.native_bar)
-        .themes(
-            chrome::chosen(&app.data, false).skin(),
-            chrome::chosen(&app.data, true).skin(),
-        )
-        .appearance(appearance(app.data.dark))
-        .locale(app.data.lang.native())
-        .icon(app.logo.clone())
+    app.layout.options(
+        Options::new("PilotDeck")
+            .size(1180, 790)
+            .min_size(740, 550)
+            .centered()
+            .decorations(cfg!(target_os = "macos") || app.native_bar)
+            .integrated_title_bar(cfg!(target_os = "macos") && !app.native_bar)
+            .themes(
+                chrome::chosen(&app.data, false).skin(),
+                chrome::chosen(&app.data, true).skin(),
+            )
+            .appearance(appearance(app.data.dark))
+            .locale(app.data.lang.native())
+            .icon(app.logo.clone()),
+    )
 }
 fn icon(ui: &mut Ui<'_>, i: I, text: &str) -> bool {
     ui.button(text)
@@ -476,10 +479,12 @@ impl App for Deck {
         if self.banner(ui) {
             return;
         }
+        self.track_window(ui);
         if !ui.dropped_files().is_empty() {
             self.dropped_projects(ui);
         }
         self.poll();
+        self.restore_layout(ui);
         self.updates.poll(ui);
         self.hub.poll(ui);
         if let Some(msg) = self.center.finish(self.data.lang) {

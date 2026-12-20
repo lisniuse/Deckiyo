@@ -147,6 +147,17 @@ impl Api {
     // The sidebar list can be several seconds old. Recheck before a user-
     // requested restart and leave the process alone if the check fails.
     pub(crate) fn scheduler_idle(&self) -> bool {
+        if !self
+            .request("GET", "jobs", &V::Null, Lang::En)
+            .is_ok_and(|list| {
+                list["jobs"].as_array().is_some_and(|jobs| {
+                    jobs.iter()
+                        .all(|job| job["stale"] == true || job["status"] != "Running")
+                })
+            })
+        {
+            return false;
+        }
         let Ok(tasks) = self.request("GET", "automations", &V::Null, Lang::En) else {
             return false;
         };

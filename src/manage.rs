@@ -2,6 +2,7 @@
 pub(crate) mod assistant;
 pub(crate) mod delivery;
 mod editor;
+mod jobs;
 mod local;
 pub(crate) mod runtime;
 mod timing;
@@ -53,6 +54,7 @@ pub(crate) fn segment(id: &str) -> Result<String, ()> {
 pub struct Center {
     profile: Option<PathBuf>,
     timing: timing::Lookup,
+    jobs: jobs::Panel,
     pub(crate) feed: Vec<delivery::Entry>,
     pub(crate) loaded_runs: std::collections::HashMap<String, String>,
     run_task: Option<V>,
@@ -286,6 +288,7 @@ impl Center {
         self.started = true;
         self.failed = false;
         self.watcher = None;
+        self.jobs = Default::default();
         self.runtime = None;
         self.error.clear();
         match Server::start(
@@ -515,6 +518,7 @@ impl Deck {
         match event {
             Some(Event::Failed) => {
                 c.watcher = None;
+                c.jobs = Default::default();
                 c.runtime = None;
                 c.failed = true;
                 c.install_after_connect = false;

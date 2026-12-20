@@ -390,6 +390,7 @@ impl Deck {
                 } else {
                     ui.spacer();
                 }
+                self.jobs_button(ui);
                 if icon(ui, I::ExternalLink, l.t("open")) && open_folder(&self.data.cwd).is_err() {
                     ui.toast(l.t("file_open_error"));
                 }

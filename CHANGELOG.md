@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- Add model IDs individually or in batches to a custom provider, choose its default and switch between saved models in chat.
+## [0.2.3](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.3) — 2026-12-20
 
-- Open the active workspace in a file manager, terminal or configured editor from the title bar.
-- Manage provider authentication, routing, headers, transport security and per-model context windows. Test a model through CodeWhale without changing the active provider.
-
-- Edit global AGENTS.md, manage CodeWhale's additional instruction files in load order and inspect the bundled CodeWhale 0.10.5 prompt in Settings.
+- Add model IDs individually or in batches to a custom provider, choose a default and switch between saved models in chat.
+- Configure provider authentication, routing, headers, transport security and per-model context windows. Test a model through CodeWhale without changing the active provider.
+- Edit global AGENTS.md, manage additional instruction files in load order and inspect the bundled CodeWhale 0.10.5 prompt in Settings.
+- Open the current workspace in a file manager, terminal or configured editor from the title bar.
 
 ## [0.2.2](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.2) — 2026-12-20
 

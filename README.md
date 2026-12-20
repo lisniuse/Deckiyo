@@ -95,7 +95,7 @@ Open **New chat** to choose how to work.
 
 Right-click a folder or chat to pin or unpin it. Each sidebar section collapses independently. **Recent** lists all unpinned chats by latest activity, including chats in pinned projects. Pinning a temporary chat does not extend its lifetime.
 
-Drop a folder anywhere in the main window to add it under **Projects** without sending a message. Select an empty folder to start a chat there. Right-click a folder in **Projects** or **Pinned** and choose **New chat** to start a conversation there. The same menu can open the folder in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument.
+Drop a folder anywhere in the main window to add it under **Projects** without sending a message. Select an empty folder to start a chat there. Right-click a folder in **Projects** or **Pinned** and choose **New chat** to start a conversation there. The same menu can open the folder in your file manager or terminal. Add one or more trusted editor names and executables under **Settings → Editors**. Each gets its own menu item and receives the selected folder as one argument. For the current workspace, use the folder menu on the right of the title bar to open the same file manager, terminal or editor.
 
 Click the down arrow above the composer to jump back to the newest message and resume following the reply. A moving highlight marks active reasoning and tool calls. A temporary status line appears while the CodeWhale service reports context compaction.
 

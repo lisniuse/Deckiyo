@@ -684,5 +684,6 @@
   "instructions_readonly": "Read only",
   "instructions_changed_exe": "The CodeWhale path changed. Reload the file list.",
   "instructions_wrong_file": "Choose a valid local file.",
-  "instructions_bytes": "bytes"
+  "instructions_bytes": "bytes",
+  "open_workspace_in": "Open workspace in…"
 }

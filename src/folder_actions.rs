@@ -167,6 +167,9 @@ pub fn menu(ui: &mut Ui<'_>, l: Lang, folder: &Path, editors: &[Editor]) {
     {
         ui.toast(l.t(key));
     }
+    if !editors.is_empty() {
+        ui.menu_separator();
+    }
     for editor in editors {
         let title = l.t("open_editor").replace("{name}", &editor.name);
         if ui.menu_item(title).icon(I::Code).clicked()
@@ -214,4 +217,49 @@ mod tests {
             Some(folder.as_os_str())
         );
     }
+}
+
+#[test]
+fn header_offers_folder_actions_and_configured_editors() {
+    use crate::{
+        Deck,
+        tests::{click_control, preview},
+    };
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.data.cwd = "PilotDeck".into();
+    app.version = "0.10.5".into();
+    app.data.editors = ["VS Code", "Zed"]
+        .map(|n| Editor {
+            name: n.into(),
+            executable: PathBuf::new(),
+        })
+        .to_vec();
+    let mut skin = crate::theme(true);
+    skin.motion = 0.;
+    app.data.dark = true;
+    let mut ctx = cpui::Context::new(skin);
+    let mut canvas = cpui::Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click_control(&mut ctx, &mut canvas, &mut app, "open_workspace_in");
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let nodes = ctx.accessibility().nodes;
+    for title in [
+        Lang::Zh.t("open_explorer").to_owned(),
+        Lang::Zh.t("open_terminal").into(),
+        Lang::Zh.t("open_editor").replace("{name}", "VS Code"),
+        Lang::Zh.t("open_editor").replace("{name}", "Zed"),
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.role() == cpui::accesskit::Role::MenuItem
+                    && node.label() == Some(title.as_str()))
+        );
+    }
+    preview(&canvas, "headeropen");
 }

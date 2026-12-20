@@ -394,9 +394,20 @@ impl Deck {
                     ui.spacer();
                 }
                 self.jobs_button(ui);
-                if icon(ui, I::ExternalLink, l.t("open")) && open_folder(&self.data.cwd).is_err() {
-                    ui.toast(l.t("file_open_error"));
-                }
+                let open = ui
+                    .button("")
+                    .icon(I::FolderOpen)
+                    .icon_end(I::ChevronDown)
+                    .ghost()
+                    .w(58)
+                    .aria_label(l.t("open_workspace_in"))
+                    .tooltip(l.t("open_workspace_in"))
+                    .response();
+                ui.dropdown_menu(&open)
+                    .align(cpui::Align::End)
+                    .children(|ui| {
+                        folder_actions::menu(ui, l, &self.data.cwd, &self.data.editors);
+                    });
                 if icon(
                     ui,
                     if self.data.dark { I::Sun } else { I::Moon },

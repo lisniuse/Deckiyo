@@ -684,5 +684,6 @@
   "instructions_readonly": "只读",
   "instructions_changed_exe": "CodeWhale 路径已更改，请重新加载文件列表。",
   "instructions_wrong_file": "请选择有效的本地文件。",
-  "instructions_bytes": "字节"
+  "instructions_bytes": "字节",
+  "open_workspace_in": "打开当前工作区…"
 }

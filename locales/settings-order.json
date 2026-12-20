@@ -107,6 +107,7 @@
   "stream.http2_keep_alive_timeout_secs",
   "stream.tcp_keepalive_secs",
   "stream_chunk_timeout_secs",
+  "skills.scan_codewhale_only",
   "mcp_config_path",
   "mcp_open",
   "mcp_diagnose",

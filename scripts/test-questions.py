@@ -151,6 +151,8 @@ def main():
             try:
                 target = ("manage::tests::native_delivery" if "--schedules" in sys.argv
                           else "questions::tests::native_questions")
+                if "--skill-scan" in sys.argv:
+                    target = "hub::skill_scan::tests::native_skill_scan"
                 if "--deliverables" in sys.argv:
                     target = "manage::tests::native_present"
                 if "--output" in sys.argv:

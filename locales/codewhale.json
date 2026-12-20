@@ -755,6 +755,13 @@
   "",
   ""
  ],
+ "skills.scan_codewhale_only": [
+  "extensions",
+  "仅扫描 CodeWhale 技能目录",
+  "Scan only CodeWhale skill directories",
+  "停止自动扫描 ~/.agents/skills、Claude、Cursor 和 OpenCode 等共享技能目录。保留 CodeWhale 项目和全局技能，以及显式指定的 skills_dir。重启本地服务后生效。",
+  "Skip shared skill folders such as ~/.agents/skills, Claude, Cursor and OpenCode. Keep CodeWhale project and global skills and any explicit skills_dir. Restart the local service to apply."
+ ],
  "mcp_config_path": [
   "extensions",
   "MCP 配置文件",

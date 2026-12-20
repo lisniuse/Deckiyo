@@ -151,6 +151,10 @@ Interactive turns use the authenticated local CodeWhale service. Chat only keeps
 
 ## Skills, MCP and scheduled tasks
 
+Under **Configuration → Settings → Extensions**, turn on **Scan only CodeWhale skill directories** to skip automatic discovery in shared folders such as `~/.agents/skills`, Claude, Cursor and OpenCode. CodeWhale keeps its global and project skills and any explicit `skills_dir`. This setting is off by default. Click **Apply**, confirm, then restart the local service when idle or wait for the next launch. No skill files are removed.
+
+![Skill discovery switch in Extensions](docs/screenshots/skill-scan-en.png)
+
 - **Skills** keeps global skills available across projects and shows project skills from the current folder. CodeWhale can install project skills only in the workspace where the service started. In another folder, preview the project files or select it under **Settings → CodeWhale** for the next service start. Offline, you can still search and read local skills. Search by folder path or click the path on a skill card to open its folder.
 - **MCP servers** lets you add HTTP, SSE and local stdio servers, test connections, browse tools and enable or remove servers. Changes go directly to CodeWhale. Supply an environment variable name for bearer authentication.
 - **Scheduled tasks** lists all workspaces and supports one-time, hourly, daily, weekly and cron schedules. New tasks start paused unless you enable them. You can edit, pause, resume, run once or review past runs.

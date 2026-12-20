@@ -1,10 +1,12 @@
 mod features;
 mod preferences;
 mod report;
+mod skill_scan;
 use super::*;
 #[cfg(test)]
 pub(crate) use report::test_reports;
 use serde_json::Value as V;
+pub(crate) use skill_scan::KEY as SKILL_SCAN;
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -24,25 +26,47 @@ pub struct Hub {
     group: &'static str,
     edits: BTreeMap<String, String>,
     saving: Option<String>,
-    pub changed: bool,
+    pub changed: Option<String>,
     pending: Option<Change>,
     tab: &'static str,
     report: Option<report::Report>,
 }
 
 enum Change {
-    Setting { key: String, value: Option<String> },
-    Feature { key: String, enabled: bool },
+    SkillScan {
+        file: PathBuf,
+        expected: Option<bool>,
+        value: Option<bool>,
+    },
+    Setting {
+        key: String,
+        value: Option<String>,
+    },
+    Feature {
+        key: String,
+        enabled: bool,
+    },
 }
 
 impl Change {
     fn key(&self) -> &str {
         match self {
+            Self::SkillScan { .. } => SKILL_SCAN,
             Self::Setting { key, .. } | Self::Feature { key, .. } => key,
         }
     }
     fn apply(&self, exe: &Path, cwd: &Path, l: Lang) -> Result<(), String> {
         match self {
+            Self::SkillScan {
+                file,
+                expected,
+                value,
+            } => {
+                if routes::config_path(exe).as_ref() != Some(file) {
+                    return Err(l.t("route_conflict").into());
+                }
+                skill_scan::save(file, *expected, *value).map_err(|key| l.t(key).into())
+            }
             Self::Feature { key, enabled } => {
                 features::apply(exe, cwd, key, &enabled.to_string(), l)
             }
@@ -122,6 +146,14 @@ fn collect(exe: &Path, cwd: &Path) -> Result<V, String> {
             )
         });
     }
+    if let Some(rows) = manifest["effective"].as_array_mut() {
+        rows.retain(|v| val(v, "key") != SKILL_SCAN);
+        if let Some(row) = routes::config_path(exe).and_then(|file| skill_scan::row(&file)) {
+            rows.push(row);
+        } else {
+            manifest["skill_scan_error"] = true.into();
+        }
+    }
     if let Ok(v) = features::flags(exe, cwd) {
         manifest["live_flags"] = v;
     }
@@ -163,7 +195,7 @@ impl Hub {
                     self.data = data;
                     if let Some(key) = self.saving.take() {
                         self.edits.remove(&key);
-                        self.changed = true;
+                        self.changed = Some(key);
                     }
                 }
                 Err(e) => self.error = e,
@@ -323,6 +355,15 @@ impl Hub {
                 features::title(key, l),
                 l.t(if *enabled { "option_on" } else { "option_off" })
                     .to_string(),
+            ),
+            Change::SkillScan { value, .. } => (
+                preferences::describe(SKILL_SCAN, l).1,
+                l.t(match value {
+                    Some(true) => "option_on",
+                    Some(false) => "option_off",
+                    None => "reset",
+                })
+                .to_owned(),
             ),
             Change::Setting { key, value } => (
                 preferences::describe(key, l).1,

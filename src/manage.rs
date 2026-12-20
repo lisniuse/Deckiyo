@@ -598,6 +598,7 @@ impl Deck {
 }
 
 pub(crate) enum RuntimeChange {
+    Restart,
     Stop,
     Replace(PathBuf),
     Quit,
@@ -654,6 +655,7 @@ impl Deck {
                     self.data.exe = old;
                 }
             }
+            Some((RuntimeChange::Restart, _)) => self.restart_for_output(wake),
             Some((RuntimeChange::Stop, _)) => {
                 let c = &mut self.center;
                 c.watcher = None;

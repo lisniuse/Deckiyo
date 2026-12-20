@@ -282,6 +282,9 @@ impl Hub {
         if !val(&self.data, "cfg_error").is_empty() {
             ui.text(val(&self.data, "cfg_error")).selectable().w_fill();
         }
+        if self.data["skill_scan_error"] == true {
+            ui.text(l.t("toml_failed")).text_color(t.danger).w_fill();
+        }
         let mut next = None;
         let query = self.query.trim().to_lowercase();
         let narrow = ui.window_size().0 < 995.;
@@ -364,6 +367,20 @@ impl Hub {
                                 .map(|v| val(v, "row_kind"))
                                 .unwrap_or_default();
                             let can = editable(row, kind);
+                            let change = |value: Option<String>| {
+                                if key == SKILL_SCAN {
+                                    Change::SkillScan {
+                                        file: val(row, "file").into(),
+                                        expected: row["stored"].as_bool(),
+                                        value: value.map(|s| s == "true"),
+                                    }
+                                } else {
+                                    Change::Setting {
+                                        key: key.into(),
+                                        value,
+                                    }
+                                }
+                            };
                             let base = if is_secret(key) {
                                 "••••".into()
                             } else {
@@ -458,10 +475,7 @@ impl Hub {
                                                     .disabled(busy)
                                                     .clicked()
                                             {
-                                                next = Some(Change::Setting {
-                                                    key: key.into(),
-                                                    value: None,
-                                                });
+                                                next = Some(change(None));
                                             }
                                         });
                                 }
@@ -486,10 +500,7 @@ impl Hub {
                                             .disabled(busy)
                                             .clicked()
                                         {
-                                            next = Some(Change::Setting {
-                                                key: key.into(),
-                                                value: Some(value.clone()),
-                                            });
+                                            next = Some(change(Some(value.clone())));
                                         }
                                     });
                                 }

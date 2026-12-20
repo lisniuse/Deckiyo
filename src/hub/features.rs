@@ -27,14 +27,11 @@ pub(super) fn flags(exe: &Path, cwd: &Path) -> Result<V, String> {
     }
     Ok(V::Array(items))
 }
-// config set rejects [features] entries. Preserve the other tables and comments.
-fn set_flag(file: &Path, key: &str, on: bool) -> std::io::Result<()> {
-    use toml_edit::{DocumentMut, Item, Table};
+// Both feature flags and skill discovery require direct TOML edits.
+pub(super) fn read_doc(file: &Path) -> std::io::Result<(Option<String>, toml_edit::DocumentMut)> {
     if !file.is_absolute()
         || file.file_name() != Some(std::ffi::OsStr::new("config.toml"))
         || file.is_symlink()
-        || key.is_empty()
-        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
         return Err(ErrorKind::InvalidInput.into());
     }
@@ -43,11 +40,41 @@ fn set_flag(file: &Path, key: &str, on: bool) -> std::io::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let mut doc = old
+    let doc = old
         .as_deref()
         .unwrap_or_default()
-        .parse::<DocumentMut>()
+        .parse::<toml_edit::DocumentMut>()
         .map_err(|_| Error::from(ErrorKind::InvalidData))?;
+    Ok((old, doc))
+}
+
+pub(super) fn persist(
+    file: &Path,
+    old: Option<String>,
+    doc: toml_edit::DocumentMut,
+) -> std::io::Result<()> {
+    let parent = file.parent().ok_or(ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(doc.to_string().as_bytes())?;
+    tmp.as_file().sync_all()?;
+    if read_doc(file)?.0 != old {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    if old.is_some() {
+        tmp.persist(file)?;
+    } else {
+        tmp.persist_noclobber(file)?;
+    }
+    Ok(())
+}
+
+fn set_flag(file: &Path, key: &str, on: bool) -> std::io::Result<()> {
+    use toml_edit::{Item, Table};
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let (old, mut doc) = read_doc(file)?;
     if !doc.contains_key("features") {
         doc["features"] = Item::Table(Table::new());
     }
@@ -63,30 +90,7 @@ fn set_flag(file: &Path, key: &str, on: bool) -> std::io::Result<()> {
         *new_value.decor_mut() = old.decor().clone();
     }
     features.insert(key, Item::Value(new_value));
-    let tmp = file.with_extension(format!("pilotdeck-{}.tmp", std::process::id()));
-    let mut opts = fs::OpenOptions::new();
-    opts.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut output = opts.open(&tmp)?;
-    let write = || -> std::io::Result<()> {
-        output.write_all(doc.to_string().as_bytes())?;
-        output.sync_all()?;
-        drop(output);
-        match &old {
-            Some(expected) if fs::read_to_string(file)? == *expected => fs::rename(&tmp, file),
-            None if !file.exists() => fs::rename(&tmp, file),
-            _ => Err(ErrorKind::AlreadyExists.into()),
-        }
-    };
-    let result = write();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    persist(file, old, doc)
 }
 pub(super) fn apply(exe: &Path, cwd: &Path, key: &str, value: &str, l: Lang) -> Result<(), String> {
     let err = l.t("toml_failed").to_owned();

@@ -497,8 +497,19 @@ impl App for Deck {
             ui.toast(msg);
         }
         self.poll_routes(ui);
-        if std::mem::take(&mut self.hub.changed) {
-            ui.toast(self.data.lang.t("saved"));
+        if let Some(key) = self.hub.changed.take() {
+            if key == hub::SKILL_SCAN {
+                self.output_changed();
+            }
+            ui.toast(
+                self.data
+                    .lang
+                    .t(if key == hub::SKILL_SCAN && self.output_pending() {
+                        "output_pending"
+                    } else {
+                        "saved"
+                    }),
+            );
             self.probe();
         }
         if self.desktop.exiting && !self.any_running() {
@@ -622,6 +633,32 @@ impl App for Deck {
                             } else if self.hub.page == "routes" {
                                 self.route_view(ui);
                             } else if !self.hub.page.is_empty() {
+                                if self.output_pending() {
+                                    let l = self.data.lang;
+                                    let idle = self.can_restart_for_output();
+                                    ui.row().w_fill().px(16).py(8).gap(10).children(|ui| {
+                                        ui.text(l.t(if idle {
+                                            "output_restart_help"
+                                        } else {
+                                            "output_busy"
+                                        }))
+                                        .muted()
+                                        .text_size(12)
+                                        .w_fill();
+                                        if ui
+                                            .button(l.t("output_restart"))
+                                            .small()
+                                            .icon(I::Refresh)
+                                            .disabled(!idle)
+                                            .clicked()
+                                        {
+                                            self.check_runtime(
+                                                manage::RuntimeChange::Restart,
+                                                ui.waker(),
+                                            );
+                                        }
+                                    });
+                                }
                                 self.hub.view(ui, &self.data, &self.models);
                             } else if self.selected.is_none() {
                                 self.welcome(ui, w, h);

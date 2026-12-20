@@ -314,7 +314,7 @@ mod tests {
                 {"role":"assistant","content":[{"type":"tool_use","id":"x","name":"read"}]},
                 {"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"result"},
                     {"type":"text","text":notice},{"type":"text","text":meta}]},
-                {"role":"user","content":[{"type":"text","text":legacy},{"type":"text","text":"runtime only"}]},
+                {"role":"user","content":[{"type":"text","text":legacy},{"type":"text","text":notice}]},
                 {"role":"assistant","content":[{"type":"text","text":"done"}]},
                 {"role":"user","content":[{"type":"text","text":notice},
                     {"type":"text","text":"<turn_meta>\nCurrent local date: today\n</turn_meta>"}]},
@@ -337,6 +337,34 @@ mod tests {
         assert_eq!(cached.len(), 2);
         assert_eq!(cached[1].prompt, notice);
     }
+    #[test]
+    fn scheduled_prompts_are_visible_even_with_runtime_provenance() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("12345678.json");
+        let meta = "<turn_meta>\nCurrent local date: today\nInput provenance: runtime (non-authoritative)\n</turn_meta>";
+        let notice = r#"{"type":"current_deferred_toolbox","active_deferred_tools":[]}"#;
+        let data = serde_json::json!({
+            "metadata":{"id":"12345678","workspace":root.path()},
+            "messages":[
+                {"role":"user","content":[{"type":"text","text":"Daily report"},{"type":"text","text":meta}]},
+                {"role":"assistant","content":[{"type":"text","text":"First"}]},
+                {"role":"user","content":[{"type":"text","text":"Next report"},{"type":"text","text":notice},{"type":"text","text":meta}]},
+                {"role":"assistant","content":[{"type":"text","text":"Second"}]}
+            ]
+        });
+        fs::write(&path, data.to_string()).unwrap();
+        for chat in [
+            parse(&path).unwrap(),
+            brief(&path, &fs::metadata(&path).unwrap()).unwrap(),
+        ] {
+            assert_eq!(chat.turns.len(), 2);
+            assert_eq!(chat.turns[0].prompt, "Daily report");
+            assert_eq!(chat.turns[0].answer, "First");
+            assert_eq!(chat.turns[1].prompt, "Next report");
+            assert_eq!(chat.turns[1].answer, "Second");
+        }
+    }
+
     #[test]
     fn stale_local_split_rejoins_before_history_length_comparison() {
         let root = tempfile::tempdir().unwrap();

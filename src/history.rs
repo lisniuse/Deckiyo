@@ -160,6 +160,20 @@ fn runtime_owned(parts: &[Part]) -> bool {
     provenance && legacy
 }
 
+// Scheduled prompts also carry runtime provenance. Hide only a confirmed
+// toolbox envelope, leaving the task and any other prompt blocks intact.
+fn toolbox_notice(text: &str) -> bool {
+    if !text.trim_start().starts_with('{') || !text.contains("current_deferred_toolbox") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|data| {
+        data["type"] == "current_deferred_toolbox"
+            && data["active_deferred_tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().all(serde_json::Value::is_string))
+    })
+}
+
 fn visible(text: &str) -> bool {
     let t = text.trim_start();
     !t.is_empty()
@@ -244,12 +258,20 @@ fn assemble(
             visible(t) && !(has_image && (t.starts_with("<image path=") || t == "</image>"))
         };
         if msg.role == "user" {
+            let mut split = None;
             let text = msg
                 .content
                 .iter()
                 .filter(|b| b.kind == "text")
                 .filter_map(|b| b.text.as_deref())
                 .filter(|t| show(t))
+                .filter(|t| {
+                    if runtime && toolbox_notice(t) {
+                        split = Some(fingerprint(t));
+                        return false;
+                    }
+                    true
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             if let Some(turn) = turns.last_mut() {
@@ -285,13 +307,11 @@ fn assemble(
                     });
                 }
             }
-            if runtime {
-                if !text.is_empty()
-                    && let Some(turn) = turns.last_mut()
-                {
-                    turn.runtime_splits.push(fingerprint(&text));
+            if text.is_empty() {
+                if let (Some(digest), Some(turn)) = (split, turns.last_mut()) {
+                    turn.runtime_splits.push(digest);
                 }
-            } else if !text.is_empty() {
+            } else {
                 turns.push(Turn {
                     prompt: text,
                     model: m.model.clone(),

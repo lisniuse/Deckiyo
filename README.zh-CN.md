@@ -45,6 +45,14 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 ## 快速开始
 
+| 平台 | Intel 或 AMD x64 | ARM64 |
+| --- | --- | --- |
+| Windows | windows-x64.zip | windows-arm64.zip |
+| Linux | linux-x64.tar.gz | linux-arm64.tar.gz |
+| macOS | macos-universal.tar.gz | macos-universal.tar.gz |
+
+按表中的文件名后缀选择发布包。从 0.2.1 起，Windows 和 Linux 提供 ARM64 原生版。自动更新会沿用当前程序的架构。在 ARM64 设备上使用 x64 模拟运行的用户，需手动换一次 ARM64 包。Intel Mac 和 Apple 芯片 Mac 共用一个通用包。
+
 1. 从 [PilotDeck 发布页](https://github.com/lisniuse/PilotDeck/releases) 下载对应平台的版本，或者[从源码构建](#从源码构建)。
 2. 首次启动默认使用英文。点击左下角齿轮，在 **Settings → General → Language** 中选择「简体中文」。
 3. 安装 [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases)。PilotDeck 会从 `PATH` 和常用安装目录查找程序。若未找到，可以在「设置 → CodeWhale」中下载，解压后选择可执行文件并保存路径。
@@ -140,7 +148,7 @@ PilotDeck 默认自动启动 CodeWhale 本地服务，供交互聊天、技能�
 
 ## 开机自启与软件更新
 
-以下功能从 **0.2.0** 开始提供。使用 0.1.0 的用户，请等正在运行的任务结束后，从托盘退出 PilotDeck，再用 [0.2.0 发布包](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.0) 中的可执行文件手动替换旧版。保留原有的 `~/.pilot-deck/` 文件夹。
+以下功能从 **0.2.0** 开始提供。使用 0.1.0 的用户，请等正在运行的任务结束后，从托盘退出 PilotDeck，再用 [最新发布包](https://github.com/lisniuse/PilotDeck/releases/latest) 中的可执行文件手动替换旧版。保留原有的 `~/.pilot-deck/` 文件夹。
 
 - 在「设置 → 通用」中开启「登录时启动 PilotDeck」，只对当前系统用户生效，默认关闭。建议先把程序放到固定目录。
 - 在「设置 → 关于」查看当前版本，手动检查 GitHub 最新稳定版。默认启动时检查一次，此后运行期间每 24 小时检查一次。关闭自动检查后仍可手动检查。

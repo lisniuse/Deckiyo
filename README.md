@@ -45,6 +45,14 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 ## Get started
 
+| Platform | Intel or AMD x64 | ARM64 |
+| --- | --- | --- |
+| Windows | windows-x64.zip | windows-arm64.zip |
+| Linux | linux-x64.tar.gz | linux-arm64.tar.gz |
+| macOS | macos-universal.tar.gz | macos-universal.tar.gz |
+
+Choose the release file ending in the name above. Windows and Linux ARM64 builds start with 0.2.1. If you previously ran an x64 copy under emulation, switch to the native ARM64 package manually once. Automatic updates follow the installed executable's architecture. Both Mac architectures share one download.
+
 1. Download the build for your platform from [PilotDeck releases](https://github.com/lisniuse/PilotDeck/releases) or [build from source](#build-from-source).
 2. Install [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases). PilotDeck looks for the executable on your `PATH` and in common installation folders. If it cannot find it, open **Settings → CodeWhale** to download CodeWhale or select the installed program. Save the path.
 3. Open **Settings → General → Providers & models** to check your provider and model. Changes saved here update CodeWhale's own configuration. Enter an API key for a supported provider or use credentials already available to CodeWhale.
@@ -139,7 +147,7 @@ Choose a light and a dark theme from 16 built-in palettes. Switch between them i
 
 ## Startup and updates
 
-These controls are available starting with **0.2.0**. If you use 0.1.0, wait for running tasks to finish, quit PilotDeck from the tray, then manually replace the executable with the one from the [0.2.0 release](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.0). Keep your existing `~/.pilot-deck/` folder.
+These controls are available starting with **0.2.0**. If you use 0.1.0, wait for running tasks to finish, quit PilotDeck from the tray, then manually replace the executable with the one from the [latest release](https://github.com/lisniuse/PilotDeck/releases/latest). Keep your existing `~/.pilot-deck/` folder.
 
 - **Settings → General → Launch PilotDeck at login** starts the app for your account only. It is off by default. Keep the executable in a stable location.
 - **Settings → About** shows the running version and checks GitHub for a newer stable release. Automatic checks run at startup and every 24 hours while the app stays open. You can disable them and still check manually.

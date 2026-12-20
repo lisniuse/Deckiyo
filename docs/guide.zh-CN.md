@@ -223,7 +223,7 @@ cargo test --release --locked
 cargo clippy --release --all-targets -- -D warnings
 ```
 
-Windows 需要 MSVC 和 Windows SDK。Linux 需要可用的桌面会话、系统字体、fontconfig 和对应的 X11 或 Wayland 系统库。macOS 需要 Xcode Command Line Tools。原生构建输出位于 target/release/。GitHub Actions 工作流可分别生成 Windows x64、Linux x64 和 macOS 通用二进制文件。macOS 使用临时签名，未公证。Unix 平台下载后若丢失可执行权限，请运行 `chmod +x pilotdeck`。
+Windows 需要 MSVC 和 Windows SDK。Linux 需要可用的桌面会话、系统字体、fontconfig 和对应的 X11 或 Wayland 系统库。macOS 需要 Xcode Command Line Tools。原生构建输出位于 target/release/。GitHub Actions 工作流生成 Windows 和 Linux 的 x64、ARM64 原生版本，macOS 通用二进制文件同时支持 Intel 和 Apple 芯片。从模拟运行的 x64 切换到 ARM64 时，请先等任务结束并退出程序，再手动替换为 ARM64 包中的可执行文件，保留原配置目录。后续自动更新沿用当前程序的架构。macOS 使用临时签名，未公证。Unix 平台下载后若丢失可执行权限，请运行 `chmod +x pilotdeck`。
 
 ## 多语言
 

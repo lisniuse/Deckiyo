@@ -33,7 +33,7 @@ impl Deck {
                 .button(current.label(l))
                 .icon(current.symbol())
                 .icon_end(I::ChevronDown)
-                .disabled(self.current_run().is_some())
+                .disabled(scope == Scope::Session && self.current_run().is_some())
                 .tooltip(current.hint(l));
             match scope {
                 Scope::Default => button.outline().w(190).response(),

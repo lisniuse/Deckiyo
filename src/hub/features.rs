@@ -99,7 +99,7 @@ pub(super) fn apply(exe: &Path, cwd: &Path, key: &str, value: &str, l: Lang) -> 
     set_flag(Path::new(&path), key, value).map_err(|_| err)
 }
 impl Hub {
-    pub(super) fn features(&mut self, ui: &mut Ui<'_>, l: Lang) {
+    pub(super) fn features(&mut self, ui: &mut Ui<'_>, l: Lang, running: bool) {
         let mut pending = None;
         let query = self.query.to_lowercase();
         ui.scroll().fill().px(22).gap(4).children(|ui| {
@@ -130,7 +130,7 @@ impl Hub {
                         if ui
                             .switch(&mut enabled, "")
                             .aria_label(label)
-                            .disabled(self.loading.is_some())
+                            .disabled(running || self.loading.is_some())
                             .changed()
                         {
                             pending = Some(Change::Feature {

@@ -154,7 +154,7 @@ impl Form {
     }
     fn values(&self) -> Result<(Option<NonZeroU32>, Retry)> {
         let cap = match self.cap.trim() {
-            "" => None,
+            "" => Some(state::DEFAULT_OUTPUT_TOKENS),
             text => Some(text.parse::<NonZeroU32>().map_err(|_| "output_invalid")?),
         };
         let count = self
@@ -200,6 +200,7 @@ impl Form {
             }
             source.saved = retry;
         }
+        self.cap = cap.unwrap_or(state::DEFAULT_OUTPUT_TOKENS).to_string();
         self.reset = false;
         app.output_changed();
         Ok(())
@@ -248,7 +249,7 @@ impl Deck {
             if ui
                 .text_input(&mut form.cap)
                 .w(112)
-                .placeholder(l.t("default"))
+                .placeholder(state::DEFAULT_OUTPUT_TOKENS.to_string())
                 .clearable()
                 .aria_label(l.t("output_limit"))
                 .disabled(checking)
@@ -320,7 +321,7 @@ impl Deck {
                     .clicked()
                 {
                     form.reset = true;
-                    form.cap.clear();
+                    form.cap = state::DEFAULT_OUTPUT_TOKENS.to_string();
                     form.enabled = false;
                     form.count = DEFAULT_RETRIES.to_string();
                     form.error = None;
@@ -474,7 +475,7 @@ mod tests {
         preview(&canvas, "outputen");
         click_control(&mut ctx, &mut canvas, &mut app, "reset");
         click_control(&mut ctx, &mut canvas, &mut app, "output_save");
-        assert_eq!(stored().max_output_tokens, None);
+        assert_eq!(stored().max_output_tokens, NonZeroU32::new(524288));
         assert_eq!(read(&file).unwrap().2, Retry::default());
         let text = fs::read_to_string(file).unwrap();
         assert!(
@@ -495,6 +496,9 @@ mod tests {
             path: file.clone(),
             saved: Retry::default(),
         });
+        assert_eq!(form.cap, "524288");
+        form.cap.clear();
+        assert_eq!(form.values().unwrap().0, Some(state::DEFAULT_OUTPUT_TOKENS));
         for invalid in ["0", "-1", "abc", "3.5", "4294967296"] {
             form.cap = invalid.into();
             assert_eq!(form.values(), Err("output_invalid"));
@@ -506,10 +510,13 @@ mod tests {
         assert_eq!(form.values().unwrap().1.count, Some(0));
         fs::write(&file, "[reasoning_only]\nmax_reprompts = 4 # external\n").unwrap();
         assert_eq!(form.apply(&mut app), Err("route_conflict"));
-        assert!(app.data.max_output_tokens.is_none());
+        assert_eq!(
+            app.data.max_output_tokens,
+            Some(state::DEFAULT_OUTPUT_TOKENS)
+        );
         let saved: state::Store =
             serde_json::from_slice(&fs::read(temp.path().join("config.json")).unwrap()).unwrap();
-        assert!(saved.max_output_tokens.is_none());
+        assert_eq!(saved.max_output_tokens, Some(state::DEFAULT_OUTPUT_TOKENS));
         let prior = read(&file).unwrap().2;
         assert_eq!(prior.count, Some(4));
         write_retry(

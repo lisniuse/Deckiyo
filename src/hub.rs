@@ -210,6 +210,11 @@ impl Hub {
                 .line_clamp(3)
                 .selectable();
         }
+        if s.any_running() {
+            ui.row().w_fill().px(16).pt(8).children(|ui| {
+                ui.text(l.t("config_busy")).text_size(12).muted().w_fill();
+            });
+        }
         self.config(ui, s, models);
     }
     fn config(&mut self, ui: &mut Ui<'_>, s: &state::Store, models: &[String]) {
@@ -239,7 +244,7 @@ impl Hub {
         });
         if self.tab == "features" {
             if self.data["live_flags"].is_array() {
-                self.features(ui, l);
+                self.features(ui, l, s.any_running());
             } else if self.loading.is_none() {
                 ui.text(l.t("no_match")).muted();
             }
@@ -335,7 +340,11 @@ impl Hub {
             .confirmed()
         {
             let change = self.pending.take();
-            self.reload(&s.exe, &s.cwd, change, l);
+            if s.any_running() {
+                ui.toast(l.t("config_busy"));
+            } else {
+                self.reload(&s.exe, &s.cwd, change, l);
+            }
             ui.request_repaint();
         } else if !ui.is_dialog_open("apply-native") {
             self.pending = None;

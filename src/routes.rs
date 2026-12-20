@@ -608,10 +608,6 @@ impl Routes {
 
 impl Deck {
     pub fn open_routes(&mut self, ui: &mut Ui<'_>) {
-        if self.any_running() {
-            ui.toast(self.data.lang.t("wait"));
-            return;
-        }
         self.hub.page = "routes";
         self.routes.filter.clear();
         if !self.routes.dirty {
@@ -699,6 +695,7 @@ impl Deck {
         let t = ui.theme();
         let r = &mut self.routes;
         let busy = r.saving.is_some() || r.loading.is_some();
+        let running = self.data.any_running();
         let narrow = ui.window_size().0 < 1040.;
         let mut back = false;
         ui.row().h(50).px(14).gap(8).w_fill().children(|ui| {
@@ -913,7 +910,7 @@ impl Deck {
                                             .button(l.t("clear_key"))
                                             .small()
                                             .ghost()
-                                            .disabled(r.dirty)
+                                            .disabled(running || r.dirty)
                                             .clicked()
                                     {
                                         change = Some(Change::Clear);
@@ -1014,7 +1011,7 @@ impl Deck {
                                 .button(l.t("route_remove"))
                                 .icon(I::Trash)
                                 .ghost()
-                                .disabled(r.dirty)
+                                .disabled(running || r.dirty)
                                 .clicked()
                         {
                             change = Some(Change::Remove);
@@ -1026,7 +1023,10 @@ impl Deck {
                 }
                 line(ui);
                 ui.column().w_fill().px(pad).py(12).gap(8).children(|ui| {
-                    ui.text(l.t("route_warn")).w_fill().muted().text_size(12);
+                    ui.text(l.t(if running { "config_busy" } else { "route_warn" }))
+                        .w_fill()
+                        .muted()
+                        .text_size(12);
                     ui.row().w_fill().gap(8).children(|ui| {
                         if ui
                             .button(l.t("discard"))
@@ -1037,13 +1037,18 @@ impl Deck {
                             r.select(r.idx, &self.data.exe);
                         }
                         ui.spacer();
-                        if !active && ui.button(l.t("route_save")).disabled(!r.dirty).clicked() {
+                        if !active
+                            && ui
+                                .button(l.t("route_save"))
+                                .disabled(running || !r.dirty)
+                                .clicked()
+                        {
                             change = Some(Change::Save);
                         }
                         if ui
                             .button(l.t(if active { "route_save" } else { "route_enable" }))
                             .primary()
-                            .disabled(active && !r.dirty)
+                            .disabled(running || (active && !r.dirty))
                             .clicked()
                         {
                             change = Some(Change::Activate);
@@ -1117,7 +1122,11 @@ impl Deck {
                 .confirmed()
             {
                 r.pending = None;
-                r.commit(&self.data.exe, l, action);
+                if self.data.any_running() {
+                    ui.toast(l.t("config_busy"));
+                } else {
+                    r.commit(&self.data.exe, l, action);
+                }
             }
         }
     }

@@ -102,6 +102,9 @@ pub struct Chat {
     pub session: Option<String>,
     pub turns: Vec<Turn>,
 }
+pub(crate) const DEFAULT_OUTPUT_TOKENS: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(512 * 1024).unwrap();
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
@@ -129,7 +132,8 @@ pub struct Store {
     pub completion_sound: bool,
     pub runtime_workspace: Option<PathBuf>,
     pub runtime_autostart: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Preserve absence during deserialization so startup can backfill old profiles once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<std::num::NonZeroU32>,
     pub exe: PathBuf,
     pub cwd: PathBuf,
@@ -148,6 +152,38 @@ pub struct Store {
     #[serde(skip)]
     pub chats: Vec<Chat>,
 }
+impl Store {
+    fn ensure_output_limit(&mut self) -> bool {
+        if self.max_output_tokens.is_some() {
+            return false;
+        }
+        self.max_output_tokens = Some(DEFAULT_OUTPUT_TOKENS);
+        true
+    }
+    pub(crate) fn any_running(&self) -> bool {
+        self.chats.iter().any(|c| c.live.run.is_some())
+    }
+}
+#[test]
+fn default_output_is_written_once_and_preserves_custom_values() {
+    let fresh = Store::default();
+    assert_eq!(
+        serde_json::to_value(&fresh).unwrap()["max_output_tokens"],
+        524288
+    );
+    for json in [r#"{}"#, r#"{"max_output_tokens":null}"#] {
+        let mut old: Store = serde_json::from_str(json).unwrap();
+        assert!(old.ensure_output_limit());
+        let saved = serde_json::to_value(&old).unwrap();
+        assert_eq!(saved["max_output_tokens"], 524288);
+        let mut next: Store = serde_json::from_value(saved).unwrap();
+        assert!(!next.ensure_output_limit());
+    }
+    let mut custom: Store = serde_json::from_str(r#"{"max_output_tokens":8192}"#).unwrap();
+    assert!(!custom.ensure_output_limit());
+    assert_eq!(custom.max_output_tokens.unwrap().get(), 8192);
+}
+
 impl Default for Store {
     fn default() -> Self {
         let project = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -161,7 +197,7 @@ impl Default for Store {
             completion_sound: false,
             runtime_workspace: None,
             runtime_autostart: true,
-            max_output_tokens: None,
+            max_output_tokens: Some(DEFAULT_OUTPUT_TOKENS),
             hidden: Vec::new(),
             schedule_read: Default::default(),
             task_sessions: Default::default(),
@@ -317,7 +353,8 @@ impl Deck {
                 app.titles = titles;
                 let old_themes = (config.day_theme.clone(), config.night_theme.clone());
                 crate::chrome::migrate(&mut config);
-                let mut save_config = !dir.join("config.json").is_file()
+                let mut save_config = config.ensure_output_limit()
+                    || !dir.join("config.json").is_file()
                     || old_themes.0 != config.day_theme
                     || old_themes.1 != config.night_theme;
                 if !config.exe.is_file() {
@@ -504,7 +541,7 @@ impl Deck {
             .and_then(|i| self.data.chats[i].live.run.as_ref())
     }
     pub fn any_running(&self) -> bool {
-        self.data.chats.iter().any(|c| c.live.run.is_some())
+        self.data.any_running()
     }
     pub fn mode(&self) -> Mode {
         if let Some(i) = self.selected

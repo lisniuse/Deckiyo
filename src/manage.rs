@@ -462,9 +462,10 @@ impl Deck {
             .is_some_and(|s| s.output_pending)
     }
     pub(crate) fn can_restart_for_output(&self) -> bool {
-        self.output_pending()
-            && self.chat_api().is_some()
-            && !self.any_running()
+        self.output_pending() && self.chat_api().is_some() && self.can_replace_runtime()
+    }
+    pub(crate) fn can_replace_runtime(&self) -> bool {
+        !self.any_running()
             && self.center.busy.is_none()
             && self.center.opening.is_none()
             && !self.center.feed.iter().any(|task| task.running)

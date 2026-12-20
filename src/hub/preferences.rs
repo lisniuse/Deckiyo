@@ -278,6 +278,7 @@ impl Hub {
         let l = store.lang;
         let t = ui.theme();
         let entries = array(&self.data["effective"]);
+        let busy = self.loading.is_some() || store.any_running();
         if !val(&self.data, "cfg_error").is_empty() {
             ui.text(val(&self.data, "cfg_error")).selectable().w_fill();
         }
@@ -454,7 +455,7 @@ impl Hub {
                                                     .button(l.t("reset"))
                                                     .icon(I::RotateCcw)
                                                     .small()
-                                                    .disabled(self.loading.is_some())
+                                                    .disabled(busy)
                                                     .clicked()
                                             {
                                                 next = Some(Change::Setting {
@@ -482,7 +483,7 @@ impl Hub {
                                             .button(l.t("apply"))
                                             .primary()
                                             .small()
-                                            .disabled(self.loading.is_some())
+                                            .disabled(busy)
                                             .clicked()
                                         {
                                             next = Some(Change::Setting {

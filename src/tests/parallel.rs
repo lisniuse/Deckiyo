@@ -119,6 +119,104 @@ fn parallel_navigation_and_independent_streams() {
     assert!(restored.iter().all(|c| c.live.run.is_none()));
 }
 #[test]
+fn settings_stay_usable_while_a_chat_streams() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.file = Some(tmp.path().into());
+    app.data.cwd = tmp.path().into();
+    app.data.exe = tmp.path().join("fixture-codewhale");
+    app.version = "0.10.5".into();
+    app.data.lang = Lang::Zh;
+    let mut theme = theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let draw = |ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck| {
+        for _ in 0..4 {
+            ctx.frame(canvas, app);
+        }
+    };
+    let (tx, stop) = start_fake(&mut app, "active");
+    app.draft = "follow-up".into();
+    app.data.chats[0].turns[0].mode = Mode::Edit;
+    draw(&mut ctx, &mut canvas, &mut app);
+    click_control(&mut ctx, &mut canvas, &mut app, "settings");
+    tx.send(Event::Text("streaming".into())).unwrap();
+    click_control(&mut ctx, &mut canvas, &mut app, "notify_sound");
+    assert!(app.data.completion_sound);
+    assert_eq!(app.data.chats[0].turns[0].answer, "streaming");
+    // Change the default in the dialog without altering the active turn.
+    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_chat");
+    assert_eq!(app.data.default_mode, Mode::Chat);
+    assert_eq!(app.mode(), Mode::Edit);
+    assert!(!app.can_replace_runtime());
+    assert_eq!(app.draft, "follow-up");
+    assert!(!stop.load(Ordering::Acquire));
+    click_control(&mut ctx, &mut canvas, &mut app, "manage");
+    assert_eq!(app.hub.page, "routes");
+    assert!(app.current_run().is_some());
+    assert_eq!(app.draft, "follow-up");
+    assert!(!stop.load(Ordering::Acquire));
+}
+
+#[test]
+fn settings_shortcut_and_engine_link_work_during_background_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = Deck::new();
+    app.file = Some(tmp.path().into());
+    app.data.cwd = tmp.path().into();
+    app.data.exe = tmp.path().join("fixture-codewhale");
+    app.version = "0.10.5".into();
+    let (tx, stop) = start_fake(&mut app, "background");
+    app.switch(None);
+    app.draft = "next chat".into();
+    let mut theme = theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let mut draw = |ctx: &mut Context, app: &mut Deck| {
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, app);
+        }
+    };
+    draw(&mut ctx, &mut app);
+    ctx.input.push_shortcut(Shortcut::command(','));
+    draw(&mut ctx, &mut app);
+    assert_eq!(app.edit_exe, app.data.exe.to_string_lossy());
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    draw(&mut ctx, &mut app);
+    click(&mut ctx, &mut canvas, &mut app, 121., 754.);
+    let save_disabled = |ctx: &mut Context| {
+        ctx.accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == cpui::accesskit::Role::Button
+                    && node.label() == Some(Lang::En.t("save"))
+            })
+            .expect("CodeWhale path save button")
+            .1
+            .is_disabled()
+    };
+    app.edit_exe = tmp.path().join("new-exe").display().to_string();
+    ctx.frame(&mut canvas, &mut app);
+    assert!(save_disabled(&mut ctx));
+    assert!(!stop.load(Ordering::Acquire));
+    tx.send(Event::Text("done".into())).unwrap();
+    tx.send(Event::Session("background-id".into())).unwrap();
+    tx.send(Event::End(false)).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(!save_disabled(&mut ctx));
+    assert!(app.can_replace_runtime());
+    assert_eq!(app.data.chats[0].turns[0].answer, "done");
+    assert_eq!(app.selected, None);
+    assert_eq!(app.draft, "next chat");
+}
+
+#[test]
 fn parallel_background_recall_and_shutdown() {
     let mut app = Deck::new();
     let root = tempfile::tempdir().unwrap();

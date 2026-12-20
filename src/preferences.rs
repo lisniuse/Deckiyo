@@ -548,7 +548,11 @@ impl Deck {
                         self.release_controls(ui);
                         line(ui);
                         ui.column().w_fill().py(12).gap(8).children(|ui| {
+                            let can_replace = self.can_replace_runtime();
                             ui.text(l.t("binary")).font_medium();
+                            if !can_replace {
+                                ui.text(l.t("binary_busy")).muted().text_size(12).w_fill();
+                            }
                             ui.row().w_fill().gap(6).children(|ui| {
                                 ui.text_input(&mut self.edit_exe)
                                     .w_fill()
@@ -563,7 +567,7 @@ impl Deck {
                                 if ui
                                     .button(l.t("save"))
                                     .primary()
-                                    .disabled(path == self.data.exe)
+                                    .disabled(!can_replace || path == self.data.exe)
                                     .clicked()
                                 {
                                     if !path.is_absolute() || !path.is_file() {

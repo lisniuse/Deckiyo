@@ -117,11 +117,8 @@ impl Deck {
         ui.open_dialog("prefs");
     }
     fn action(&mut self, ui: &mut Ui<'_>, act: &'static str) {
-        if self.any_running() && !manage::page(act) && !matches!(act, "new" | "workspace" | "find")
-        {
-            ui.toast(self.data.lang.t("wait"));
-            return;
-        }
+        // Navigation is independent of the jobs. Guard disruptive changes
+        // at their controls, so even a background chat leaves settings usable.
         match act {
             "new" if self.workspaces.managed(&self.data.cwd) => {
                 self.fresh_workspace(self.workspaces.temporary(&self.data.cwd))

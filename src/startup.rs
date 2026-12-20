@@ -78,7 +78,7 @@ fn entry(exe: &Path, mac: bool) -> io::Result<String> {
         }
         let escaped = escaped.replace('\\', r"\\");
         Ok(format!(
-            "[Desktop Entry]\nType=Application\nName=PilotDeck\nExec=\"{escaped}\"\nTerminal=false\n"
+            "[Desktop Entry]\nType=Application\nName=Deckiyo\nExec=\"{escaped}\"\nTerminal=false\n"
         ))
     }
 }

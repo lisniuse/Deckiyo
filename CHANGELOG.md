@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Introduce the Deckiyo name, a split D icon and a matching abstract welcome graphic. Keep the existing profile and update channel.
+- Configure tool approvals and missed runs for each schedule. Review pending tool calls from the title bar, handle missed occurrences, inspect failures and retry a task.
+- Check for active background work before quitting, stopping the service or switching executables.
+
 ## [0.2.3](https://github.com/lisniuse/PilotDeck/releases/tag/v0.2.3) — 2026-12-20
 
 - Add model IDs individually or in batches to a custom provider, choose a default and switch between saved models in chat.

@@ -347,7 +347,7 @@ pub struct Deck {
     pub file_preview: Option<attachments::Preview>,
     pub images: crate::images::Images,
     pub logo: Bitmap,
-    pub helm: Bitmap,
+    pub welcome_art: Bitmap,
     pub send_icon: Bitmap,
 }
 impl Deck {
@@ -449,8 +449,8 @@ impl Deck {
             notifications: Default::default(),
             file_preview: None,
             images: Default::default(),
-            logo: Bitmap::from_png(include_bytes!("../assets/pilot.png")).unwrap(),
-            helm: Bitmap::from_png(include_bytes!("../assets/helm-view.png")).unwrap(),
+            logo: Bitmap::from_png(include_bytes!("../assets/deckiyo.png")).unwrap(),
+            welcome_art: Bitmap::from_png(include_bytes!("../assets/deck-slice.png")).unwrap(),
             // CPUI button icons take bitmaps. This is the 4x rendering of send.svg.
             send_icon: Bitmap::from_png(include_bytes!("../assets/send.png")).unwrap(),
         }

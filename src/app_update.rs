@@ -287,7 +287,7 @@ impl Deck {
                 let newer = v.cmp_precedence(&current()).is_gt();
                 let auto = newer && a.is_some() && self.data.auto_check && self.data.auto_install;
                 if newer && !auto {
-                    self.notice = format!("PilotDeck v{v} · {}", l.t("app_available_notice"));
+                    self.notice = format!("Deckiyo v{v} · {}", l.t("app_available_notice"));
                 }
                 updates.status = Status::Checked(v, a);
                 if auto {
@@ -303,7 +303,7 @@ impl Deck {
                 });
             }
             Ok(Completion::Installed(v)) => {
-                self.notice = format!("PilotDeck v{v} · {}", l.t("app_installed"));
+                self.notice = format!("Deckiyo v{v} · {}", l.t("app_installed"));
                 updates.status = Status::Installed(v);
             }
             Err(e) => {

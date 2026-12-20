@@ -383,7 +383,7 @@ mod tests {
         let root = tmp.path().join("workspace");
         fs::create_dir(&root).unwrap();
         let outside = tmp.path().join("outside.png");
-        fs::copy("assets/pilot.png", &outside).unwrap();
+        fs::copy("assets/deckiyo.png", &outside).unwrap();
         assert!(decode(&(root.join("../outside.png"), Some(root.clone())), true).is_none());
         assert!(decode(&(outside.clone(), Some(root.clone())), true).is_none());
         assert!(decode(&(outside, None), false).is_some());

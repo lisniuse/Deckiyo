@@ -4,7 +4,7 @@ use cpui::{Context, Offscreen};
 #[test]
 fn management_views() {
     let mut app = Deck::new();
-    app.data.cwd = "PilotDeck".into();
+    app.data.cwd = "Deckiyo".into();
     app.data.lang = Lang::Zh;
     app.data.dark = true;
     app.version = "0.10.5".into();
@@ -70,7 +70,7 @@ fn management_views() {
         ),
         (
             TASKS,
-            json!([{"name":"每日项目简报","rrule":"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0","cwds":["PilotDeck"],"id":"sample","prompt":"整理昨天合并的变更并列出需要跟进的问题。","status":"active","scheduled_here":true,"next_run_at":"2026-12-21T01:00:00Z"},{"name":"检查依赖更新","rrule":"FREQ=WEEKLY;BYDAY=FR;BYHOUR=14;BYMINUTE=30","cwds":["PilotDeck"],"id":"sample2","prompt":"检查依赖清单，汇总可用更新及兼容性变化。","status":"paused"}]),
+            json!([{"name":"每日项目简报","rrule":"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0","cwds":["Deckiyo"],"id":"sample","prompt":"整理昨天合并的变更并列出需要跟进的问题。","status":"active","scheduled_here":true,"next_run_at":"2026-12-21T01:00:00Z"},{"name":"检查依赖更新","rrule":"FREQ=WEEKLY;BYDAY=FR;BYHOUR=14;BYMINUTE=30","cwds":["Deckiyo"],"id":"sample2","prompt":"检查依赖清单，汇总可用更新及兼容性变化。","status":"paused"}]),
         ),
     ] {
         app.hub.page = page;

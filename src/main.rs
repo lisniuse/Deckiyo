@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 fn window_options(app: &Deck) -> Options {
     app.layout.options(
-        Options::new("PilotDeck")
+        Options::new("Deckiyo")
             .fonts(app.data.fonts.set())
             .size(1180, 790)
             .min_size(740, 550)
@@ -307,7 +307,7 @@ impl Deck {
                 if !self.native_bar {
                     ui.row().gap(8).px(6).children(|ui| {
                         ui.image(&self.logo).size(23, 23);
-                        ui.text("PilotDeck")
+                        ui.text("Deckiyo")
                             .font_bold()
                             .text_size(16)
                             .letter_spacing(-0.35);
@@ -438,9 +438,9 @@ impl Deck {
                 } else if compact {
                     254
                 } else {
-                    332
+                    370
                 };
-                ui.image(&self.helm).size(size, size as f32 / 2.625);
+                ui.image(&self.welcome_art).size(size, size as f32 / 2.625);
                 ui.row()
                     .pt(if compact { 5 } else { 12 })
                     .pb(if compact { 18 } else { 30 })

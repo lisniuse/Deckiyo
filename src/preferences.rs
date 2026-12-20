@@ -855,7 +855,7 @@ impl Deck {
                         .gap(8)
                         .children(|ui| {
                             ui.image(&self.logo).size(64, 64);
-                            ui.text("PilotDeck").font_bold().text_size(21);
+                            ui.text("Deckiyo").font_bold().text_size(21);
                             ui.text(format!(
                                 "v{}  ·  {}",
                                 env!("CARGO_PKG_VERSION"),
@@ -932,7 +932,7 @@ impl Deck {
                 }
                 Downloading(v) => (format!("{}  v{v}", l.t("app_downloading")), ""),
                 Installing(v) => (format!("{}  v{v}", l.t("app_installing")), ""),
-                Installed(v) => (format!("PilotDeck  v{v}"), l.t("app_installed")),
+                Installed(v) => (format!("Deckiyo  v{v}"), l.t("app_installed")),
                 Failed(key) => (l.t("app_updates").to_string(), l.t(key)),
             };
             field(ui, &text, help, |ui| {
@@ -1207,7 +1207,7 @@ fn configure_multiple_editors() {
     let temp = tempfile::tempdir().unwrap();
     app.file = Some(temp.path().into());
     app.data.lang = Lang::Zh;
-    app.data.cwd = "PilotDeck".into();
+    app.data.cwd = "Deckiyo".into();
     let mut t = theme(false);
     t.motion = 0.;
     let mut ctx = cpui::Context::new(t);

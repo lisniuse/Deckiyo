@@ -279,7 +279,7 @@ fn cli_roundtrip() {
     assert!(app.workspaces.temporary(&temp));
     app.draft = "Check this temporary workspace".into();
     let picture =
-        cpui::ClipboardImage::from_png(include_bytes!("../assets/pilot.png").to_vec()).unwrap();
+        cpui::ClipboardImage::from_png(include_bytes!("../assets/deckiyo.png").to_vec()).unwrap();
     app.files
         .push(attachments::Attachment::screenshot(&mut app.uploads, picture, Lang::En).unwrap());
     let doc = profile.path().join("example.md");
@@ -1464,7 +1464,7 @@ fn retract_during_reply() {
         ctx.frame(&mut canvas, &mut app);
     }
     let image =
-        cpui::ClipboardImage::from_png(include_bytes!("../assets/pilot.png").to_vec()).unwrap();
+        cpui::ClipboardImage::from_png(include_bytes!("../assets/deckiyo.png").to_vec()).unwrap();
     let run = app.data.chats[0].live.run.as_mut().unwrap();
     run.files
         .push(attachments::Attachment::screenshot(&mut app.uploads, image, Lang::Zh).unwrap());
@@ -1615,7 +1615,7 @@ fn readme_previews() {
         app.data.lang = lang;
         app.data.dark = true;
         app.data.night_theme = "ink".into();
-        app.data.cwd = PathBuf::from("PilotDeck");
+        app.data.cwd = PathBuf::from("Deckiyo");
         app.data.exe = "codewhale".into();
         app.version = "0.10.5".into();
         app.routes.active = "deepseek".into();
@@ -1667,9 +1667,7 @@ fn readme_previews() {
                 external: false,
                 provider: "deepseek".into(),
                 session: None,
-                cwd: PathBuf::from(
-                    ["PilotDeck", "PilotDeck", "PilotDeck", "CodeWhale", "Themes"][n],
-                ),
+                cwd: PathBuf::from(["Deckiyo", "Deckiyo", "Deckiyo", "CodeWhale", "Themes"][n]),
                 title: (*title).into(),
                 turns: vec![state::Turn {
                     prompt: prompt.into(),
@@ -2120,7 +2118,7 @@ fn drop_files_only_on_visible_composer() {
     let tmp = tempfile::tempdir().unwrap();
     let picture = tmp.path().join("icon.png");
     let file = tmp.path().join("项目说明.md");
-    std::fs::write(&picture, include_bytes!("../assets/pilot.png")).unwrap();
+    std::fs::write(&picture, include_bytes!("../assets/deckiyo.png")).unwrap();
     std::fs::write(&file, "fixture").unwrap();
     let mut t = theme(false);
     t.motion = 0.;

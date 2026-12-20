@@ -450,7 +450,7 @@ mod tests {
     use crate::state::{Chat, Turn};
     use cpui::{App, Context, Offscreen, Shortcut};
     fn screenshot() -> ClipboardImage {
-        ClipboardImage::from_png(include_bytes!("../assets/pilot.png").to_vec()).unwrap()
+        ClipboardImage::from_png(include_bytes!("../assets/deckiyo.png").to_vec()).unwrap()
     }
     #[test]
     fn paste_clipboard_into_composer() {

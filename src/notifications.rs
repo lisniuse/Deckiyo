@@ -63,7 +63,7 @@ impl Completion {
             .children_with_response(|ui| {
                 ui.image(logo).size(32, 32);
                 ui.column().w_fill().gap(6).children(|ui| {
-                    ui.text("PilotDeck").font_semibold().text_size(13);
+                    ui.text("Deckiyo").font_semibold().text_size(13);
                     if !self.preview.is_empty() {
                         ui.text(&self.preview)
                             .w_fill()
@@ -138,7 +138,7 @@ impl Deck {
         {
             n.active = Some(item);
             n.until = Some(Instant::now() + Duration::from_secs(7));
-            let mut opts = Options::new("PilotDeck")
+            let mut opts = Options::new("Deckiyo")
                 .size(372, 116)
                 .resizable(false)
                 .decorations(false)
@@ -369,7 +369,7 @@ mod tests {
                 external: false,
                 title: n.to_string(),
                 session: Some(n.to_string()),
-                cwd: "PilotDeck".into(),
+                cwd: "Deckiyo".into(),
                 turns: vec![Turn::default()],
             });
         }

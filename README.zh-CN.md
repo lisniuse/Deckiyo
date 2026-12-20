@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="assets/pilot.svg" width="76" alt="PilotDeck 图标">
+  <img src="assets/deckiyo.svg" width="76" alt="Deckiyo 图标">
 </p>
 
-<h1 align="center">PilotDeck</h1>
+<h1 align="center">Deckiyo</h1>
+
+<p align="center">原名 PilotDeck，继续沿用 <code>~/.pilot-deck/</code> 中的配置与会话。</p>
 
 <p align="center"><strong>为 CodeWhale 编程智能体打造的原生桌面客户端</strong></p>
 
@@ -12,13 +14,13 @@
   <a href="docs/guide.zh-CN.md">使用指南</a>
 </p>
 
-打开项目，接着上次的 CodeWhale 会话继续工作。你可以在同一个窗口里阅读回复、查看智能体读写了哪些文件、管理模型、供应商和权限。PilotDeck 支持 Windows、macOS 和 Linux。
+打开项目，接着上次的 CodeWhale 会话继续工作。你可以在同一个窗口里阅读回复、查看智能体读写了哪些文件、管理模型、供应商和权限。Deckiyo 支持 Windows、macOS 和 Linux。
 
 ![深色主题下的发布清单、可折叠的执行过程、代码行号和平均输出速度](docs/screenshots/chat-zh.png)
 
 ## 性能与体积
 
-PilotDeck 使用 Rust 和 CPUI，由 CPU 直接绘制界面。图标、主题和语言包都内置在单个可执行文件里，客户端启动无需 WebView 或独立的 JavaScript 运行时。CodeWhale 探测、会话扫描和更新检查都在后台进行。
+Deckiyo 使用 Rust 和 CPUI，由 CPU 直接绘制界面。图标、主题和语言包都内置在单个可执行文件里，客户端启动无需 WebView 或独立的 JavaScript 运行时。CodeWhale 探测、会话扫描和更新检查都在后台进行。
 
 长会话、侧栏、搜索结果和会话目录只绘制可见区域附近的行。客户端在后台读取本地历史，将提问和回复保留在内存中供搜索。刷新时跳过未变动的 CodeWhale 文件，打开会话后再加载工具结果和思考过程。可从文件恢复的外部会话只缓存最近打开的 4 个会话的完整过程。
 
@@ -53,13 +55,13 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 按表中的文件名后缀选择发布包。从 0.2.1 起，Windows 和 Linux 提供 ARM64 原生版。自动更新会沿用当前程序的架构。在 ARM64 设备上使用 x64 模拟运行的用户，需手动换一次 ARM64 包。Intel Mac 和 Apple 芯片 Mac 共用一个通用包。
 
-1. 从 [PilotDeck 发布页](https://github.com/lisniuse/PilotDeck/releases) 下载对应平台的版本，或者[从源码构建](#从源码构建)。
+1. 从 [Deckiyo 发布页](https://github.com/lisniuse/PilotDeck/releases) 下载对应平台的版本，或者[从源码构建](#从源码构建)。
 2. 首次启动默认使用英文。点击左下角齿轮，在 **Settings → General → Language** 中选择「简体中文」。
-3. 安装 [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases)。PilotDeck 会从 `PATH` 和常用安装目录查找程序。若未找到，可以在「设置 → CodeWhale」中下载，解压后选择可执行文件并保存路径。
+3. 安装 [CodeWhale](https://github.com/codewhale-hq/CodeWhale/releases)。Deckiyo 会从 `PATH` 和常用安装目录查找程序。若未找到，可以在「设置 → CodeWhale」中下载，解压后选择可执行文件并保存路径。
 4. 打开「设置 → 通用 → 供应商与模型」，确认要使用的供应商和模型。这里保存的修改会更新 CodeWhale 自己的配置。可以为支持 API Key 的供应商填写密钥，也可以沿用 CodeWhale 已有的登录凭据。
 5. 在标题栏选择项目文件夹。建议先用「只读分析」问一句「这个项目在哪里加载配置？」然后展开工具调用，查看智能体读取了哪些文件。
 
-每个平台只需要一个 PilotDeck 可执行文件。CodeWhale 作为独立引擎运行，本版使用 `0.10.5` 做了集成测试。已安装 CodeWhale 的用户可以沿用已有配置和凭据。
+每个平台只需要一个 Deckiyo 可执行文件。CodeWhale 作为独立引擎运行，本版使用 `0.10.5` 做了集成测试。已安装 CodeWhale 的用户可以沿用已有配置和凭据。
 
 ![浅色主题首页，可按工作区浏览历史会话，在发送按钮旁选择模型](docs/screenshots/home-zh.png)
 
@@ -108,7 +110,7 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 ![按项目分组的搜索结果、关键词高亮和 Markdown 问答预览](docs/screenshots/search-zh.png)
 
-同一用户配置只打开一个 PilotDeck 实例。再次启动会唤醒已有窗口，包括隐藏到托盘的窗口，保留当前工作区和输入框草稿。
+同一用户配置只打开一个 Deckiyo 实例。再次启动会唤醒已有窗口，包括隐藏到托盘的窗口，保留当前工作区和输入框草稿。
 
 ## 全局指令
 
@@ -118,7 +120,7 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 ## 输出与重试
 
-在「设置 → CodeWhale → 输出与重试」中，单次最大输出默认为 512K（524,288 词元）。已有自定义值会保留，留空保存可恢复 512K。额度包含思考，实际可用额度受模型与上下文限制。这个上限仅传给 PilotDeck 启动的 CodeWhale 进程。
+在「设置 → CodeWhale → 输出与重试」中，单次最大输出默认为 512K（524,288 词元）。已有自定义值会保留，留空保存可恢复 512K。额度包含思考，实际可用额度受模型与上下文限制。这个上限仅传给 Deckiyo 启动的 CodeWhale 进程。
 
 开启「达到输出上限时自动重试」后，额度用完且没有回复或工具调用时会再次请求模型。最大重试次数与仅返回思考的重试共用，默认 2 次，设为 0 可关闭。两项重试设置会更新 CodeWhale 的共享配置，重试可能产生额外费用。保存后可在空闲时点击「重启服务」，或等服务下次启动。
 
@@ -128,13 +130,13 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 可以直接发「帮我创建工作日项目日报，先问我几点发送、需要哪些内容」。支持工具调用的模型可以在当前任务里追问。按题选择、填写或跳过，提交后原任务继续。切换会话会保留未提交的回答和输入框草稿。停止会中断当前任务。
 
-每轮交互时，PilotDeck 在内存里提供定时任务、技能、MCP、供应商与模型四类工具。模型可以获取名称、标识、启用状态、调度规则等精简信息。每次通过这些工具修改配置都会显示确认卡片，YOLO 模式也需要确认。密钥只填在供应商卡片的密码框中。普通回答会发送给模型，CodeWhale 可能在历史记录中保留。更换默认供应商后，新会话使用新配置。
+每轮交互时，Deckiyo 在内存里提供定时任务、技能、MCP、供应商与模型四类工具。模型可以获取名称、标识、启用状态、调度规则等精简信息。每次通过这些工具修改配置都会显示确认卡片，YOLO 模式也需要确认。密钥只填在供应商卡片的密码框中。普通回答会发送给模型，CodeWhale 可能在历史记录中保留。更换默认供应商后，新会话使用新配置。
 
 交互功能需要 CodeWhale 本地服务。「仅对话」仍关闭文件和终端工具。服务未连接或本轮需要临时授权读取工作区外的普通文件时，使用普通聊天通道。请在服务连接后单独发送管理请求。切换聊天或打开管理页会复用正在运行的服务。
 
 向上翻看聊天后，点击输入框上方的向下箭头即可回到最新消息，恢复自动跟随。正在思考或调用工具时，标题会有移动高光。CodeWhale 服务报告上下文压缩时，聊天中会显示临时提示。
 
-展开工具调用后，成功读取的工作区图片会显示缩略图。点击缩略图或已发送的图片附件，可以在 PilotDeck 内缩放、拖动查看。预览读取当前本地文件，文件修改后可能与当时读取的内容不同。
+展开工具调用后，成功读取的工作区图片会显示缩略图。点击缩略图或已发送的图片附件，可以在 Deckiyo 内缩放、拖动查看。预览读取当前本地文件，文件修改后可能与当时读取的内容不同。
 
 聊天按 CodeWhale 返回的顺序穿插显示进度说明、可见的思考片段和工具调用。每段思考默认收起，只显示标题。点击展开后，正在生成的内容会自动滚动到底部，向上滚动可暂停，回到底部后恢复。完成后，进度、思考和调用会自动收起，最终回复保持可见。点击「用时」行可回看过程，连续调用按组展开。重新打开会话时，有原始记录就能恢复顺序。
 
@@ -148,7 +150,9 @@ pwsh -NoProfile -File ./scripts/measure-windows.ps1
 
 每个任务使用保存时的执行目录。临时会话新建的任务使用 `~/.pilot-deck/schedules/` 下按会话分开的持久目录，确认前可查看路径。临时文件不会复制过去，退出时任务及其输出会保留。
 
-PilotDeck 默认自动启动 CodeWhale 本地服务，供交互聊天、技能管理和定时任务使用。服务使用临时令牌，仅监听本机。**已启用的计划可能运行并产生模型费用。** 可在「设置 → CodeWhale」查看状态、重试连接或关闭自动启动。MCP 管理和离线技能浏览可独立使用。最小化到托盘保留调度，退出应用会停止由它启动的服务。
+在「定时任务」中可为独立固定会话或每次新建的会话设置逐次询问或自动批准。自动批准可能在无人值守时执行代码或修改文件，仅对可信任务启用。绑定现有会话时沿用该会话权限。点击标题栏的盾牌可处理待审批请求。错过的计划可以询问、自动补跑一次或跳过。重新运行会新建一次执行，可能产生费用。
+
+Deckiyo 默认自动启动 CodeWhale 本地服务，供交互聊天、技能管理和定时任务使用。服务使用临时令牌，仅监听本机。**已启用的计划可能运行并产生模型费用。** 可在「设置 → CodeWhale」查看状态、重试连接或关闭自动启动。MCP 管理和离线技能浏览可独立使用。最小化到托盘保留调度，退出应用会停止由它启动的服务。
 
 在「设置 → 通用 → 任务通知」中分别开启桌面横幅和提示音。主窗口在前台时不自动弹窗或播放声音。后台通知会显示用户消息摘要，点击可返回对应会话。横幅默认开启，提示音默认关闭。Linux 播放提示音需要系统提供 `canberra-gtk-play`、`pw-play` 或 `paplay` 等播放器。
 
@@ -162,7 +166,7 @@ PilotDeck 默认自动启动 CodeWhale 本地服务，供交互聊天、技能�
 
 ## 界面与个性化
 
-从 16 套内置主题中分别选定一套浅色和深色主题，点击标题栏图标即可切换。PilotDeck 会保留你选择的语言、主题和侧边栏宽度。
+从 16 套内置主题中分别选定一套浅色和深色主题，点击标题栏图标即可切换。Deckiyo 会保留你选择的语言、主题和侧边栏宽度。
 
 | 通用设置 | 外观 |
 | --- | --- |
@@ -176,14 +180,14 @@ PilotDeck 默认自动启动 CodeWhale 本地服务，供交互聊天、技能�
 
 ## 开机自启与软件更新
 
-以下功能从 **0.2.0** 开始提供。使用 0.1.0 的用户，请等正在运行的任务结束后，从托盘退出 PilotDeck，再用 [最新发布包](https://github.com/lisniuse/PilotDeck/releases/latest) 中的可执行文件手动替换旧版。保留原有的 `~/.pilot-deck/` 文件夹。
+以下功能从 **0.2.0** 开始提供。使用 0.1.0 的用户，请等正在运行的任务结束后，从托盘退出 Deckiyo，再用 [最新发布包](https://github.com/lisniuse/PilotDeck/releases/latest) 中的可执行文件手动替换旧版。保留原有的 `~/.pilot-deck/` 文件夹。
 
-- 在「设置 → 通用」中开启「登录时启动 PilotDeck」，只对当前系统用户生效，默认关闭。建议先把程序放到固定目录。
+- 在「设置 → 通用」中开启「登录时启动 Deckiyo」，只对当前系统用户生效，默认关闭。建议先把程序放到固定目录。
 - 在「设置 → 关于」查看当前版本，手动检查 GitHub 最新稳定版。默认启动时检查一次，此后运行期间每 24 小时检查一次。关闭自动检查后仍可手动检查。
 - 「自动安装更新」默认关闭。开启后，客户端会下载当前平台的安装包，核对 GitHub 发布元数据中的文件大小和 SHA-256 摘要，再替换可执行文件。新版本下次启动生效，当前对话不会被打断。若程序目录不可写，请从发布页手动下载。
-- 「设置 → CodeWhale」仍单独检查引擎版本。PilotDeck 自身更新不会替换 CodeWhale。
+- 「设置 → CodeWhale」仍单独检查引擎版本。Deckiyo 自身更新不会替换 CodeWhale。
 
-![PilotDeck 版本及自动检查、自动安装开关](docs/screenshots/updates-zh.png)
+![Deckiyo 版本及自动检查、自动安装开关](docs/screenshots/updates-zh.png)
 
 ## 权限与本地数据
 
@@ -193,7 +197,7 @@ PilotDeck 默认自动启动 CodeWhale 本地服务，供交互聊天、技能�
 > 「完全访问（YOLO）」会跳过审批并关闭 CodeWhale 沙箱，允许以当前系统账户的权限运行命令、修改工作区外的文件。设为默认权限后，所有工作区的新会话和恢复的会话都会使用该权限。
 
 - 偏好、明文聊天记录和会话别名保存在 `~/.pilot-deck/`。请妥善保管这个目录。工具读取的文件内容可能会发送给你配置的模型供应商。
-- 右键重命名或删除只影响 PilotDeck 的本地记录。移除文件夹分组会保留磁盘文件和 CodeWhale 原始会话。
+- 右键重命名或删除只影响 Deckiyo 的本地记录。移除文件夹分组会保留磁盘文件和 CodeWhale 原始会话。
 - 撤回消息会停止当前任务。已执行的操作无法自动回滚，已由 CodeWhale 保存或发出的内容也无法撤销。
 
 ## 从源码构建
@@ -212,4 +216,4 @@ Windows 运行 `target/release/pilotdeck.exe`，macOS 和 Linux 运行 `target/r
 
 ## 许可与致谢
 
-PilotDeck 是独立的开源项目，采用 [GPL-3.0-or-later](LICENSE) 许可。桌面界面使用 [CPUI](https://github.com/DEEIX-AI/cpui) 构建，内置主题配色改编自 [Winc](https://github.com/DEEIX-AI/Winc)。详见[项目声明](NOTICE)和[第三方许可](licenses/)。[CodeWhale](https://github.com/codewhale-hq/CodeWhale) 引擎由其上游项目独立维护和分发。
+Deckiyo 是独立的开源项目，采用 [GPL-3.0-or-later](LICENSE) 许可。桌面界面使用 [CPUI](https://github.com/DEEIX-AI/cpui) 构建，内置主题配色改编自 [Winc](https://github.com/DEEIX-AI/Winc)。详见[项目声明](NOTICE)和[第三方许可](licenses/)。[CodeWhale](https://github.com/codewhale-hq/CodeWhale) 引擎由其上游项目独立维护和分发。

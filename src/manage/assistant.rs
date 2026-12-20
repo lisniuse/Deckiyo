@@ -15,12 +15,12 @@ pub fn specs() -> V {
     let strings = json!({"type":"array","items":string});
     let schema = |i: usize, description: &str, ops: &[&str], mut props: V| {
         props["operation"] = json!({"type":"string","enum":ops});
-        json!({"name":TOOLS[i],"description":format!("{description} Use for explicit PilotDeck / CodeWhale management requests. Ask for missing details with request_user_input. Never ask for secrets or put them in arguments. Changes require local confirmation. Do not use shell or edit config files. Report success only after the tool succeeds."),"input_schema":{"type":"object","required":["operation"],"properties":props,"additionalProperties":false}})
+        json!({"name":TOOLS[i],"description":format!("{description} Use for explicit Deckiyo / CodeWhale management requests. Ask for missing details with request_user_input. Never ask for secrets or put them in arguments. Changes require local confirmation. Do not use shell or edit config files. Report success only after the tool succeeds."),"input_schema":{"type":"object","required":["operation"],"properties":props,"additionalProperties":false}})
     };
     json!([
         schema(
             0,
-            "Manage CodeWhale scheduled tasks in PilotDeck. Create with name, prompt, frequency and local HH:MM time in this chat workspace (a separate persistent folder for temporary chats). Weekly needs days (MO..SU), once needs YYYY-MM-DD date, hourly needs interval hours, cron needs cron expression. Defaults to paused unless active=true. Delivery defaults to dedicated (reuse a separate chat), current (append here) and new (one per run) are opt-in. Temporary chats always create dedicated targets. Omit delivery on edits to retain it. List for id before editing.",
+            "Manage CodeWhale scheduled tasks in Deckiyo. Create with name, prompt, frequency and local HH:MM time in this chat workspace (a separate persistent folder for temporary chats). Weekly needs days (MO..SU), once needs YYYY-MM-DD date, hourly needs interval hours, cron needs cron expression. Defaults to paused unless active=true. Delivery defaults to dedicated (reuse a separate chat), current (append here) and new (one per run) are opt-in. Temporary chats always create dedicated targets. Omit delivery on edits to retain it. List for id before editing.",
             &[
                 "list", "create", "edit", "enable", "disable", "run", "delete"
             ],

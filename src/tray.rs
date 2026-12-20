@@ -66,7 +66,7 @@ impl Tray {
         let menu =
             Menu::with_items(&[&show, &hide, &PredefinedMenuItem::separator(), &quit]).ok()?;
         let icon = TrayIconBuilder::new()
-            .with_tooltip("PilotDeck")
+            .with_tooltip("Deckiyo")
             .with_icon(logo)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(cfg!(target_os = "macos"))

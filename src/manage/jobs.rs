@@ -233,6 +233,55 @@ impl Deck {
                 let connected = api.is_some();
                 #[cfg(test)]
                 let connected = connected || self.center.fixture;
+                for (i, chat) in self
+                    .data
+                    .chats
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !c.agent.native() && c.live.run.is_some())
+                {
+                    let Some(run) = chat.live.run.as_ref() else {
+                        continue;
+                    };
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        ui.text(format!(
+                            "{}  #{}",
+                            chat.agent.name(),
+                            run.pid.unwrap_or_default()
+                        ))
+                        .font_medium()
+                        .text_size(12);
+                        if ui
+                            .button(crate::short(&chat.title, 15))
+                            .ghost()
+                            .small()
+                            .tooltip(chat.cwd.display().to_string())
+                            .clicked()
+                        {
+                            select = Some(i);
+                            ui.close_popover();
+                        }
+                        ui.spacer();
+                        if self.agents.stop_confirm == Some(chat.live.id) {
+                            if ui.button(l.t("jobs_stop")).small().danger().clicked() {
+                                run.job.cancel();
+                                self.agents.stop_confirm = None
+                            }
+                            if ui.button(l.t("cancel")).small().ghost().clicked() {
+                                self.agents.stop_confirm = None
+                            }
+                        } else if ui
+                            .button(l.t("jobs_stop"))
+                            .small()
+                            .icon(I::Stop)
+                            .ghost()
+                            .disabled(run.job.stopping())
+                            .clicked()
+                        {
+                            self.agents.stop_confirm = Some(chat.live.id)
+                        }
+                    });
+                }
                 let panel = &mut self.center.jobs;
                 let mut refresh = panel
                     .last
@@ -395,6 +444,7 @@ impl Deck {
                 ui.request_repaint_after(Duration::from_secs(4));
             });
         if open.is_none() {
+            self.agents.stop_confirm = None;
             self.center.jobs.confirm = None;
             self.center.jobs.last = None;
         }

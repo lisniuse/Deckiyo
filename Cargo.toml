@@ -2,13 +2,14 @@
 name = "deckiyo"
 version = "0.2.5"
 edition = "2024"
-description = "Native desktop client for the CodeWhale coding agent"
+description = "Native desktop client for CodeWhale, Codex CLI, Claude Code and ACP agents"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/lisniuse/Deckiyo"
 readme = "README.md"
 publish = false
 
 [dependencies]
+base64 = "0.23"
 cpui = { git = "https://github.com/DEEIX-AI/cpui.git", rev = "94b8bceba0b63baa50e8d17d9b64105c73dea143" }
 cpui-render = { git = "https://github.com/DEEIX-AI/cpui.git", rev = "94b8bceba0b63baa50e8d17d9b64105c73dea143" }
 cpui-desktop = { git = "https://github.com/DEEIX-AI/cpui.git", rev = "94b8bceba0b63baa50e8d17d9b64105c73dea143" }

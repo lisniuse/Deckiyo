@@ -123,6 +123,27 @@ impl Attachment {
     }
 }
 
+impl Attachment {
+    pub(crate) fn image_path(&self) -> Option<PathBuf> {
+        self.image.then(|| self.path.clone())
+    }
+}
+// Only remove image references generated from picker entries, never user text.
+pub(crate) fn agent_prompt(prompt: &str, draft: &str, files: &[Attachment]) -> String {
+    let mut text = draft.to_string();
+    for (file, line) in files
+        .iter()
+        .zip(prompt[draft.len()..].trim_start_matches('\n').lines())
+    {
+        if !file.image {
+            if !text.is_empty() {
+                text.push('\n')
+            }
+            text.push_str(line);
+        }
+    }
+    text
+}
 pub fn prepare(
     uploads: &mut Uploads,
     files: &mut [Attachment],
@@ -498,6 +519,7 @@ mod tests {
             live: Default::default(),
             stamp: 1,
             provider: String::new(),
+            agent: Default::default(),
             external: false,
             title: "demo".into(),
             session: None,
@@ -614,6 +636,7 @@ mod tests {
             live: Default::default(),
             stamp: 1,
             provider: String::new(),
+            agent: Default::default(),
             external: false,
             title: "附件".into(),
             session: None,

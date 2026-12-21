@@ -60,7 +60,7 @@ pub fn files(activity: &Activity) -> impl Iterator<Item = (&Path, &str)> {
 
 // Retain the workspace boundary on click, even if a link has changed since
 // delivery. Return a normal path that native file managers can open.
-fn resolve(root: &Path, relative: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve(root: &Path, relative: &Path) -> Option<PathBuf> {
     if !root.is_absolute()
         || relative
             .components()

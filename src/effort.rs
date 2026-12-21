@@ -11,6 +11,8 @@ pub enum Effort {
     Medium,
     High,
     Max,
+    Minimal,
+    Xhigh,
 }
 
 impl Effort {
@@ -23,12 +25,29 @@ impl Effort {
         Self::Max,
     ];
     pub fn flag(self) -> &'static str {
-        ["auto", "off", "low", "medium", "high", "max"][self as usize]
+        [
+            "auto", "off", "low", "medium", "high", "max", "minimal", "xhigh",
+        ][self as usize]
+    }
+    pub(crate) fn agent_parse(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Self::Off),
+            "minimal" => Some(Self::Minimal),
+            "xhigh" => Some(Self::Xhigh),
+            _ => Self::parse(s).filter(|e| *e != Self::Auto),
+        }
+    }
+    pub(crate) fn agent_flag(self) -> &'static str {
+        if self == Self::Off {
+            "none"
+        } else {
+            self.flag()
+        }
     }
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|item| item.flag() == s)
     }
-    fn label(self, l: Lang) -> &'static str {
+    pub(crate) fn label(self, l: Lang) -> &'static str {
         l.t([
             "effort_auto",
             "effort_off",
@@ -36,6 +55,8 @@ impl Effort {
             "effort_medium",
             "effort_high",
             "effort_max",
+            "effort_minimal",
+            "effort_xhigh",
         ][self as usize])
     }
 }
@@ -71,7 +92,8 @@ impl Deck {
 
     fn effort_description(&self, level: Option<Effort>) -> &'static str {
         let l = self.data.lang;
-        if level == Some(Effort::Medium)
+        if self.agent().native()
+            && level == Some(Effort::Medium)
             && self.version == "0.10.5"
             && self.effort_provider().eq_ignore_ascii_case("deepseek")
         {
@@ -135,14 +157,26 @@ impl Deck {
 
     pub fn effort_picker(&mut self, ui: &mut Ui<'_>, w: f32) {
         let l = self.data.lang;
-        let level = self
-            .current_run()
-            .map_or(self.effort.or(self.configured_effort), |run| run.effort);
+        let external = !self.agent().native();
+        let (levels, default) = if external {
+            self.poll_agent_models(ui);
+            self.picker_levels()
+        } else {
+            (Effort::ALL[1..].to_vec(), self.configured_effort)
+        };
+        let level = self.current_run().map_or(self.effort.or(default), |run| {
+            run.effort.or(if external { default } else { None })
+        });
         let label = level.map(|e| e.label(l)).unwrap_or(l.t("effort_default"));
         let description = self.effort_description(level);
-        let name = self.model().to_owned();
+        let name = if external {
+            self.picker_name()
+        } else {
+            self.model()
+        }
+        .to_owned();
         let max = if w < 600. {
-            16
+            if external { 10 } else { 16 }
         } else if w < 690. {
             22
         } else {
@@ -191,11 +225,39 @@ impl Deck {
                                 .ghost()
                                 .tooltip(format!("{} · {name}", l.t("session_model")))
                                 .response();
-                            self.model_menu(ui, &model);
+                            if external {
+                                self.picker_menu(ui, &model);
+                            } else {
+                                self.model_menu(ui, &model);
+                            }
+                            if external && levels.is_empty() {
+                                ui.text(self.picker_status()).text_size(12).muted().w_fill();
+                                if self.effort.is_some()
+                                    && ui.button(l.t("effort_reset")).small().ghost().clicked()
+                                {
+                                    self.set_effort(None);
+                                }
+                            }
                         });
+                        if levels.is_empty() {
+                            return;
+                        }
                         ui.row().w_fill().gap(8).children(|ui| {
-                            self.effort_track(ui, level);
-                            let active = level == Some(Effort::Auto);
+                            self.effort_track(ui, level, &levels);
+                            if external && default.is_none() && self.effort.is_none() {
+                                return;
+                            }
+                            let reset = if external {
+                                default
+                            } else {
+                                Some(Effort::Auto)
+                            };
+                            let caption = l.t(if external {
+                                "effort_reset"
+                            } else {
+                                "effort_auto"
+                            });
+                            let active = level == reset;
                             let mut auto = theme;
                             auto.radius = 16.;
                             if active {
@@ -204,14 +266,14 @@ impl Deck {
                             }
                             ui.with_theme(auto, |ui| {
                                 if ui
-                                    .button(l.t("effort_auto"))
+                                    .button(caption)
                                     .icon(I::Infinity)
                                     .small()
                                     .icon_only()
-                                    .tooltip(l.t("effort_auto"))
+                                    .tooltip(caption)
                                     .clicked()
                                 {
-                                    self.set_effort(Some(Effort::Auto));
+                                    self.set_effort(reset);
                                     ui.request_repaint();
                                 }
                             });
@@ -221,17 +283,19 @@ impl Deck {
         });
     }
 
-    fn effort_track(&mut self, ui: &mut Ui<'_>, level: Option<Effort>) {
+    fn effort_track(&mut self, ui: &mut Ui<'_>, level: Option<Effort>, levels: &[Effort]) {
         let l = self.data.lang;
         let t = ui.theme();
-        let index = level.filter(|v| *v != Effort::Auto).map(|e| e as usize - 1);
+        let index = level.and_then(|v| levels.iter().position(|e| *e == v));
+        let count = levels.len();
+        let steps = count.saturating_sub(1).max(1) as f32;
         let text = level.map(|e| e.label(l)).unwrap_or(l.t("effort_default"));
         let slider = ui
             .canvas(Sizing::FILL, 30.)
             .aria_role(cpui::accesskit::Role::Slider)
             .aria_label(l.t("reasoning_effort"))
             .aria_value(text)
-            .aria_range(index.map_or(0., |i| i as f64 + 1.), 0., 5.)
+            .aria_range(index.map_or(0., |i| i as f64 + 1.), 0., count as f64)
             .keys(&[
                 Key::Left,
                 Key::Right,
@@ -244,7 +308,7 @@ impl Deck {
             .track_pointer()
             .paint(|p| {
                 let (w, h) = p.size();
-                let step = (w - 28.) / 4.;
+                let step = (w - 28.) / steps;
                 let cy = h / 2.;
                 let x = |i: usize| 14. + step * i as f32;
                 p.rounded(
@@ -255,7 +319,7 @@ impl Deck {
                 if let Some(i) = index {
                     p.rounded(Rect::new(0., cy - 11., x(i) + 10., 22.), 11., t.accent);
                 }
-                for i in 0..5 {
+                for i in 0..count {
                     let dot = if index.is_some_and(|n| i < n) {
                         t.accent_foreground.alpha(0.6)
                     } else {
@@ -277,36 +341,39 @@ impl Deck {
                 }
             });
         let at = |x: f32| {
-            (((x - slider.rect().x - 14.) * 4. / (slider.rect().w - 28.).max(1.)).round() as usize)
-                .min(4)
+            (((x - slider.rect().x - 14.) * steps / (slider.rect().w - 28.).max(1.)).round()
+                as usize)
+                .min(count - 1)
                 + 1
         };
         if slider.hovered() || slider.pressed() {
             ui.set_cursor(CursorIcon::Pointer);
             if let Some((x, _)) = ui.pointer() {
-                ui.tooltip(&slider, self.effort_description(Some(Effort::ALL[at(x)])));
+                ui.tooltip(&slider, self.effort_description(Some(levels[at(x) - 1])));
             }
         }
-        let n = level.unwrap_or(Effort::Auto) as usize;
+        let first = usize::from(!self.agent().native());
+        let n = index.map_or(0, |i| i + 1);
         let choice = if (slider.pressed() || slider.clicked())
             && let Some((x, _)) = ui.pointer()
         {
             Some(at(x))
         } else if ui.key_pressed_on(&slider, Key::Left) || ui.key_pressed_on(&slider, Key::Down) {
-            Some(n.saturating_sub(1))
+            Some(n.saturating_sub(1).max(first))
         } else if ui.key_pressed_on(&slider, Key::Right) || ui.key_pressed_on(&slider, Key::Up) {
-            Some((n + 1).min(5))
+            Some((n + 1).min(count))
         } else if ui.key_pressed_on(&slider, Key::Home) {
-            Some(0)
+            Some(first)
         } else if ui.key_pressed_on(&slider, Key::End) {
-            Some(5)
+            Some(count)
         } else {
             None
         };
         if let Some(n) = choice
-            && self.effort != Some(Effort::ALL[n])
+            && let chosen = if n == 0 { Effort::Auto } else { levels[n - 1] }
+            && self.effort != Some(chosen)
         {
-            self.set_effort(Some(Effort::ALL[n]));
+            self.set_effort(Some(chosen));
             ui.request_repaint();
         }
     }

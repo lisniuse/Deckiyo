@@ -20,6 +20,39 @@ impl Mode {
 impl Deck {
     pub fn permission_picker(&mut self, ui: &mut Ui<'_>, scope: Scope) {
         let l = self.data.lang;
+        use agents::Agent;
+        let backend = if scope == Scope::Session {
+            self.agent()
+        } else {
+            Agent::CodeWhale
+        };
+        let jcode = backend == Agent::Jcode;
+        let label = |mode: Mode| {
+            if mode == Mode::Read && backend == Agent::Claude {
+                l.t("agent_plan")
+            } else {
+                mode.label(l)
+            }
+        };
+        let hint = |mode: Mode| {
+            if jcode {
+                l.t(match mode {
+                    Mode::Chat => "jc_chat",
+                    Mode::Read => "jc_read",
+                    Mode::Edit => "jc_edit",
+                    Mode::Yolo => "jc_full",
+                })
+            } else if !backend.native() {
+                l.t(match mode {
+                    Mode::Yolo => "agent_full",
+                    Mode::Edit => "agent_edit_hint",
+                    _ if backend == Agent::Claude => "agent_plan",
+                    _ => "mode_read",
+                })
+            } else {
+                mode.hint(l)
+            }
+        };
         let current = match scope {
             Scope::Default => self.data.default_mode,
             Scope::Session => self.mode(),
@@ -30,11 +63,11 @@ impl Deck {
         }
         let trigger = ui.with_theme(theme, |ui| {
             let button = ui
-                .button(current.label(l))
+                .button(label(current))
                 .icon(current.symbol())
                 .icon_end(I::ChevronDown)
                 .disabled(scope == Scope::Session && self.current_run().is_some())
-                .tooltip(current.hint(l));
+                .tooltip(hint(current));
             match scope {
                 Scope::Default => button.outline().w(190).response(),
                 Scope::Session => button.ghost().response(),
@@ -43,10 +76,13 @@ impl Deck {
         let mut selected = None;
         ui.dropdown_menu(&trigger).children(|ui| {
             for mode in [Mode::Read, Mode::Edit, Mode::Chat, Mode::Yolo] {
+                if mode == Mode::Chat && !backend.native() && !jcode {
+                    continue;
+                }
                 if mode == Mode::Yolo {
                     ui.menu_separator();
                 }
-                let item = ui.menu_item(mode.label(l));
+                let item = ui.menu_item(label(mode));
                 let item = if mode == Mode::Yolo && current == mode {
                     item.danger()
                 } else {
@@ -58,7 +94,7 @@ impl Deck {
                     } else {
                         mode.symbol()
                     })
-                    .tooltip(mode.hint(l))
+                    .tooltip(hint(mode))
                     .clicked()
                     && mode != current
                 {
@@ -82,7 +118,13 @@ impl Deck {
         let l = self.data.lang;
         if ui
             .alert_dialog("edit", l.t("mode_edit"))
-            .description(l.t("edit_hint"))
+            .description(l.t(if self.agent() == agents::Agent::Jcode {
+                "jc_edit"
+            } else if self.agent().native() {
+                "edit_hint"
+            } else {
+                "agent_edit_hint"
+            }))
             .cancel(l.t("cancel"))
             .confirm(l.t("edit_accept"))
             .confirmed()
@@ -94,7 +136,13 @@ impl Deck {
             .description(format!(
                 "{}\n\n{}",
                 self.data.cwd.display(),
-                l.t("yolo_hint")
+                l.t(if self.agent() == agents::Agent::Jcode {
+                    "jc_full"
+                } else if !self.agent().native() {
+                    "agent_full"
+                } else {
+                    "yolo_hint"
+                })
             ))
             .cancel(l.t("cancel"))
             .confirm(l.t("yolo_confirm"))

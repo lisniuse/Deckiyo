@@ -9,6 +9,7 @@ enum Page {
     General,
     Appearance,
     Instructions,
+    Agents,
     Engine,
     Editors,
     Shortcuts,
@@ -16,10 +17,11 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
         Self::Instructions,
+        Self::Agents,
         Self::Engine,
         Self::Editors,
         Self::Shortcuts,
@@ -30,6 +32,7 @@ impl Page {
             Self::General => l.t("general"),
             Self::Appearance => l.t("appearance"),
             Self::Instructions => l.t("global_instructions"),
+            Self::Agents => l.t("agents"),
             Self::Engine => "CodeWhale",
             Self::Editors => l.t("editors"),
             Self::Shortcuts => l.t("shortcuts"),
@@ -41,6 +44,7 @@ impl Page {
             Self::General => I::Settings,
             Self::Appearance => I::Palette,
             Self::Instructions => I::FileText,
+            Self::Agents => I::Cube,
             Self::Engine => I::Terminal,
             Self::Editors => I::Code,
             Self::Shortcuts => I::Keyboard,
@@ -159,6 +163,11 @@ pub(crate) fn panel(
 }
 
 impl Deck {
+    pub fn agent_settings(&mut self, ui: &mut Ui<'_>, a: crate::agents::Agent) {
+        self.action(ui, "prefs");
+        self.prefs.page = Page::Agents;
+        self.edit_agent(a);
+    }
     pub fn engine_settings(&mut self, ui: &mut Ui<'_>) {
         self.action(ui, "prefs");
         if ui.is_dialog_open("prefs") {
@@ -566,6 +575,16 @@ impl Deck {
                         self.prefs.instructions.tab = section;
                         ui.request_repaint();
                     }
+                }
+            }
+            Page::Agents => {
+                if matches(q, &["agents", "agent_default", "agent_path"])
+                    || crate::agents::Agent::ALL
+                        .iter()
+                        .any(|a| a.name().to_lowercase().contains(q))
+                {
+                    found = true;
+                    self.agents_panel(ui)
                 }
             }
             Page::Engine => {

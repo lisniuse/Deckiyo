@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod activity;
+mod agents;
 mod app_update;
 mod attachments;
 mod chrome;
@@ -53,6 +54,10 @@ fn appearance(dark: bool) -> Appearance {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--deckiyo-mcp")) {
+        return Ok(agents::bridge::serve()?);
+    }
+
     let dir = std::env::home_dir()
         .ok_or_else(|| std::io::Error::other(Lang::default().t("missing_home")))?
         .join(".pilot-deck");
@@ -114,6 +119,7 @@ fn open_folder(d: &std::path::Path) -> std::io::Result<()> {
 impl Deck {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         self.prefs.reopen();
+        self.agents.editor = None;
         self.edit_exe = self.data.exe.to_string_lossy().into_owned();
 
         ui.open_dialog("prefs");
@@ -126,6 +132,9 @@ impl Deck {
                 self.fresh_workspace(self.workspaces.temporary(&self.data.cwd))
             }
             "new" => self.switch(None),
+            key @ ("skills" | "mcp" | "schedules" | "config") if !self.agent().native() => {
+                self.backend_page(key)
+            }
             key if manage::page(key) => self.open_manage(ui, key),
             "config" => self.hub.show_config(&self.data.exe, &self.data.cwd),
             "find" => {
@@ -213,6 +222,20 @@ impl Deck {
                 ui.row().w_fill().pt(9).pr(8).gap(6).children(|ui| {
                     if icon(ui, I::Gear, l.t("settings")) {
                         self.action(ui, "prefs");
+                    }
+                    if !self.agent().native() {
+                        if ui
+                            .button(self.agent().name())
+                            .ghost()
+                            .small()
+                            .icon_end(I::ChevronDown)
+                            .w_fill()
+                            .tooltip(l.t("agents"))
+                            .clicked()
+                        {
+                            self.agent_settings(ui, self.agent())
+                        }
+                        return;
                     }
                     let status = ui
                         .row()
@@ -374,7 +397,8 @@ impl Deck {
                         .truncate()
                         .w_fill()
                         .muted();
-                    if let Some(id) = &self.data.chats[i].session
+                    if self.data.chats[i].agent.native()
+                        && let Some(id) = &self.data.chats[i].session
                         && self.current_run().is_none()
                         && icon(ui, I::Receipt, l.t("session_receipts"))
                     {
@@ -444,7 +468,9 @@ impl Deck {
                             .letter_spacing(-0.6);
                     });
                 self.composer(ui, w, compact);
-                self.install_hint(ui, w);
+                if self.agent().native() {
+                    self.install_hint(ui, w)
+                }
             });
     }
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
@@ -628,7 +654,14 @@ impl App for Deck {
                         .bg(bg)
                         .items_center()
                         .children(|ui| {
-                            if manage::page(self.hub.page) {
+                            if !self.agent().native()
+                                && matches!(
+                                    self.hub.page,
+                                    "skills" | "mcp" | "schedules" | "config"
+                                )
+                            {
+                                self.multi_view(ui)
+                            } else if manage::page(self.hub.page) {
                                 self.manage_view(ui);
                             } else if self.hub.page == "routes" {
                                 self.route_view(ui);
@@ -698,6 +731,7 @@ impl App for Deck {
     }
     fn update(&mut self, app: &mut cpui::AppControl<'_>) {
         self.desktop_update(app);
+        self.tick_local_tasks(app.waker());
     }
     fn close_requested(&mut self, window: cpui::Window) -> bool {
         window != cpui::Window::MAIN || self.request_window_close()

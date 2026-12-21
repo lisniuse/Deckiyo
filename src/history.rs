@@ -388,6 +388,7 @@ fn assemble(
         turns,
         provider: m.model_provider_id,
         stamp,
+        agent: Default::default(),
         external: true,
     })
 }
@@ -618,7 +619,9 @@ impl Deck {
                 if let Some(&idx) = positions.get(sid) {
                     let old: &mut Chat = &mut merged[idx];
                     repair_cached_splits(&mut old.turns, &chat.turns);
-                    let newer = chat.stamp > old.stamp || chat.turns.len() > old.turns.len();
+                    // Desktop transcripts retain attachments, receipts and the original prompt.
+                    let newer = (chat.agent.native() || old.external) && chat.stamp > old.stamp
+                        || chat.turns.len() > old.turns.len();
                     if newer && chat.turns.len() >= old.turns.len() {
                         let mut updated = chat;
                         for (a, b) in updated.turns.iter_mut().zip(&mut old.turns) {
@@ -636,6 +639,7 @@ impl Deck {
                                 }
                                 a.usage = b.usage;
                                 a.mode = b.mode;
+                                a.calls = std::mem::take(&mut b.calls);
                                 a.imported = b.imported;
                                 std::mem::swap(&mut a.activity, &mut b.activity);
                                 a.activity
@@ -646,6 +650,7 @@ impl Deck {
                         updated.local_pin = old.local_pin;
                         *old = updated;
                     } else {
+                        old.live.transcript = chat.live.transcript;
                         old.live.revision = chat.live.revision;
                         old.live.needs_details = chat.live.needs_details;
                         if old.provider.is_empty() {
@@ -656,6 +661,9 @@ impl Deck {
                                 if a.answer == b.answer && a.error.is_empty() {
                                     a.completed_ms = a.completed_ms.or(b.completed_ms);
                                     a.duration_ms = a.duration_ms.or(b.duration_ms);
+                                }
+                                if a.tools.is_empty() {
+                                    a.tools = b.tools;
                                 }
                                 a.activity.supplement(b.activity, &a.answer);
                             }
@@ -670,6 +678,7 @@ impl Deck {
         for chat in &mut merged {
             if let Some(mut state) = chat.session.as_ref().and_then(|s| live.remove(s)) {
                 if chat.live.revision.is_some() {
+                    state.transcript = chat.live.transcript.take();
                     state.revision = chat.live.revision;
                     state.needs_details = chat.live.needs_details;
                 } else if !chat.session.as_ref().is_some_and(|s| retained.contains(s)) {
@@ -935,6 +944,12 @@ impl Deck {
                         && (!chat.live.draft.is_empty() || !chat.live.files.is_empty())
                     {
                         ui.icon(I::Edit).size(12).text_color(t.muted_foreground);
+                    }
+                    if !chat.agent.native() {
+                        ui.text(chat.agent.short())
+                            .font_semibold()
+                            .text_size(11)
+                            .text_color(t.ring);
                     }
                     ui.text(&chat.title)
                         .text_size(t.font_size - 1.)
@@ -1361,6 +1376,7 @@ fn group_paths_not_basenames() {
             live: Default::default(),
             cwd: root.join(s),
             session: None,
+            agent: Default::default(),
             external: false,
             title: String::new(),
             provider: String::new(),
@@ -1449,6 +1465,7 @@ impl Deck {
             {
                 self.data.pinned_sessions.remove(sid);
                 self.data.session_efforts.remove(sid);
+                self.data.agents.session_models.remove(sid);
                 self.titles.remove(sid);
                 self.data.withdrawn.remove(sid);
                 if !self.data.hidden.contains(sid) {

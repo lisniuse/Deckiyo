@@ -129,6 +129,8 @@ impl Deck {
                         .children(|ui| {
                             let hint = l.t(if self.selected.is_some() {
                                 "follow_up"
+                            } else if !self.agent().native() {
+                                "agent_prompt"
                             } else {
                                 "placeholder"
                             });
@@ -170,7 +172,12 @@ impl Deck {
                                 .directory(&self.data.cwd),
                         );
                     }
-                    self.permission_picker(ui, permissions::Scope::Session);
+                    self.agent_picker(ui, w);
+                    if self.agent() != crate::agents::Agent::Acp {
+                        self.permission_picker(ui, permissions::Scope::Session);
+                    } else {
+                        self.agent_permission(ui, w);
+                    }
                     if over {
                         ui.spacer();
                         ui.text(l.t("drop_files"))
@@ -235,11 +242,16 @@ impl Deck {
             send = false;
             ui.request_repaint();
         }
-        if self.mode() == Mode::Edit {
+        if self.agent().native() && self.mode() == Mode::Edit {
             ui.text(l.t("editing")).text_color(t.warning).text_size(12);
         }
         if send {
-            if self.missing_cli() || !self.data.exe.is_file() {
+            let agent = self.agent();
+            if !agent.native() && !self.agent_available(agent) {
+                self.agent_settings(ui, agent);
+                return;
+            }
+            if agent.native() && (self.missing_cli() || !self.data.exe.is_file()) {
                 self.engine_settings(ui);
                 return;
             }

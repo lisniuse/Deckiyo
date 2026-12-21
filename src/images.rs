@@ -433,6 +433,7 @@ mod tests {
             live: Default::default(),
             stamp: 1,
             provider: String::new(),
+            agent: Default::default(),
             external: false,
             title: "检查界面截图".into(),
             session: None,

@@ -1,4 +1,4 @@
-//! Transient, per-turn activity. Details come from CodeWhale, never from the answer.
+//! Per-turn activity supplied by the selected agent, separate from the answer.
 use crate::images::Inline;
 use crate::{I, Lang, Ui, icon, state::short};
 use serde_json::Value;
@@ -13,7 +13,7 @@ pub enum Phase {
     Interrupted,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Status {
     #[default]
     Running,
@@ -220,6 +220,7 @@ impl Activity {
                 call.ms = t.ms;
                 call.output = t.output;
                 if !t.presented.is_empty() {
+                    call.name = "present".into();
                     call.presented = t.presented;
                 }
                 return;

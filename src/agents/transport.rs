@@ -1,0 +1,504 @@
+use super::*;
+use crate::{
+    activity::{Status, Tool},
+    engine::TurnProcess,
+    questions::Form,
+};
+use serde_json::{Value as V, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    process::{Command, Stdio},
+    sync::{atomic::Ordering, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) trait Protocol {
+    fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String>;
+    fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String>;
+    fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String>;
+    fn reply(&mut self, ch: &mut Channel<'_>, request: &V, answers: &[V]) -> Result<(), String>;
+    fn cancel(&self) -> Option<V>;
+}
+
+pub(super) fn s<'a>(v: &'a V, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+pub(super) fn allowed(c: &Context<'_>, a: &[V]) -> bool {
+    a.len() == 1 && s(&a[0], "kind") == "choice" && s(&a[0], "value") == c.lang().t("agent_allow")
+}
+pub(super) fn choices(a: &[V], id: &str) -> Vec<String> {
+    a.iter()
+        .filter(|v| s(v, "id") == id && s(v, "kind") != "skipped")
+        .map(|v| s(v, "value").to_owned())
+        .collect()
+}
+pub(super) fn image(path: &Path, l: Lang) -> Result<(String, String), String> {
+    use base64::Engine;
+    let data = std::fs::read(path).map_err(|_| l.t("file_unavailable").to_string())?;
+    if data.len() as u64 > crate::attachments::IMAGE_LIMIT {
+        return Err(l.t("image_limit").into());
+    }
+    let mime = match image::guess_format(&data) {
+        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
+        Ok(image::ImageFormat::Png) => "image/png",
+        Ok(image::ImageFormat::WebP) => "image/webp",
+        Ok(image::ImageFormat::Gif) => "image/gif",
+        _ => return Err(l.t("file_unavailable").into()),
+    };
+    Ok((
+        mime.into(),
+        base64::engine::general_purpose::STANDARD.encode(data),
+    ))
+}
+pub(super) fn tool(c: &Context<'_>, id: &str, name: &str, input: &V, output: &V, status: Status) {
+    fn detail(v: &V) -> String {
+        crate::short(&crate::activity::pretty(v.clone()), 16000)
+    }
+    c.emit(Event::Tool(Tool {
+        id: id.into(),
+        name: name.into(),
+        input: detail(input),
+        output: detail(output),
+        status,
+        ..Default::default()
+    }))
+}
+pub(super) struct Channel<'a> {
+    pub cx: Context<'a>,
+    stdin: Box<dyn Write>,
+    pub ready: bool,
+    pub done: bool,
+    requests: Vec<(Form, V)>,
+    next: u64,
+}
+impl Channel<'_> {
+    pub fn send(&mut self, v: V) -> Result<(), String> {
+        let mut buf = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
+        buf.push(b'\n');
+        self.stdin
+            .write_all(&buf)
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| e.to_string())
+    }
+    pub fn rpc(&mut self, id: u32, method: &str, params: V) -> Result<(), String> {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+    }
+    pub fn result(&mut self, v: &V, result: V) -> Result<(), String> {
+        self.send(json!({"jsonrpc":"2.0","id":v["id"],"result":result}))
+    }
+    pub fn unsupported(&mut self, v: &V) -> Result<(), String> {
+        self.send(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Method not supported"}}))
+    }
+    pub fn error(&self) -> String {
+        self.cx.lang().t("agent_protocol").to_owned()
+    }
+    pub fn session(&self, raw: &str) -> Result<(), String> {
+        let a = self.cx.launch.agent;
+        let key = format!("{}{raw}", self.cx.prefix());
+        if raw.is_empty()
+            || a.raw(&key).is_none()
+            || self.cx.session()?.is_some_and(|expected| expected != raw)
+        {
+            return Err(self.cx.lang().t("agent_invalid_session").into());
+        }
+        self.cx.emit(Event::Session(key));
+        Ok(())
+    }
+    pub fn approve(&mut self, v: &V, detail: &str) -> Result<(), String> {
+        let l = self.cx.lang();
+        if detail.len() > 32768 {
+            return Err(l.t("agent_oversize").into());
+        }
+        let q = json!([{"id":"permission","question":l.t("agent_approval"),"detail":detail,
+            "options":[{"label":l.t("agent_deny")},{"label":l.t("agent_allow")}]}]);
+        self.ask(v, q)
+    }
+    pub fn ask(&mut self, v: &V, questions: V) -> Result<(), String> {
+        self.next += 1;
+        let form=Form::parse(&json!({"id":format!("agent-{}",self.next),"request":{"questions":questions,"require_typed_answers":true}})).ok_or_else(||self.error())?;
+        self.requests.push((form, v.clone()));
+        self.refresh();
+        Ok(())
+    }
+    fn refresh(&self) {
+        self.cx.emit(Event::Questions(
+            self.requests.iter().map(|(f, _)| f.clone()).collect(),
+        ))
+    }
+    pub fn withdraw(&mut self, key: &str, id: &V) {
+        self.requests.retain(|(_, v)| v[key] != *id);
+        self.refresh()
+    }
+    pub fn run(cx: Context<'_>, mut protocol: impl Protocol) -> Result<bool, String> {
+        if cx.stop.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        let mut cmd = crate::engine::command(&cx.req.exe);
+        cmd.current_dir(&cx.req.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        protocol.configure(&cx, &mut cmd)?;
+        cx.extra(&mut cmd)?;
+        // Jcode applies its tool filter when the daemon starts. Never reuse
+        // the user's daemon or another turn's (possibly broader) tool set.
+        let _runtime = (cx.launch.agent == Agent::Jcode)
+            .then(|| jcode::isolate(&cx, &mut cmd))
+            .transpose()?;
+        let mut process = TurnProcess::spawn(cmd).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        process.kill_with_owner();
+        cx.emit(Event::Child(process.child.id()));
+        let mut ch = Channel {
+            cx,
+            stdin: Box::new(process.child.stdin.take().unwrap()),
+            ready: false,
+            done: false,
+            requests: vec![],
+            next: 0,
+        };
+        let stdout = process.child.stdout.take().unwrap();
+        let stderr = process.child.stderr.take().unwrap();
+        let (tx, rx) = mpsc::sync_channel(128);
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let (errors, log) = mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut tail = String::new();
+            let mut buf = [0; 2048];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                tail.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if tail.len() > 4096 {
+                    tail = tail[tail.ceil_char_boundary(tail.len() - 2048)..].to_string()
+                }
+            }
+            let _ = errors.send(tail);
+        });
+        let result = (|| {
+            protocol.start(&mut ch)?;
+            let started = Instant::now();
+            while !ch.done {
+                if ch.cx.stop.load(Ordering::Acquire) {
+                    if let Some(cancel) = protocol.cancel() {
+                        let _ = ch.send(cancel);
+                    }
+                    return Ok(true);
+                }
+                if !ch.ready && started.elapsed() > Duration::from_secs(60) {
+                    return Err(ch.cx.lang().t("agent_timeout").into());
+                }
+                while let Ok(reply) = ch.cx.input.try_recv() {
+                    if let Reply::Answers { id, body } = reply
+                        && let Some(index) = ch.requests.iter().position(|(f, _)| f.id == id)
+                    {
+                        let (_, v) = ch.requests.remove(index);
+                        protocol.reply(
+                            &mut ch,
+                            &v,
+                            body["answers"].as_array().map_or(&[], Vec::as_slice),
+                        )?;
+                        ch.refresh()
+                    }
+                }
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(line) => {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let Ok(v) = serde_json::from_str::<V>(&line) else {
+                            continue;
+                        };
+                        if !v["error"].is_null()
+                            && v["id"] == 90
+                            && ch.cx.launch.agent == Agent::Codex
+                        {
+                            continue;
+                        }
+                        if !v["error"].is_null() && v["id"].is_number() && v["method"].is_null() {
+                            return Err(format!("{} {}", ch.error(), s(&v["error"], "message")));
+                        }
+                        protocol.read(&mut ch, &v)?;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => {
+                        let note = log
+                            .recv_timeout(Duration::from_millis(120))
+                            .unwrap_or_default();
+                        return Err(format!("{} {}", ch.error(), crate::short(note.trim(), 512)));
+                    }
+                }
+            }
+            Ok(false)
+        })();
+        drop(ch);
+        for _ in 0..20 {
+            if matches!(process.child.try_wait(), Ok(Some(_))) {
+                return result;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let _ = process.interrupt();
+        let _ = process.child.wait();
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Capture {
+        fn last(&self) -> V {
+            let bytes = std::mem::take(&mut *self.0.lock().unwrap());
+            serde_json::from_slice(bytes.split(|b| *b == 10).rfind(|l| !l.is_empty()).unwrap())
+                .unwrap()
+        }
+    }
+    fn exchange(
+        agent: Agent,
+        mode: Mode,
+        f: impl FnOnce(&mut Channel<'_>, Capture, Receiver<Event>),
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let (_, input) = mpsc::channel();
+        let launch = Launch {
+            agent,
+            acp_mode: None,
+            images: vec![],
+            profile: Default::default(),
+            args: vec![],
+        };
+        let req = Request {
+            exe: "dummy".into(),
+            cwd: std::env::current_dir().unwrap(),
+            lang: Lang::En,
+            prompt: "test".into(),
+            model: String::new(),
+            mode,
+            effort: None,
+            provider: String::new(),
+            session: None,
+            temporary: false,
+            extra_dirs: vec![],
+        };
+        let out = Capture::default();
+        let mut ch = Channel {
+            cx: Context {
+                tx: &tx,
+                input: &input,
+                req: &req,
+                stop: &AtomicBool::new(false),
+                launch: &launch,
+                wake: None,
+            },
+            stdin: Box::new(out.clone()),
+            ready: false,
+            done: false,
+            requests: vec![],
+            next: 0,
+        };
+        f(&mut ch, out, rx)
+    }
+    #[test]
+    fn codex_requires_explicit_approval_and_avoids_duplicate_text() {
+        let request = json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"command":"echo ok"}});
+        exchange(Agent::Codex, Mode::Read, |ch, out, _| {
+            codex::Codex::default().read(ch, &request).unwrap();
+            assert_eq!(out.last()["result"]["decision"], "decline");
+        });
+        exchange(Agent::Codex, Mode::Edit, |ch, out, rx| {
+            let mut client = codex::Codex::default();
+            client
+                .read(ch, &json!({"id":2,"result":{"thread":{"id":"t"}}}))
+                .unwrap();
+            assert_eq!(out.last()["method"], "turn/start");
+            client.read(ch, &request).unwrap();
+            assert_eq!(ch.requests.len(), 1);
+            client
+                .reply(ch, &request, &[json!({"kind":"skipped"})])
+                .unwrap();
+            assert_eq!(out.last()["result"]["decision"], "decline");
+            client
+                .reply(
+                    ch,
+                    &request,
+                    &[json!({"kind":"choice","value":Lang::En.t("agent_allow")})],
+                )
+                .unwrap();
+            assert_eq!(out.last()["result"]["decision"], "accept");
+            for event in [
+                json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"ok"}}),
+                json!({"method":"item/completed","params":{"item":{"id":"a","type":"agentMessage","text":"ok"}}}),
+            ] {
+                client.read(ch, &event).unwrap();
+            }
+            assert_eq!(
+                rx.try_iter()
+                    .filter(|e| matches!(e, Event::Text(_)))
+                    .count(),
+                1
+            )
+        })
+    }
+    #[test]
+    fn claude_question_replies_use_the_matching_control_id() {
+        exchange(Agent::Claude, Mode::Read, |ch, out, _| {
+            let mut client = claude::Claude::default();
+            let q = json!({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Color?","options":[{"label":"Blue"}]}]}}});
+            client.read(ch, &q).unwrap();
+            assert_eq!(ch.requests.len(), 1);
+            client
+                .reply(ch, &q, &[json!({"id":"0","kind":"choice","value":"Blue"})])
+                .unwrap();
+            let answer = out.last();
+            assert_eq!(answer["response"]["request_id"], "q1");
+            assert_eq!(
+                answer["response"]["response"]["updatedInput"]["answers"]["Color?"],
+                "Blue"
+            );
+        })
+    }
+    #[test]
+    fn full_access_is_scoped_to_the_explicit_agent() {
+        exchange(Agent::Codex, Mode::Yolo, |ch, out, _| {
+            codex::Codex::default()
+                .read(ch, &json!({"id":1,"result":{}}))
+                .unwrap();
+            let p = &out.last()["params"];
+            assert_eq!(p["sandbox"], "danger-full-access");
+            assert_eq!(p["approvalPolicy"], "never");
+        });
+        for (mode, expected) in [
+            (Mode::Read, "plan"),
+            (Mode::Edit, "acceptEdits"),
+            (Mode::Yolo, "bypassPermissions"),
+        ] {
+            exchange(Agent::Claude, mode, |ch, _, _| {
+                let mut cmd = Command::new("fixture");
+                claude::Claude::default()
+                    .configure(&ch.cx, &mut cmd)
+                    .unwrap();
+                assert!(cmd.get_args().any(|arg| arg == expected));
+            });
+        }
+        exchange(Agent::Jcode, Mode::Yolo, |ch, out, _| {
+            let mut acp = acp::Acp::default();
+            acp.read(ch, &json!({"id":2,"result":{"sessionId":"a"}}))
+                .unwrap();
+            let mut request = json!({"id":9,"method":"session/request_permission","params":{"sessionId":"b",
+                "options":[{"kind":"allow_always","optionId":"always"},{"kind":"allow_once","optionId":"once"}]}});
+            acp.read(ch, &request).unwrap();
+            assert_eq!(out.last()["result"]["outcome"]["outcome"], "cancelled");
+            request["params"]["sessionId"] = json!("a");
+            acp.read(ch, &request).unwrap();
+            assert_eq!(out.last()["result"]["outcome"]["optionId"], "once");
+        })
+    }
+
+    #[test]
+    fn acp_modes_models_and_effort_are_negotiated_before_prompt() {
+        exchange(Agent::Acp, Mode::Read, |ch, out, _| {
+            let mut client = acp::Acp::default();
+            let launch = Launch {
+                agent: Agent::Acp,
+                acp_mode: Some("review".into()),
+                images: vec![],
+                args: vec![],
+                profile: Default::default(),
+            };
+            let req = Request {
+                exe: "fixture".into(),
+                cwd: ".".into(),
+                lang: Lang::En,
+                prompt: "test".into(),
+                model: "beta".into(),
+                mode: Mode::Read,
+                effort: Some(crate::effort::Effort::High),
+                provider: String::new(),
+                session: None,
+                temporary: false,
+                extra_dirs: vec![],
+            };
+            let mut ch = Channel {
+                cx: Context {
+                    launch: &launch,
+                    req: &req,
+                    tx: ch.cx.tx,
+                    stop: ch.cx.stop,
+                    input: ch.cx.input,
+                    wake: None,
+                },
+                stdin: Box::new(out.clone()),
+                ready: false,
+                done: false,
+                requests: vec![],
+                next: 0,
+            };
+            let options = json!([{"id":"access","category":"mode","currentValue":"normal","options":[{"value":"review","name":"Review"}]},
+                {"id":"brain","category":"model","currentValue":"alpha","options":[{"value":"beta"}]},
+                {"id":"depth","category":"thought_level","options":[{"value":"high"}]}]);
+            client
+                .read(
+                    &mut ch,
+                    &json!({"id":2,"result":{"sessionId":"a","configOptions":options}}),
+                )
+                .unwrap();
+            assert_eq!(out.last()["params"]["value"], "review");
+            client.read(&mut ch, &json!({"id":6,"result":{}})).unwrap();
+            assert_eq!(out.last()["params"]["value"], "beta");
+            client
+                .read(&mut ch, &json!({"id":3,"result":{"configOptions":options}}))
+                .unwrap();
+            assert_eq!(out.last()["params"]["configId"], "depth");
+            client.read(&mut ch, &json!({"id":5,"result":{}})).unwrap();
+            assert_eq!(out.last()["method"], "session/prompt");
+        });
+    }
+
+    #[test]
+    fn acp_suppresses_replay_and_never_grants_always() {
+        exchange(Agent::Jcode, Mode::Read, |ch, out, rx| {
+            let mut client = acp::Acp::default();
+            let msg = json!({"method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}});
+            client.read(ch, &msg).unwrap();
+            assert!(rx.try_recv().is_err());
+            client
+                .read(ch, &json!({"id":2,"result":{"sessionId":"session"}}))
+                .unwrap();
+            assert_eq!(out.last()["method"], "session/prompt");
+            client.read(ch, &msg).unwrap();
+            assert_eq!(
+                rx.try_iter()
+                    .filter(|e| matches!(e, Event::Text(_)))
+                    .count(),
+                1
+            );
+            client.read(ch,&json!({"method":"session/request_permission","id":"p","params":{"sessionId":"session","options":[{"kind":"allow_always","optionId":"forever"}]}})).unwrap();
+            assert_eq!(out.last()["result"]["outcome"]["outcome"], "cancelled");
+            assert_eq!(client.cancel().unwrap()["method"], "session/cancel")
+        })
+    }
+}

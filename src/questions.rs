@@ -505,6 +505,7 @@ mod tests {
                 local_pin: false,
                 provider: String::new(),
                 session: None,
+                agent: Default::default(),
                 external: false,
                 stamp: 1,
                 title: title.into(),

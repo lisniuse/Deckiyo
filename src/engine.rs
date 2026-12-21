@@ -212,6 +212,10 @@ pub enum Event {
     Compacting(bool),
     Snapshot(Activity),
     Session(String),
+    Models(Vec<String>),
+    ActualModel(String),
+    AcpOptions(Box<crate::agents::Capabilities>),
+    Child(u32),
     Interrupted(String, usize),
     Usage(u64, u64),
     Error(String),
@@ -280,6 +284,7 @@ pub struct Job {
 impl Job {
     pub fn start(
         req: Request,
+        launch: crate::agents::Launch,
         api: Option<Connection>,
         limit: Option<std::num::NonZeroU32>,
         wake: Option<cpui::Waker>,
@@ -289,20 +294,38 @@ impl Job {
         let flag = stop.clone();
         let (replies, input) = mpsc::channel();
         thread::spawn(move || {
-            let result = match api {
-                Some(connection) => loop {
-                    if flag.load(Ordering::Acquire) {
-                        break Ok(true);
-                    }
-                    match connection.get() {
-                        Some(Some(api)) => {
-                            break interactive::run(api, &req, &tx, &flag, &input, wake.as_ref());
+            let result = if !launch.agent.native() {
+                crate::agents::run(crate::agents::Context {
+                    req: &req,
+                    launch: &launch,
+                    tx: &tx,
+                    stop: &flag,
+                    input: &input,
+                    wake: wake.as_ref(),
+                })
+            } else {
+                match api {
+                    Some(connection) => loop {
+                        if flag.load(Ordering::Acquire) {
+                            break Ok(true);
                         }
-                        Some(None) => break Err(req.lang.t("runtime_start_error").into()),
-                        None => thread::sleep(Duration::from_millis(40)),
-                    }
-                },
-                None => run(req, tx.clone(), &flag, limit),
+                        match connection.get() {
+                            Some(Some(api)) => {
+                                break interactive::run(
+                                    api,
+                                    &req,
+                                    &tx,
+                                    &flag,
+                                    &input,
+                                    wake.as_ref(),
+                                );
+                            }
+                            Some(None) => break Err(req.lang.t("runtime_start_error").into()),
+                            None => thread::sleep(Duration::from_millis(40)),
+                        }
+                    },
+                    None => run(req, tx.clone(), &flag, limit),
+                }
             };
             let stopped = result.unwrap_or_else(|e| {
                 let _ = tx.send(Event::Error(e));

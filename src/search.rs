@@ -518,6 +518,7 @@ mod tests {
             cwd: "docs/Project".into(),
             stamp: 1,
             provider: String::new(),
+            agent: Default::default(),
             external: false,
             session: None,
             turns: vec![

@@ -529,7 +529,9 @@ impl Deck {
         // failed startup must never repeatedly restart the scheduler.
         if !self.center.started && self.file.is_some() {
             self.center.started = true;
-            if self.data.runtime_autostart {
+            if self.data.runtime_autostart
+                && (self.data.agents.default.native() || self.data.exe.is_file())
+            {
                 self.start_runtime(wake.clone());
             }
         }

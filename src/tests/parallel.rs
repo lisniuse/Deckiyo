@@ -15,6 +15,7 @@ fn start_fake(app: &mut Deck, title: &str) -> (Sender<Event>, Arc<AtomicBool>) {
         provider: String::new(),
         title: title.into(),
         session: None,
+        agent: Default::default(),
         external: false,
         stamp: 1,
         turns: vec![state::Turn {

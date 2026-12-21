@@ -28,8 +28,12 @@ pub struct Turn {
     pub prompt: String,
     pub answer: String,
     pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) calls: Vec<crate::agents::history::SavedCall>,
     #[serde(skip)]
     pub activity: crate::activity::Activity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered: Vec<PathBuf>,
     pub usage: Option<(u64, u64)>,
     pub error: String,
     pub model: String,
@@ -48,6 +52,7 @@ pub struct RunningTurn {
     pub files: Vec<Attachment>,
     pub original: Option<String>,
     pub job: Job,
+    pub pid: Option<u32>,
     pub questions: Vec<crate::questions::Form>,
     pub started: Instant,
     pub recalling: bool,
@@ -58,6 +63,7 @@ impl RunningTurn {
     pub fn new(job: Job, effort: Option<crate::effort::Effort>) -> Self {
         Self {
             job,
+            pid: None,
             questions: vec![],
             started: Instant::now(),
             files: Vec::new(),
@@ -79,6 +85,8 @@ pub struct Live {
     pub effort: Option<crate::effort::Effort>,
     pub(crate) revision: Option<crate::history::Revision>,
     pub(crate) needs_details: bool,
+    pub(crate) transcript: Option<PathBuf>,
+    pub(crate) acp: crate::agents::Capabilities,
 }
 impl Default for Live {
     fn default() -> Self {
@@ -94,11 +102,15 @@ impl Default for Live {
             effort: None,
             revision: None,
             needs_details: false,
+            transcript: None,
+            acp: Default::default(),
         }
     }
 }
 #[derive(Serialize, Deserialize)]
 pub struct Chat {
+    #[serde(default)]
+    pub agent: crate::agents::Agent,
     #[serde(default)]
     pub local_pin: bool,
     #[serde(skip)]
@@ -120,6 +132,7 @@ pub(crate) const DEFAULT_OUTPUT_TOKENS: std::num::NonZeroU32 =
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
+    pub agents: crate::agents::Settings,
     pub hidden: Vec<String>,
     pub schedule_read: std::collections::BTreeMap<String, String>,
     pub task_sessions: std::collections::BTreeSet<String>,
@@ -200,6 +213,7 @@ impl Default for Store {
     fn default() -> Self {
         let project = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Self {
+            agents: Default::default(),
             lang: Lang::default(),
             default_mode: Mode::default(),
             close_action: Default::default(),
@@ -306,6 +320,7 @@ pub fn short(s: &str, n: usize) -> String {
     }
 }
 pub struct Deck {
+    pub agents: crate::agents::Manager,
     pub data: Store,
     pub hub: crate::hub::Hub,
     // Clean temporary threads while their service is still alive.
@@ -405,6 +420,7 @@ impl Deck {
             }
             _ => app.notice = app.data.lang.t("bad_load").into(),
         }
+        app.agents.detect();
         app.probe();
         app.sync_history();
         app
@@ -412,6 +428,7 @@ impl Deck {
     pub fn new() -> Self {
         Self {
             data: Store::default(),
+            agents: Default::default(),
             hub: Default::default(),
             center: Default::default(),
             native_bar: false,
@@ -486,6 +503,21 @@ impl Deck {
         self.local_history = Some(thread::spawn(move || {
             let mut chats = read::<Vec<Chat>>(path)?;
             for chat in &mut chats {
+                for turn in &mut chat.turns {
+                    if !chat.agent.native() {
+                        turn.restore_calls();
+                    }
+                    if !turn.delivered.is_empty()
+                        && !turn.activity.tools.iter().any(|t| !t.presented.is_empty())
+                    {
+                        turn.activity.tools.push(crate::activity::Tool {
+                            name: "present".into(),
+                            status: crate::activity::Status::Success,
+                            presented: turn.delivered.clone(),
+                            ..Default::default()
+                        });
+                    }
+                }
                 if let Some(last) = chat.turns.last_mut()
                     && last.error.is_empty()
                     && last.answer.is_empty()
@@ -566,6 +598,13 @@ impl Deck {
         {
             return turn.mode;
         }
+        if !self.agent().native() {
+            return if self.agent() == crate::agents::Agent::Acp {
+                Mode::Read
+            } else {
+                self.mode_override.unwrap_or(Mode::Read)
+            };
+        }
         self.mode_override.unwrap_or(self.data.default_mode)
     }
     // A default is a client preference. Do not rewrite the engine config or chat history.
@@ -610,7 +649,15 @@ impl Deck {
         }
         self.hub.page = "";
         self.selected = idx;
+        self.agents.draft = None;
         self.data.model.clear();
+        if let Some(i) = idx
+            && !self.data.chats[i].agent.native()
+            && let Some(id) = &self.data.chats[i].session
+            && let Some(model) = self.data.agents.session_models.get(id)
+        {
+            self.data.model.clone_from(model);
+        }
         (self.draft, self.files) = match idx {
             Some(i) => {
                 let live = &mut self.data.chats[i].live;
@@ -654,8 +701,14 @@ impl Deck {
             self.data.directories.insert(0, path.clone());
             self.data.directories.truncate(40);
         }
+        let picked = if self.selected.is_none() {
+            self.agents.draft
+        } else {
+            None
+        };
         let old_workspace = std::mem::replace(&mut self.data.cwd, path);
         self.switch(None);
+        self.agents.draft = picked;
         if !draft.0.is_empty() || !draft.1.is_empty() {
             if self.draft.is_empty() && self.files.is_empty() {
                 (self.draft, self.files) = draft;
@@ -667,6 +720,14 @@ impl Deck {
         self.save_preferences();
     }
     pub fn model(&self) -> &str {
+        if !self.agent().native() {
+            let m = self.agent_model();
+            return if m.is_empty() {
+                self.data.lang.t("default_model")
+            } else {
+                m
+            };
+        }
         if self.data.model.is_empty()
             && let Some(i) = self.selected
             && let Some(turn) = self.data.chats[i].turns.last()
@@ -694,7 +755,13 @@ impl Deck {
             self.notice = self.data.lang.t("missing_dir").into();
             return;
         }
-        if !self.data.exe.is_file() {
+        let agent = self.agent();
+        let exe = self.agent_path(agent).to_owned();
+        if !agent.native() && !self.agent_available(agent) {
+            self.notice = self.data.lang.t("agent_unavailable").into();
+            return;
+        }
+        if !exe.is_file() {
             self.notice = self.data.lang.t("missing_exe").into();
             return;
         }
@@ -707,6 +774,12 @@ impl Deck {
                 .any(|c| c.live.run.is_some() && c.session.as_ref() == Some(id))
         {
             self.notice = self.data.lang.t("wait").into();
+            return;
+        }
+        if !agent.native()
+            && (self.data.model.starts_with('-') || self.data.model.contains(char::is_control))
+        {
+            self.notice = self.data.lang.t("agent_bad_model").into();
             return;
         }
         let mode = self.mode();
@@ -738,7 +811,24 @@ impl Deck {
                 }
             }
         }
-        let model = self.model().to_string();
+        let model = if agent.native() {
+            self.model().to_string()
+        } else {
+            self.agent_model().to_string()
+        };
+        let images = if agent.native() {
+            vec![]
+        } else {
+            self.files
+                .iter()
+                .filter_map(Attachment::image_path)
+                .collect()
+        };
+        let mut wire_prompt = if agent.native() {
+            prompt.clone()
+        } else {
+            attachments::agent_prompt(&prompt, &self.draft, &self.files)
+        };
         let mut chat = if let Some(i) = self.selected {
             self.data.chats.remove(i)
         } else {
@@ -749,13 +839,16 @@ impl Deck {
                 cwd: self.data.cwd.clone(),
                 session: None,
                 provider: self.routes.active.clone(),
+                agent,
                 external: false,
                 stamp: 0,
                 turns: Vec::new(),
             }
         };
         chat.stamp = crate::history::now();
-        if chat.provider.is_empty() {
+        if !agent.native() {
+            chat.provider.clear()
+        } else if chat.provider.is_empty() {
             chat.provider = self.routes.active.clone();
         }
         if chat.turns.is_empty() {
@@ -770,7 +863,27 @@ impl Deck {
         // Directory grants on threads outlive the turn. External files
         // staged for one prompt must use the disposable process instead.
         let temporary = self.workspaces.temporary(&chat.cwd);
-        let api = if extra_dirs.is_empty()
+        if temporary
+            && matches!(
+                agent,
+                crate::agents::Agent::Claude | crate::agents::Agent::Codex
+            )
+            && !chat.turns.is_empty()
+        {
+            let history: Vec<_> = chat
+                .turns
+                .iter()
+                .filter(|t| t.error.is_empty())
+                .map(|t| serde_json::json!({"user":t.prompt,"assistant":t.answer}))
+                .collect();
+            wire_prompt = format!(
+                "<temporary-chat-history>{}</temporary-chat-history>\n\n{}",
+                serde_json::Value::Array(history),
+                wire_prompt
+            )
+        }
+        let api = if agent.native()
+            && extra_dirs.is_empty()
             && (!temporary
                 || chat
                     .session
@@ -781,10 +894,10 @@ impl Deck {
         } else {
             None
         };
-        if api.is_none() && self.file.is_some() && self.desktop.waker.is_some() {
+        if agent.native() && api.is_none() && self.file.is_some() && self.desktop.waker.is_some() {
             self.notice = self.data.lang.t("review_unavailable").into();
         }
-        if api.is_some() {
+        if api.is_some() || !agent.native() {
             chat.external = false;
         }
         let job = Job::start(
@@ -797,9 +910,11 @@ impl Deck {
                     String::new()
                 },
                 lang: self.data.lang,
-                exe: self.data.exe.clone(),
+                exe,
                 cwd: chat.cwd.clone(),
-                model: if chat.session.is_some() && model != self.data.lang.t("default_model") {
+                model: if !agent.native()
+                    || (chat.session.is_some() && model != self.data.lang.t("default_model"))
+                {
                     model.clone()
                 } else {
                     self.data.model.clone()
@@ -807,13 +922,24 @@ impl Deck {
                 mode,
                 effort: self.effort,
                 session: chat.session.clone(),
-                prompt: prompt.clone(),
+                prompt: wire_prompt,
+            },
+            crate::agents::Launch {
+                acp_mode: chat.live.acp.selected.clone(),
+                ..self.agent_launch(agent, images)
             },
             api,
             self.data.max_output_tokens,
             self.desktop.waker.clone(),
         );
-        let mut run = RunningTurn::new(job, self.effort.or(self.configured_effort));
+        let mut run = RunningTurn::new(
+            job,
+            if agent.native() {
+                self.effort.or(self.configured_effort)
+            } else {
+                self.effort
+            },
+        );
         if !self.files.is_empty() {
             run.files = std::mem::take(&mut self.files);
             run.original = Some(std::mem::take(&mut self.draft));
@@ -840,6 +966,7 @@ impl Deck {
         });
         self.data.chats.insert(0, chat);
         self.selected = Some(0);
+        self.agents.draft = None;
         self.open_group(0);
         self.draft.clear();
         self.end = true;
@@ -922,6 +1049,11 @@ impl Deck {
                                 .insert(index, crate::history::fingerprint(&turn.prompt));
                         }
                     }
+                    Event::ActualModel(model) => turn.model = model,
+                    Event::AcpOptions(options) => chat.live.acp = *options,
+                    Event::Models(names) => {
+                        self.agents.models.insert(chat.agent, names);
+                    }
                     Event::Session(s) => {
                         if !self.workspaces.temporary(&chat.cwd)
                             && (std::mem::take(&mut chat.local_pin)
@@ -945,7 +1077,12 @@ impl Deck {
                         }
                         chat.session = Some(s);
                     }
-                    Event::Tool(call) => {
+                    Event::Child(pid) => run.pid = Some(pid),
+                    Event::Tool(mut call) => {
+                        if !chat.agent.native() {
+                            crate::agents::bridge::complete(&mut call, &turn.activity, &chat.cwd);
+                            turn.delivered.extend(call.presented.iter().cloned());
+                        }
                         if call.status == crate::activity::Status::Running {
                             turn.tools.push(call.name.clone());
                         }
@@ -962,13 +1099,24 @@ impl Deck {
                     }
                     Event::End(stopped) => {
                         turn.activity.finish(stopped);
+                        if !chat.agent.native() && !self.workspaces.temporary(&chat.cwd) {
+                            turn.save_calls(chat.agent);
+                        }
                         if stopped {
                             turn.error = self.data.lang.t("cancelled").into();
                         } else if turn.error.is_empty()
                             && turn.answer.is_empty()
                             && crate::deliverables::files(&turn.activity).next().is_none()
                         {
-                            turn.error = self.data.lang.t("no_reply").into();
+                            turn.error = self
+                                .data
+                                .lang
+                                .t(if chat.agent.native() {
+                                    "no_reply"
+                                } else {
+                                    "agent_no_reply"
+                                })
+                                .into();
                         }
                         if !stopped
                             && turn.error.is_empty()
@@ -1001,6 +1149,7 @@ impl Deck {
                     {
                         self.data.pinned_sessions.remove(&id);
                         self.data.session_efforts.remove(&id);
+                        self.data.agents.session_models.remove(&id);
                         self.data.hidden.push(id);
                     }
                     // An off-screen recall keeps a draft row until the user

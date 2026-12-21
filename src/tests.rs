@@ -157,6 +157,7 @@ fn storage_is_separate() {
         live: Default::default(),
         stamp: 0,
         provider: String::new(),
+        agent: Default::default(),
         external: false,
         cwd: ".".into(),
         title: "sample message".into(),
@@ -450,6 +451,7 @@ fn sidebar_transition() {
             cwd: base.join(path),
             session: None,
             stamp: 0,
+            agent: Default::default(),
             external: false,
             provider: String::new(),
             turns: vec![state::Turn {
@@ -499,9 +501,10 @@ fn session_yolo_resets_on_switch() {
     app.models.push("deepseek-flash".into());
     app.version = "0.10.5".into();
     ctx.frame(&mut canvas, &mut app);
-    click(&mut ctx, &mut canvas, &mut app, 460., 511.);
+    let mode = app.mode().label(app.data.lang);
+    click_named(&mut ctx, &mut canvas, &mut app, mode);
     preview(&canvas, "modes");
-    click(&mut ctx, &mut canvas, &mut app, 460., 642.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_yolo");
     assert_eq!(app.mode(), Mode::Read);
     preview(&canvas, "yoloconfirm");
     ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
@@ -509,16 +512,18 @@ fn session_yolo_resets_on_switch() {
     assert_eq!(app.mode(), Mode::Read);
     ctx.frame(&mut canvas, &mut app);
     preview(&canvas, "cancelafter");
-    click(&mut ctx, &mut canvas, &mut app, 460., 511.);
-    click(&mut ctx, &mut canvas, &mut app, 460., 642.);
+    let mode = app.mode().label(app.data.lang);
+    click_named(&mut ctx, &mut canvas, &mut app, mode);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_yolo");
     preview(&canvas, "askagain");
-    click(&mut ctx, &mut canvas, &mut app, 731., 456.);
+    click_control(&mut ctx, &mut canvas, &mut app, "yolo_confirm");
     preview(&canvas, "afteryes");
     assert_eq!(app.mode(), Mode::Yolo);
     ctx.input.pointer = None;
     ctx.frame(&mut canvas, &mut app);
     preview(&canvas, "yoloactive");
-    click(&mut ctx, &mut canvas, &mut app, 460., 511.);
+    let mode = app.mode().label(app.data.lang);
+    click_named(&mut ctx, &mut canvas, &mut app, mode);
     preview(&canvas, "yolomenu");
     ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
     ctx.frame(&mut canvas, &mut app);
@@ -615,6 +620,7 @@ fn activity_panels() {
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
+        agent: Default::default(),
         external: false,
         session: None,
         cwd: app.data.cwd.clone(),
@@ -714,6 +720,7 @@ fn default_permission_persistence() {
             live: Default::default(),
             stamp: 1,
             provider: String::new(),
+            agent: Default::default(),
             external: true,
             title: "archived turn".into(),
             cwd: dir.path().to_owned(),
@@ -835,6 +842,7 @@ fn chat_outline() {
         live: Default::default(),
         stamp: 1,
         provider: String::new(),
+        agent: Default::default(),
         external: false,
         session: Some("test".into()),
         cwd: app.data.cwd.clone(),
@@ -1225,6 +1233,7 @@ fn recent_menus() {
             cwd: temp.path().join(folder),
             session: Some(format!("12345678-00{n}")),
             stamp: 10 - n as u64,
+            agent: Default::default(),
             external: n == 0,
             provider: String::new(),
             turns: vec![state::Turn {
@@ -1406,6 +1415,7 @@ fn markdown_replies() {
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
+        agent: Default::default(),
         external: false,
         session: None,
         cwd: app.data.cwd.clone(),
@@ -1531,6 +1541,7 @@ fn retract_during_reply() {
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
+        agent: Default::default(),
         external: false,
         session: None,
         cwd: app.data.cwd.clone(),
@@ -1578,6 +1589,7 @@ fn retract_during_reply() {
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
+        agent: Default::default(),
         external: false,
         session: Some("existing".into()),
         cwd: app.data.cwd.clone(),
@@ -1753,6 +1765,7 @@ fn readme_previews() {
                 local_pin: false,
                 live: Default::default(),
                 stamp: 10 - n as u64,
+                agent: Default::default(),
                 external: false,
                 provider: "deepseek".into(),
                 session: None,
@@ -1886,7 +1899,7 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidethemes{suffix}"));
-        click(&mut ctx, &mut canvas, &mut app, 257., 363.);
+        click(&mut ctx, &mut canvas, &mut app, 257., 394.);
         ctx.input.pointer = None;
         for _ in 0..3 {
             ctx.frame(&mut canvas, &mut app);
@@ -1967,7 +1980,7 @@ fn update_preference_controls() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    click(&mut ctx, &mut canvas, &mut app, 257., 363.);
+    click(&mut ctx, &mut canvas, &mut app, 257., 394.);
     click_control(&mut ctx, &mut canvas, &mut app, "app_auto_check");
     assert!(!app.data.auto_check && !app.data.auto_install);
     assert!(!app.app_update.busy());
@@ -2021,6 +2034,7 @@ fn search_navigation() {
             cwd: PathBuf::from(if n == 0 { "one/Deck" } else { "two/Deck" }),
             session: None,
             stamp: 20 - n,
+            agent: Default::default(),
             external: false,
             provider: String::new(),
             turns: vec![state::Turn {
@@ -2165,6 +2179,7 @@ fn message_actions_and_hover_time() {
         live: Default::default(),
         title: prompt.into(),
         stamp: 1,
+        agent: Default::default(),
         external: false,
         session: None,
         cwd: "PilotDeck".into(),
@@ -2320,6 +2335,7 @@ fn large_sidebar_mounts_a_window_of_rows_and_scrolls() {
             session: None,
             local_pin: false,
             live: Default::default(),
+            agent: Default::default(),
             external: false,
             stamp: 1,
             turns: vec![],
@@ -2378,6 +2394,7 @@ fn long_chat_fixture() -> Deck {
         session: None,
         local_pin: false,
         live: Default::default(),
+        agent: Default::default(),
         external: false,
         stamp: 1,
         turns,

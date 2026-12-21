@@ -6,7 +6,7 @@
 
 <p align="center">原名 PilotDeck，继续沿用 <code>~/.pilot-deck/</code> 中的配置与会话。</p>
 
-<p align="center"><strong>为 CodeWhale 编程智能体打造的原生桌面客户端</strong></p>
+<p align="center"><strong>支持 CodeWhale、Codex CLI、Claude Code 和 ACP 智能体的原生桌面客户端</strong></p>
 
 <p align="center">
   <a href="README.md">English</a> · 简体中文 ·
@@ -14,9 +14,40 @@
   <a href="docs/guide.zh-CN.md">使用指南</a>
 </p>
 
-打开项目，接着上次的 CodeWhale 会话继续工作。你可以在同一个窗口里阅读回复、查看智能体读写了哪些文件、管理模型、供应商和权限。Deckiyo 支持 Windows、macOS 和 Linux。
+打开项目，在输入框选择智能体。不同后端可以并行处理各自的会话，聊天记录、流式回复和工具调用集中在同一窗口。Deckiyo 支持 Windows、macOS 和 Linux。
 
 ![深色主题下的发布清单、可折叠的执行过程、代码行号和平均输出速度](docs/screenshots/chat-zh.png)
+
+## 选择智能体
+
+先安装目标 CLI 并在该 CLI 中登录。打开「设置 → Agent 后端」，可以检测版本、选择可执行文件、填写默认模型 ID、设置新会话的默认后端。Windows 可直接指定原生 EXE。自定义 ACP 程序使用标准输入输出通信，启动参数按 JSON 数组填写。请只选择可信程序，勿将密钥写入参数。
+
+| 智能体 | 连接方式 | 权限 |
+| --- | --- | --- |
+| CodeWhale | 原生 Runtime API，保留 CLI 回退 | 沿用 CodeWhale 权限模式 |
+| Codex CLI | 本地 app-server | 只读、工作区写入并按需审批、完全访问 |
+| Claude Code | 双向流式 JSON | 计划模式、允许编辑、完全访问 |
+| Jcode | 每轮独立的 ACP 服务 | 只读分析、允许编辑、仅对话、完全访问 |
+| 自定义 ACP | Agent Client Protocol v1 | 由已连接的会话提供模式列表 |
+
+在已有会话中切换后端会在同一目录新建独立会话。Codex、Claude Code 和 Jcode 可分别开启「侧边栏显示此 CLI 的原生历史会话」。导入时只读，续聊时交回原 CLI。隐藏条目不会删除 CLI 原文件。自定义 ACP 需要支持会话加载才能续聊。
+
+点击输入框内的模型按钮，可以搜索模型、输入模型 ID 或调整思考强度。滑杆按 CLI 返回的可用档位显示。自定义 ACP 可在会话连接后提供选项。模型和思考强度按会话记录。
+
+Codex CLI、Claude Code 和 Jcode 的完全访问（YOLO）需要单独确认，切走会话后重置。开启后可能直接执行命令，修改项目外的文件。Jcode 通过工具列表控制权限。只读分析开放读取与搜索，允许编辑增加文件修改，完全访问启用原生完整工具集，仍受 Jcode 自身配置限制。工具列表不限制文件路径。
+
+打开历史会话，展开已完成的过程即可查看工具调用。Deckiyo 按需从匹配的原生记录读取详情。关闭原生历史导入后，仍可读取 Deckiyo 自己发起的会话详情。如果原文件缺失，只能展示已保存的摘要。自定义 ACP 没有通用的历史文件格式，新增调用会在本地历史中保存经过脱敏和长度限制的工具片段。
+
+### 当前后端的管理功能
+
+- **配置**按后端保存全局指令、供应商预设和模型 ID。Codex 和 Claude Code 可配置兼容接口与密钥环境变量名。Jcode 使用已配置的供应商或命名配置。自定义 ACP 自行管理身份验证。切换后，历史内容可能发送给新供应商。
+- **技能管理**可从本地 SKILL.md 导入或直接编写。启用的副本会随每次请求发送，开关不影响 CLI 自行加载的技能。
+- **MCP 管理**支持 stdio 服务。Codex、Claude Code 使用启动参数。Jcode 配置写入本机 mcp.json，条目以 deckiyo_ 开头。使用 Jcode 文件交付时，请先注册交付工具，再在可信项目中开启完全访问。内置 deckiyo_present 工具接受相对路径，客户端在打开文件前校验工作区边界。Claude Code 开启交付后仅对该只读工具添加放行规则。
+- **定时任务**支持每天、工作日、分钟间隔或单次执行。Deckiyo 运行时生效，最小化到托盘仍会执行，完全退出期间错过的任务不补跑。每个任务有独立固定会话。Codex 和 Jcode 使用只读模式，Claude 使用计划模式，自定义 ACP 遵循后端自身权限。运行可能产生费用。
+- **后台进程**只列出 Deckiyo 启动的 CLI 任务及 CodeWhale 托管的后台程序。停止操作限定在对应任务，不接管已脱离的程序和其他系统进程。
+- **临时会话**中 Codex、Claude Code 使用不持久化请求，前文从内存传入。Jcode 使用临时目录内的隔离配置，可能需要环境变量凭据。自定义 ACP 无法保证清理，不开放临时会话。清理只针对本地会话和工作目录，不涉及供应商日志。
+
+CodeWhale 继续使用原有的运行服务和管理能力。下文涉及 CodeWhale 的配置说明仅适用于该后端。
 
 ## 性能与体积
 

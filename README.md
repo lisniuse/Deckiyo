@@ -6,7 +6,7 @@
 
 <p align="center">Formerly PilotDeck. Existing profiles in <code>~/.pilot-deck/</code> continue to work.</p>
 
-<p align="center"><strong>A native desktop client for the CodeWhale coding agent</strong></p>
+<p align="center"><strong>A native desktop client for CodeWhale, Codex CLI, Claude Code and ACP agents</strong></p>
 
 <p align="center">
   English · <a href="README.zh-CN.md">简体中文</a> ·
@@ -14,9 +14,42 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Open a project, pick up a CodeWhale session, and see which files the agent reads or changes as it works. Manage chats, providers, permissions, and model settings in one native window on Windows, macOS, and Linux.
+Open a project, choose an agent in the composer and run independent conversations side by side. Deckiyo keeps the project tree, streaming replies and tool activity in one native window on Windows, macOS and Linux.
 
 ![Dark chat showing a release checklist, collapsed activity, numbered code and average output speed](docs/screenshots/chat-en.png)
+
+## Choose an agent
+
+Install and sign in to the CLI you want to use. Open **Settings → Agent backends** to check its executable, set a default model ID or choose the default for new chats. Windows users can select a native executable directly. A custom ACP program takes a JSON array of arguments and communicates over stdio. Choose only trusted programs and keep secrets out of arguments.
+
+| Agent | Connection | Permissions |
+| --- | --- | --- |
+| CodeWhale | Native Runtime API with CLI fallback | Existing CodeWhale modes |
+| Codex CLI | Local app-server | Read-only, workspace write with approval requests, or full access |
+| Claude Code | Bidirectional stream JSON | Plan, accept edits, or bypass permissions |
+| Jcode | Private ACP service per turn | Read-only, file edits, chat without tools, or full tools |
+| Custom ACP | Agent Client Protocol v1 | Modes advertised by the connected session |
+
+Switching agents in an existing chat opens a separate conversation in the same folder. Enable **Show native CLI history** separately for Codex, Claude Code or Jcode to include local transcripts. Imported entries stay read-only until you continue the conversation. Hiding an entry leaves the original file intact. A custom ACP server must support session loading to continue saved chats.
+
+Use the model button in the composer to search models, enter a model ID or adjust reasoning effort. The slider follows the levels reported by the CLI. A custom ACP program can advertise choices when a session connects. Model and effort selections belong to the conversation.
+
+For Codex CLI, Claude Code and Jcode, full access (YOLO) requires confirmation and resets when you leave the conversation. It can run commands and change files outside the project. Jcode uses tool lists. Read-only allows reading and searching, editing adds file changes, and full access uses the native full profile subject to Jcode restrictions. Tool lists do not restrict file paths.
+
+Open a conversation and expand the completed activity to inspect tool calls. Deckiyo reads details on demand from matching native records, including its own conversations when library import is off. If the original file is missing, previously saved summaries remain available. Custom ACP has no common transcript format, so Deckiyo saves bounded, redacted tool excerpts in local history for new calls.
+
+### Controls for the selected backend
+
+- **Configuration** stores instructions, provider presets and model IDs per backend. Codex and Claude Code support compatible URLs with the key supplied through an environment variable. Jcode uses installed providers or named profiles. Custom ACP programs handle authentication themselves. Changing providers can send context to the new service.
+- **Skills** can import a local SKILL.md or save instructions directly. Each enabled copy accompanies every request from Deckiyo. Native CLI skill directories remain independent.
+- **MCP** manages stdio servers. Codex and Claude Code use per-process configuration. Jcode entries use a deckiyo_ prefix in its native mcp.json. To use file delivery with Jcode, register the tool and select full access for a trusted project. The embedded deckiyo_present tool accepts relative paths. The client verifies that a file is inside the workspace before offering to open it. Claude Code allows this specific read-only tool when enabled.
+- **Scheduled tasks** for additional agents run only while Deckiyo is open, including in the tray. Choose a local time, weekdays, a minute interval or one run. Missed runs are skipped. A dedicated chat retains each task's context. Codex and Jcode use read-only mode. Claude uses plan mode. Custom ACP agents use their own policy. A task can incur provider charges.
+- **Background processes** lists active Deckiyo CLI turns and CodeWhale jobs. Stopping a turn targets the owned process group. Detached programs and unrelated system processes are excluded.
+- **Temporary chats** use ephemeral requests for Codex and Claude Code. Earlier text is supplied from memory, so these chats have no persistent CLI thread. Jcode gets a disposable home in the temporary workspace and may need environment credentials. Custom ACP programs cannot guarantee cleanup and do not offer this option. Temporary chat cleanup does not delete provider logs.
+
+CodeWhale retains its original runtime and management controls. The CodeWhale-specific instructions below describe that backend.
+
+Developers can run python scripts/test-agents.py followed by codex, claude or jcode and the absolute CLI path. The test uses an isolated profile and a loopback model. Set DECKIYO_TEST_MCP to the absolute release executable path to include delivery.
 
 ## Performance
 

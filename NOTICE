@@ -36,3 +36,18 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Backend identification marks
+----------------------------
+The embedded marks in assets/agents identify the configured software.
+All names and marks belong to their respective owners. Their inclusion
+does not imply endorsement.
+
+CodeWhale: codewhale-hq/Codewhale, brand/mark.svg and mark-reversed.svg
+Jcode: 1jehuang/jcode v1.11.7, assets/brand/jcode-mark{,-dark}.png
+Codex: OpenAI Codex for Windows, light and dark application marks
+Claude Code: https://code.claude.com/docs/en/overview (site icon)
+ACP: https://agentclientprotocol.com/ (site icon, light and dark)
+
+The CodeWhale and Jcode marks were resized from their source repositories.
+See licenses/AGENT-MARKS-NOTICE for the accompanying MIT license texts.

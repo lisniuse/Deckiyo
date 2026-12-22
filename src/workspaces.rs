@@ -316,6 +316,11 @@ impl Drop for Workspaces {
 }
 impl Deck {
     pub fn fresh_workspace(&mut self, temporary: bool) {
+        let next = self.agent();
+        if temporary && next == crate::agents::Agent::Acp {
+            self.notice = self.data.lang.t("multi_temp_acp").into();
+            return;
+        }
         match self.workspaces.create(temporary) {
             Ok(path) => {
                 self.start_at(path);
@@ -533,6 +538,7 @@ mod tests {
             cwd: path.clone(),
             title: "private".into(),
             session: Some(ID.into()),
+            agent: Default::default(),
             external: false,
             live: Default::default(),
             local_pin: true,

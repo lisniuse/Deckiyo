@@ -25,16 +25,101 @@ fn completed_at(ms: i64, l: Lang) -> Option<String> {
     )
 }
 
-fn turn_error(ui: &mut Ui<'_>, turn: &state::Turn, l: Lang) {
-    let danger = ui.theme().danger;
-    if !turn.accounting_failed() {
-        ui.text(&turn.error)
-            .text_color(danger)
-            .selectable()
-            .w_fill();
-        return;
+#[test]
+fn zen_error_summary_is_specific_to_the_client_restriction() {
+    assert!(zen_client_error(
+        "endpoint: https://opencode.ai/zen/v1/chat/completions\nstatus: 429\nFreeUsageLimitError Free models work in OpenCode"
+    ));
+    assert!(!zen_client_error(
+        "endpoint: https://opencode.ai/zen/v1/chat/completions\nstatus: 429\nFreeUsageLimitError Free usage limit reached."
+    ));
+    assert!(!zen_client_error("429 Too Many Requests"));
+}
+
+fn zen_client_error(error: &str) -> bool {
+    error.contains("FreeUsageLimitError")
+        && error.contains("https://opencode.ai/zen/")
+        && error.contains("Free models work in OpenCode")
+}
+
+pub(crate) fn cancelled(turn: &state::Turn) -> bool {
+    [Lang::En, Lang::Zh]
+        .iter()
+        .any(|lang| turn.error == lang.t("cancelled"))
+}
+fn failure_key(turn: &state::Turn) -> &'static str {
+    if turn.accounting_failed() {
+        return "cost_save_error";
     }
-    ui.text(l.t("cost_save_error"))
+    if zen_client_error(&turn.error) {
+        return "jc_zen_client_only";
+    }
+    let message = state::short(&turn.error, 1024).to_ascii_lowercase();
+    for (key, clues) in [
+        (
+            "desk_error_auth",
+            [
+                "unauthorized",
+                "invalid api key",
+                "invalid_api_key",
+                "status: 401",
+            ],
+        ),
+        (
+            "desk_error_limit",
+            [
+                "rate limit",
+                "rate_limit",
+                "too many requests",
+                "status: 429",
+            ],
+        ),
+        (
+            "desk_error_timeout",
+            ["timed out", "timeout", "deadline exceeded", "time out"],
+        ),
+        (
+            "desk_error_offline",
+            [
+                "connection refused",
+                "connection reset",
+                "failed to connect",
+                "could not connect",
+            ],
+        ),
+    ] {
+        if clues.iter().any(|needle| message.contains(needle)) {
+            return key;
+        }
+    }
+    "desk_error_generic"
+}
+
+pub(crate) fn turn_error(ui: &mut Ui<'_>, turn: &state::Turn, l: Lang) {
+    let danger = ui.theme().danger;
+    for key in [
+        "cancelled",
+        "interrupted",
+        "safe_close",
+        "no_reply",
+        "agent_no_reply",
+        "no_session",
+    ] {
+        if [Lang::En, Lang::Zh]
+            .iter()
+            .any(|lang| turn.error == lang.t(key))
+        {
+            let color = if key == "cancelled" {
+                ui.theme().muted_foreground
+            } else {
+                danger
+            };
+            ui.text(l.t(key)).text_color(color).selectable().w_fill();
+            return;
+        }
+    }
+    let summary = failure_key(turn);
+    ui.text(l.t(summary))
         .text_color(danger)
         .selectable()
         .w_fill();
@@ -70,6 +155,10 @@ impl Deck {
         let modal = [
             "prefs",
             "close-pilotdeck",
+            "rewind",
+            "rewind-review",
+            "studio",
+            "chat-origin",
             "rename-chat",
             "attachment-preview",
             "directory",
@@ -88,9 +177,17 @@ impl Deck {
         ]
         .iter()
         .any(|s| ui.is_dialog_open(*s));
+        let pushing = self.current_run().is_some()
+            || self
+                .selected
+                .is_some_and(|i| self.data.chats[i].live.flow.editing());
+        let steer = busy
+            && self.focused
+            && !modal
+            && ui.input().preedit.is_empty()
+            && ui.shortcut_pressed(Shortcut::command(Key::Enter));
         let enter = self.focused
             && !modal
-            && !busy
             && ui.input().preedit.is_empty()
             && !ui.input().shift
             && ui.input().shortcuts.contains(&Shortcut::new(Key::Enter))
@@ -129,6 +226,8 @@ impl Deck {
                         .children(|ui| {
                             let hint = l.t(if self.selected.is_some() {
                                 "follow_up"
+                            } else if !self.agent().native() {
+                                "agent_prompt"
                             } else {
                                 "placeholder"
                             });
@@ -137,11 +236,27 @@ impl Deck {
                                 .textarea(&mut self.draft)
                                 .multiline(if compact { 2 } else { 3 })
                                 .max_rows(if compact { 3 } else { 6 })
-                                .placeholder(format!("{hint}   ·   {}", l.t("keys")))
+                                .placeholder(if busy {
+                                    l.t("desk_busy_hint").to_string()
+                                } else {
+                                    format!("{hint}   ·   {}", l.t("keys"))
+                                })
                                 .aria_label(hint)
                                 .unframed()
                                 .w_fill()
                                 .response();
+                            if before != self.draft {
+                                self.drafts_changed();
+                                if self.draft.ends_with('@')
+                                    && !field.pasted()
+                                    && !modal
+                                    && (self.draft.len() == 1
+                                        || self.draft[..self.draft.len() - 1]
+                                            .ends_with(char::is_whitespace))
+                                {
+                                    self.open_desk(ui, crate::studio::Page::Files);
+                                }
+                            }
                             if field.pasted() && !modal {
                                 self.pasted(ui, before);
                                 ui.request_repaint();
@@ -170,7 +285,12 @@ impl Deck {
                                 .directory(&self.data.cwd),
                         );
                     }
-                    self.permission_picker(ui, permissions::Scope::Session);
+                    self.agent_picker(ui, w);
+                    if self.agent() != crate::agents::Agent::Acp {
+                        self.permission_picker(ui, permissions::Scope::Session);
+                    } else {
+                        self.agent_permission(ui, w);
+                    }
                     if over {
                         ui.spacer();
                         ui.text(l.t("drop_files"))
@@ -181,7 +301,16 @@ impl Deck {
                         return;
                     }
                     ui.spacer();
+                    if w >= 550. {
+                        self.context_ring(ui);
+                    }
                     self.effort_picker(ui, w);
+                    if busy
+                        && (!self.draft.trim().is_empty() || !self.files.is_empty())
+                        && icon(ui, I::ArrowUp, l.t("desk_enqueue"))
+                    {
+                        send = true;
+                    }
                     let mut action_theme = t;
                     action_theme.radius = t.control_height_lg / 2.;
                     if !busy {
@@ -235,11 +364,21 @@ impl Deck {
             send = false;
             ui.request_repaint();
         }
-        if self.mode() == Mode::Edit {
+        if self.agent().native() && self.mode() == Mode::Edit {
             ui.text(l.t("editing")).text_color(t.warning).text_size(12);
         }
+        if steer || send && pushing {
+            self.enqueue(steer);
+            ui.request_repaint();
+            return;
+        }
         if send {
-            if self.missing_cli() || !self.data.exe.is_file() {
+            let agent = self.agent();
+            if !agent.native() && !self.agent_available(agent) {
+                self.agent_settings(ui, agent);
+                return;
+            }
+            if agent.native() && (self.missing_cli() || !self.data.exe.is_file()) {
                 self.engine_settings(ui);
                 return;
             }
@@ -262,6 +401,8 @@ impl Deck {
         let compacting = !stopping && chat.live.run.as_ref().is_some_and(|r| r.compacting);
         let count = chat.turns.len();
         let mut recall = false;
+        let mut extra = None;
+        let mut rewind = None;
         // CPUI measures rows as they appear and preserves the reading position
         // when estimates change or a process disclosure expands.
         let area = ui
@@ -328,6 +469,13 @@ impl Deck {
                                             } else if icon(ui, I::Edit, l.t("recall")) {
                                                 recall = true;
                                             }
+                                        } else if !busy {
+                                            if icon(ui, I::Edit, l.t("rewind_edit")) {
+                                                rewind = Some((idx, true));
+                                            }
+                                            if icon(ui, I::RotateCcw, l.t("rewind_title")) {
+                                                rewind = Some((idx, false));
+                                            }
                                         }
                                     });
                                 });
@@ -336,8 +484,8 @@ impl Deck {
                                 let (_, reply) =
                                     ui.column().w_fill().gap(16).children_with_response(|ui| {
                                         ui.row().gap(9).w_fill().children(|ui| {
-                                            ui.image(&self.logo).size(24, 24);
-                                            ui.text("CodeWhale").font_semibold();
+                                            ui.image(chat.agent.icon(t.is_dark())).size(22, 22);
+                                            ui.text(chat.agent.name()).font_semibold();
                                             ui.text(&turn.model).text_size(12).muted();
                                             if !turn.imported {
                                                 ui.text("·").muted();
@@ -389,6 +537,12 @@ impl Deck {
                                             },
                                         );
                                         crate::deliverables::draw(ui, l, &chat.cwd, &turn.activity);
+                                        for msg in &turn.trace.steers {
+                                            ui.text(format!("{}  {}", l.t("desk_injected"), msg))
+                                                .w_fill()
+                                                .muted()
+                                                .selectable();
+                                        }
                                         if running && compacting {
                                             activity::compaction(ui, l);
                                         }
@@ -400,8 +554,28 @@ impl Deck {
                                                 if !turn.answer.is_empty()
                                                     && icon(ui, I::Copy, l.t("copy"))
                                                 {
-                                                    ui.copy_text(&turn.answer);
+                                                    ui.copy_text(
+                                                        turn.activity.copy_answer(&turn.answer),
+                                                    );
                                                     ui.toast(l.t("copied"));
+                                                }
+                                                if !turn.answer.is_empty()
+                                                    && icon(ui, I::MessageSquare, l.t("desk_quote"))
+                                                {
+                                                    extra = Some((idx, 0));
+                                                }
+                                                if !turn.answer.is_empty()
+                                                    && icon(ui, I::SplitView, l.t("desk_fork"))
+                                                {
+                                                    extra = Some((idx, 1));
+                                                }
+                                                if !turn.error.is_empty()
+                                                    && icon(ui, I::Play, l.t("desk_continue"))
+                                                {
+                                                    extra = Some((idx, 2));
+                                                }
+                                                if icon(ui, I::Code, l.t("desk_review")) {
+                                                    extra = Some((idx, 3));
                                                 }
                                                 if show_time
                                                     && turn.error.is_empty()
@@ -474,8 +648,23 @@ impl Deck {
         );
         if recall && let Some(run) = &mut chat.live.run {
             run.recalling = true;
+            run.review_on_stop = !chat.live.flow.queue.is_empty()
+                || count > 1 && !self.workspaces.temporary(&chat.cwd);
             run.job.cancel();
             ui.request_repaint();
+        }
+        if let Some((idx, kind)) = extra {
+            match kind {
+                0 => self.quote_turn(idx),
+                1 => self.branch_dialog(idx, ui),
+                2 => self.resume_draft(idx),
+                _ => {
+                    self.studio_review_turn(idx, ui);
+                }
+            }
+        }
+        if let Some((idx, edit)) = rewind {
+            self.begin_rewind(idx, edit, ui);
         }
         ui.column()
             .w(w)
@@ -492,6 +681,7 @@ impl Deck {
                     self.focused = false;
                     ui.key(("ask", chat.live.id), |ui| form.draw(ui, &run.job, l, w, h));
                 } else {
+                    self.studio_bar(ui, w);
                     self.composer(ui, w, h < 700.);
                 }
             });

@@ -51,20 +51,30 @@ fn model_id(row: &Table) -> &str {
     row.get("id").and_then(Item::as_str).unwrap_or_default()
 }
 
-fn parse<'a>(text: &'a str, existing: &'a [String]) -> Result<(Vec<&'a str>, usize), ()> {
+const MODEL_SEPARATORS: [char; 8] = ['\n', '\r', ',', '，', ';', '；', '、', '\t'];
+
+pub(crate) fn valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && !id.starts_with('-')
+        && !id.eq_ignore_ascii_case("auto")
+        && !id.contains(MODEL_SEPARATORS)
+        && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+pub(crate) fn parse<'a>(
+    text: &'a str,
+    existing: &'a [String],
+) -> Result<(Vec<&'a str>, usize), ()> {
     let mut seen: HashSet<_> = existing.iter().map(String::as_str).collect();
     let mut ids = Vec::new();
     let mut duplicates = 0;
     for id in text
-        .split(['\n', '\r', ',', '，', ';', '；', '、', '\t'])
+        .split(MODEL_SEPARATORS)
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
-        if id.len() > 256
-            || id.starts_with('-')
-            || id.eq_ignore_ascii_case("auto")
-            || id.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
+        if !valid_model_id(id) {
             return Err(());
         }
         if seen.insert(id) {

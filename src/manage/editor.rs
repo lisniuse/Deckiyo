@@ -13,6 +13,8 @@ const LABELS: [&str; 7] = [
 
 pub(super) struct Editor {
     pub original: V,
+    pub(super) folder: Option<PathBuf>,
+    copy: bool,
     delivery: &'static str,
     pub(super) current_session: Option<String>,
     pub(super) temporary: bool,
@@ -99,6 +101,8 @@ impl Editor {
                 policy::missed_policy(&row)
             },
             original: row.clone(),
+            folder: None,
+            copy: false,
             delivery: delivery::existing(&row),
             current_session: None,
             temporary: false,
@@ -137,6 +141,43 @@ impl Editor {
             };
         }
         edit
+    }
+    pub(super) fn from_draft(d: crate::agents::ScheduleDraft) -> Self {
+        let mut editor = Self::new(TASKS, V::Null);
+        editor.folder = Some(d.folder);
+        editor.name = d.label;
+        editor.text = d.prompt;
+        editor.time = d.time;
+        editor.copy = d.copy;
+        editor.mode = if d.weekdays {
+            "task_weekly"
+        } else {
+            "task_daily"
+        };
+        editor.delivery = delivery::FIXED;
+        editor
+    }
+    pub(super) fn schedule_draft(&self, root: &Path) -> Option<crate::agents::ScheduleDraft> {
+        let weekdays = match self.mode {
+            "task_daily" => false,
+            "task_weekly" if self.days == [true, true, true, true, true, false, false] => true,
+            "task_weekly" if self.days.iter().all(|d| *d) => false,
+            _ => return None,
+        };
+        let paths = rows(&self.original["cwds"]);
+        let folder = match paths {
+            [] => self.folder.clone().unwrap_or_else(|| root.into()),
+            [path] => PathBuf::from(path.as_str()?),
+            _ => return None,
+        };
+        Some(crate::agents::ScheduleDraft {
+            label: self.name.clone(),
+            prompt: self.text.clone(),
+            folder,
+            time: self.time.clone(),
+            weekdays,
+            copy: self.copy || !self.original.is_null(),
+        })
     }
     fn rule(&self) -> Option<String> {
         if self.mode == "task_keep" {
@@ -208,14 +249,14 @@ impl Editor {
                 )
             }
             _ => {
-                let mut body = json!({"name":name,"prompt":text,"rrule":self.rule()?,"status":if self.active{"active"}else{"paused"}});
+                let mut body = json!({"name":name,"prompt":text,"rrule":self.rule()?,"status":if self.active && !self.copy{"active"}else{"paused"}});
                 if matches!(self.delivery, delivery::FRESH | delivery::FIXED)
                     && self.auto != (self.original["auto_approve"] == true)
                 {
                     body["auto_approve"] = self.auto.into();
                 }
                 if self.original.is_null() {
-                    body["cwds"] = json!([root]);
+                    body["cwds"] = json!([self.folder.as_deref().unwrap_or(root)]);
                     ("task_add", body)
                 } else {
                     item = self.original.clone();
@@ -360,6 +401,13 @@ impl Editor {
             ui.text(l.t(key)).font_medium().text_size(13);
         };
         ui.scroll().fill().px(26).py(18).gap(10).children(|ui| {
+            if self.copy {
+                let warning = ui.theme().warning;
+                ui.text(l.t("schedule_copy"))
+                    .w_fill()
+                    .text_size(13)
+                    .text_color(warning);
+            }
             if page != SKILLS {
                 label(ui, "manage_name");
                 ui.text_input(&mut self.name)
@@ -460,7 +508,7 @@ impl Editor {
                         .collect::<Vec<_>>()
                         .join("\n");
                     let directory = if self.original.is_null() {
-                        root.display().to_string()
+                        self.folder.as_deref().unwrap_or(root).display().to_string()
                     } else if paths.is_empty() {
                         l.t("task_default_root").into()
                     } else {
@@ -558,7 +606,8 @@ impl Editor {
                             .aria_label(l.t("task_missed"))
                             .w(220);
                     });
-                    ui.switch(&mut self.active, l.t("task_activate"));
+                    ui.switch(&mut self.active, l.t("task_activate"))
+                        .disabled(self.copy);
                     ui.text(l.t("task_note"))
                         .muted()
                         .w_fill()

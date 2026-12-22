@@ -141,6 +141,7 @@ impl Deck {
         }
     }
     fn exit_app(&mut self) {
+        self.flush_drafts();
         if !self.desktop.exiting {
             self.save_layout();
         }

@@ -1,7 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod activity;
+mod agents;
 mod app_update;
 mod attachments;
+mod background;
 mod chrome;
 mod code;
 mod conversation;
@@ -23,10 +25,12 @@ mod outline;
 mod permissions;
 mod preferences;
 mod questions;
+mod rewind;
 mod routes;
 mod search;
 mod startup;
 mod state;
+mod studio;
 mod tray;
 mod updates;
 mod workspaces;
@@ -53,6 +57,10 @@ fn appearance(dark: bool) -> Appearance {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--deckiyo-mcp")) {
+        return Ok(agents::bridge::serve()?);
+    }
+
     let dir = std::env::home_dir()
         .ok_or_else(|| std::io::Error::other(Lang::default().t("missing_home")))?
         .join(".pilot-deck");
@@ -114,6 +122,8 @@ fn open_folder(d: &std::path::Path) -> std::io::Result<()> {
 impl Deck {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         self.prefs.reopen();
+        self.agents.editors.clear();
+        self.prefs.backend = self.agent();
         self.edit_exe = self.data.exe.to_string_lossy().into_owned();
 
         ui.open_dialog("prefs");
@@ -126,6 +136,9 @@ impl Deck {
                 self.fresh_workspace(self.workspaces.temporary(&self.data.cwd))
             }
             "new" => self.switch(None),
+            key @ ("skills" | "mcp" | "schedules" | "config") if !self.agent().native() => {
+                self.backend_page(key)
+            }
             key if manage::page(key) => self.open_manage(ui, key),
             "config" => self.hub.show_config(&self.data.exe, &self.data.cwd),
             "find" => {
@@ -208,53 +221,16 @@ impl Deck {
                     }
                 }
                 ui.row().h(10);
-                self.history_tree(ui);
+                ui.key(("agent-history", self.agent().short()), |ui| {
+                    self.history_tree(ui)
+                });
                 line(ui);
-                ui.row().w_fill().pt(9).pr(8).gap(6).children(|ui| {
+                ui.row().w_fill().pt(9).gap(6).children(|ui| {
                     if icon(ui, I::Gear, l.t("settings")) {
                         self.action(ui, "prefs");
                     }
-                    let status = ui
-                        .row()
-                        .w_fill()
-                        .h(32)
-                        .gap(7)
-                        .children_with_response(|ui| {
-                            ui.text("CodeWhale").font_medium().text_size(13);
-                            if !self.version.is_empty() {
-                                ui.text(format!("v{}", self.version))
-                                    .text_size(12)
-                                    .muted()
-                                    .w_fill()
-                                    .truncate();
-                            } else {
-                                ui.spacer();
-                            }
-                            ui.row()
-                                .size(8, 8)
-                                .rounded(4)
-                                .bg(if self.probing.is_some() {
-                                    t.warning
-                                } else if self.version.is_empty() {
-                                    t.danger
-                                } else {
-                                    t.success
-                                });
-                        })
-                        .1;
-                    ui.tooltip(
-                        &status,
-                        l.t(if self.probing.is_some() {
-                            "checking"
-                        } else if self.version.is_empty() {
-                            "unavailable"
-                        } else {
-                            "ready"
-                        }),
-                    );
-                    if hit(ui, status) {
-                        self.engine_settings(ui);
-                    }
+                    ui.row().size(1, 16).bg(t.border);
+                    self.sidebar_agent_picker(ui, width);
                 });
             });
     }
@@ -374,7 +350,8 @@ impl Deck {
                         .truncate()
                         .w_fill()
                         .muted();
-                    if let Some(id) = &self.data.chats[i].session
+                    if self.data.chats[i].agent.native()
+                        && let Some(id) = &self.data.chats[i].session
                         && self.current_run().is_none()
                         && icon(ui, I::Receipt, l.t("session_receipts"))
                     {
@@ -395,6 +372,7 @@ impl Deck {
                     ui.spacer();
                 }
                 self.task_alerts(ui);
+                self.studio_header(ui);
                 self.jobs_button(ui);
                 let open = folder_actions::workspace_button(ui, l);
                 ui.dropdown_menu(&open)
@@ -444,7 +422,9 @@ impl Deck {
                             .letter_spacing(-0.6);
                     });
                 self.composer(ui, w, compact);
-                self.install_hint(ui, w);
+                if self.agent().native() {
+                    self.install_hint(ui, w)
+                }
             });
     }
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
@@ -474,10 +454,14 @@ impl Deck {
         });
         self.attachment_preview(ui);
         self.images.dialog(ui, self.data.lang);
+        self.marked_attachment();
         self.directory_dialog(ui);
         self.search_dialog(ui);
         self.permission_dialogs(ui);
+        self.origin_dialog(ui);
         self.history_dialogs(ui);
+        self.rewind_dialog(ui);
+        self.desk_dialog(ui);
     }
 }
 impl App for Deck {
@@ -549,6 +533,10 @@ impl App for Deck {
         }
         let modal = [
             "scheduled-approval",
+            "rewind",
+            "rewind-review",
+            "studio",
+            "chat-origin",
             "close-pilotdeck",
             "rename-chat",
             "attachment-preview",
@@ -576,6 +564,12 @@ impl App for Deck {
             .iter()
             .any(|k| ui.is_dialog_open(*k))
         {
+            if ui.shortcut_pressed(Shortcut::command('f'))
+                && self.selected.is_some()
+                && self.hub.page.is_empty()
+            {
+                self.open_desk(ui, studio::Page::Find);
+            }
             for (ch, key) in [
                 ('n', "new"),
                 ('k', "find"),
@@ -628,7 +622,14 @@ impl App for Deck {
                         .bg(bg)
                         .items_center()
                         .children(|ui| {
-                            if manage::page(self.hub.page) {
+                            if (self.hub.page == "schedules"
+                                && !self.agents.scheduler.backend.native())
+                                || (!self.agent().native()
+                                    && !self.hub.engine_config()
+                                    && matches!(self.hub.page, "skills" | "mcp" | "config"))
+                            {
+                                self.multi_view(ui)
+                            } else if manage::page(self.hub.page) {
                                 self.manage_view(ui);
                             } else if self.hub.page == "routes" {
                                 self.route_view(ui);
@@ -698,6 +699,7 @@ impl App for Deck {
     }
     fn update(&mut self, app: &mut cpui::AppControl<'_>) {
         self.desktop_update(app);
+        self.tick_local_tasks(app.waker());
     }
     fn close_requested(&mut self, window: cpui::Window) -> bool {
         window != cpui::Window::MAIN || self.request_window_close()

@@ -281,11 +281,26 @@ impl Turn<'_> {
                 if canceled_at.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) {
                     return Err(l.t("interrupted").into());
                 }
-                if !interrupted
-                    && let Ok(reply) = input.try_recv()
-                    && let Some(pos) = pending.iter().position(|q| q.id == reply.id())
-                {
+                if !interrupted && let Ok(reply) = input.try_recv() {
+                    if let Reply::Steer(text) = reply {
+                        let ok = pending.is_empty()
+                            && self
+                                .api
+                                .request(
+                                    "POST",
+                                    &format!("{}/turns/{}/steer", self.path, self.id),
+                                    &json!({"prompt":text}),
+                                    l,
+                                )
+                                .is_ok_and(|r| r["id"] == self.id);
+                        let _ = self.tx.send(crate::studio::Signal::Steered(ok).event());
+                        continue;
+                    }
+                    let Some(pos) = pending.iter().position(|q| q.id == reply.id()) else {
+                        continue;
+                    };
                     match reply {
+                        Reply::Steer(_) => unreachable!(),
                         Reply::Answers { id, body } => {
                             let path = format!(
                                 "user-input/{}/{}",
@@ -416,10 +431,29 @@ pub(super) fn run(
         tx,
         wake,
     };
+    if api.can_steer {
+        let _ = tx.send(crate::studio::Signal::Ready.event());
+    }
     let turn = live.watch(stop, input).inspect_err(|_| {
         let _ = live.interrupt();
     })?;
+    if !matches!(
+        field(&turn, "status"),
+        "interrupted" | "canceled" | "cancelled"
+    ) && let Ok(info) = api.request("GET", &format!("{}/context", live.path), &Value::Null, l)
+    {
+        let _ = tx.send(crate::studio::Signal::window(&info).event());
+    }
+    if turn["status"] == "completed"
+        && let Ok(info) = api.request("GET", "apps/mcp/servers", &Value::Null, l)
+        && let Some(servers) = info["servers"].as_array()
+    {
+        let _ = tx.send(crate::studio::Signal::servers(servers).event());
+    }
     let usage = &turn["usage"];
+    if let Some(cost) = usage["cost_usd"].as_f64() {
+        let _ = tx.send(crate::studio::Signal::Cost(cost).event());
+    }
     if let (Some(a), Some(b)) = (
         usage["input_tokens"].as_u64(),
         usage["output_tokens"].as_u64(),

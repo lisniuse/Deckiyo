@@ -73,7 +73,7 @@ fn parse(bytes: &[u8]) -> Result<(Version, Option<Asset>)> {
     Ok((v, asset))
 }
 
-fn fetch(url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>> {
+pub(crate) fn fetch(url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>> {
     let cfg = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(5)

@@ -366,6 +366,7 @@ mod tests {
                 live: Default::default(),
                 stamp: n,
                 provider: String::new(),
+                agent: Default::default(),
                 external: false,
                 title: n.to_string(),
                 session: Some(n.to_string()),

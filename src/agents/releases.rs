@@ -1,0 +1,370 @@
+//! Manual CLI version checks. Only fixed vendor endpoints receive HTTPS requests.
+use super::{Agent, ui::valid};
+use crate::{I, Lang, Ui, app_update, engine, updates};
+use semver::Version;
+use std::{
+    cmp::Ordering,
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Duration,
+};
+
+fn links(a: Agent) -> Option<(&'static str, &'static str)> {
+    match a {
+        Agent::Codex => Some((
+            "https://developers.openai.com/codex/cli/",
+            "https://github.com/openai/codex/releases/latest",
+        )),
+        Agent::Claude => Some((
+            "https://code.claude.com/docs/en/setup",
+            "https://github.com/anthropics/claude-code/releases/latest",
+        )),
+        Agent::Jcode => Some((
+            "https://github.com/1jehuang/jcode#installation",
+            "https://github.com/1jehuang/jcode/releases/latest",
+        )),
+        Agent::Acp | Agent::CodeWhale => None,
+    }
+}
+
+fn official_version(s: &str) -> Option<Version> {
+    Version::parse(s.trim())
+        .ok()
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
+}
+
+fn github_tag(data: &[u8], prefix: &str) -> Option<Version> {
+    #[derive(serde::Deserialize)]
+    struct Release {
+        draft: bool,
+        prerelease: bool,
+        tag_name: String,
+    }
+    let release: Release = serde_json::from_slice(data).ok()?;
+    if release.draft || release.prerelease {
+        return None;
+    }
+    official_version(release.tag_name.strip_prefix(prefix)?)
+}
+
+fn stable(a: Agent) -> Option<Version> {
+    let (url, prefix) = match a {
+        Agent::Codex => (
+            "https://api.github.com/repos/openai/codex/releases/latest",
+            "rust-v",
+        ),
+        Agent::Jcode => (
+            "https://api.github.com/repos/1jehuang/jcode/releases/latest",
+            "v",
+        ),
+        Agent::Claude => {
+            return claude_channel("https://downloads.claude.ai/claude-code-releases/stable");
+        }
+        _ => return None,
+    };
+    github_tag(&app_update::fetch(url, 2 * 1024 * 1024, 10).ok()?, prefix)
+}
+
+fn claude_channel(url: &str) -> Option<Version> {
+    let bytes = app_update::fetch(url, 128, 10).ok()?;
+    official_version(std::str::from_utf8(&bytes).ok()?)
+}
+
+// Never put arbitrary output or diagnostics from a custom executable in the UI.
+fn local_version(line: &str) -> Option<Version> {
+    line.lines()
+        .next()?
+        .split_whitespace()
+        .find_map(|word| Version::parse(word.strip_prefix('v').unwrap_or(word)).ok())
+}
+
+fn installed(a: Agent, exe: &Path) -> Option<Version> {
+    if !valid(exe) {
+        return None;
+    }
+    let mut cmd = engine::command(exe);
+    if a == Agent::Jcode {
+        cmd.args(["--no-update", "--no-selfdev"])
+            .env("JCODE_NO_TELEMETRY", "1");
+    } else if a == Agent::Claude {
+        cmd.env("DISABLE_AUTOUPDATER", "1");
+    }
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut process = engine::TurnProcess::spawn(cmd).ok()?;
+    #[cfg(windows)]
+    process.kill_with_owner();
+    let out = process.child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut line = String::new();
+        if BufReader::new(out.take(2048)).read_line(&mut line).is_ok() {
+            let _ = tx.send(local_version(&line));
+        }
+    });
+    for _ in 0..80 {
+        match process.child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                return rx.recv_timeout(Duration::from_millis(500)).ok().flatten();
+            }
+            Ok(Some(_)) => return None,
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    let _ = process.interrupt();
+    let _ = process.child.wait();
+    None
+}
+
+enum Source {
+    Installed,
+    Stable,
+    Latest,
+}
+
+#[derive(Default)]
+pub(super) struct Releases {
+    target: Option<(Agent, PathBuf)>,
+    pending: Option<Receiver<(Source, Option<Version>)>>,
+    local: Option<Version>,
+    stable: Option<Version>,
+    latest: Option<Version>,
+}
+
+impl Releases {
+    fn check(&mut self, ui: &Ui<'_>, a: Agent, exe: &Path) {
+        let (tx, rx) = mpsc::channel();
+        *self = Self {
+            target: Some((a, exe.to_owned())),
+            pending: Some(rx),
+            ..Self::default()
+        };
+        for source in [Source::Installed, Source::Stable, Source::Latest] {
+            match source {
+                Source::Installed if !valid(exe) => continue,
+                Source::Stable if links(a).is_none() => continue,
+                Source::Latest if a != Agent::Claude => continue,
+                _ => {}
+            }
+            let path = exe.to_owned();
+            let tx = tx.clone();
+            let wake = ui.waker();
+            thread::spawn(move || {
+                let result = match source {
+                    Source::Installed => installed(a, &path),
+                    Source::Stable => stable(a),
+                    Source::Latest => {
+                        claude_channel("https://downloads.claude.ai/claude-code-releases/latest")
+                    }
+                };
+                let _ = tx.send((source, result));
+                drop(tx);
+                wake.wake();
+            });
+        }
+    }
+
+    fn poll(&mut self, a: Agent, exe: &Path) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|(agent, path)| *agent != a || path != exe)
+        {
+            *self = Self::default();
+        }
+        if let Some(rx) = &self.pending {
+            loop {
+                match rx.try_recv() {
+                    Ok((Source::Installed, v)) => self.local = v,
+                    Ok((Source::Stable, v)) => self.stable = v,
+                    Ok((Source::Latest, v)) => self.latest = v,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.pending = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn description(&self, a: Agent, l: Lang) -> String {
+        if a == Agent::Acp {
+            return l.t("agent_release_acp").into();
+        }
+        if self.target.is_none() {
+            return l.t("check_stable_note").into();
+        }
+        let mut parts = vec![];
+        if let Some(stable) = &self.stable {
+            parts.push(format!("{} v{stable}", l.t("latest_stable")));
+            if let Some(local) = &self.local {
+                match local.cmp_precedence(stable) {
+                    Ordering::Less => parts.push(l.t("update_available").into()),
+                    Ordering::Equal if a != Agent::Claude => parts.push(l.t("up_to_date").into()),
+                    Ordering::Greater if a != Agent::Claude => {
+                        parts.push(l.t("version_newer").into())
+                    }
+                    _ => {}
+                }
+            }
+        } else if self.pending.is_none() {
+            parts.push(l.t("version_error").into());
+        }
+        if let Some(latest) = &self.latest
+            && self.stable.as_ref() != Some(latest)
+        {
+            parts.push(format!("{} v{latest}", l.t("agent_release_latest")));
+        }
+        if self.pending.is_some() {
+            parts.push(l.t("checking").into());
+        }
+        parts.join("  ·  ")
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut Ui<'_>, a: Agent, exe: &Path, l: Lang) {
+        self.poll(a, exe);
+        let found = valid(exe);
+        if !found {
+            self.local = None;
+        }
+        let title = match &self.local {
+            Some(v) => format!("{}  v{v}", l.t("app_now")),
+            None if !found => format!("{}  ·  {}", l.t("prefs_version"), l.t("agent_not_found")),
+            None if self.target.is_some() && self.pending.is_none() => {
+                l.t("agent_release_local_error").into()
+            }
+            None => l.t("prefs_version").into(),
+        };
+        ui.row().w_fill().min_h(54).py(8).gap(10).children(|ui| {
+            ui.column().w_fill().gap(4).children(|ui| {
+                ui.text(title).font_medium().w_fill();
+                ui.text(self.description(a, l))
+                    .text_size(12)
+                    .muted()
+                    .w_fill();
+            });
+            if self.pending.is_some() {
+                ui.spinner().size(17);
+            } else if ui
+                .button(l.t(if a == Agent::Acp {
+                    "agent_check"
+                } else {
+                    "check_version"
+                }))
+                .icon(I::Refresh)
+                .disabled(a == Agent::Acp && !found)
+                .clicked()
+            {
+                self.check(ui, a, exe);
+                ui.request_repaint();
+            }
+        });
+        if let Some((guide, releases)) = links(a) {
+            ui.row().w_fill().gap(6).children(|ui| {
+                for (label, url) in [("install_help", guide), ("release_page", releases)] {
+                    if ui
+                        .button(l.t(label))
+                        .small()
+                        .ghost()
+                        .icon_end(I::ExternalLink)
+                        .tooltip(url)
+                        .clicked()
+                    {
+                        updates::browse(ui, url, l);
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_cli_versions_without_echoing_diagnostics() {
+        for (line, want) in [
+            ("codex-cli 0.169.0", "0.169.0"),
+            ("2.1.353 (Claude Code)", "2.1.353"),
+            ("jcode v1.11.7 (632b29e76)", "1.11.7"),
+            ("agent 1.3.2-beta.3", "1.3.2-beta.3"),
+        ] {
+            assert_eq!(local_version(line).unwrap().to_string(), want);
+        }
+        assert_eq!(local_version("error\n1.2.3"), None);
+        assert_eq!(local_version("unrecognized"), None);
+    }
+
+    #[test]
+    fn validates_release_source_and_channel() {
+        for (prefix, version) in [("rust-v", "0.179.0"), ("v", "1.11.7")] {
+            let mut data = serde_json::json!({
+                "draft": false, "prerelease": false, "tag_name": format!("{prefix}{version}")
+            });
+            let parse = |v: &serde_json::Value| github_tag(v.to_string().as_bytes(), prefix);
+            assert_eq!(parse(&data).unwrap().to_string(), version);
+            assert_eq!(github_tag(data.to_string().as_bytes(), "tag-"), None);
+            for key in ["draft", "prerelease"] {
+                data[key] = true.into();
+                assert_eq!(parse(&data), None);
+                data[key] = false.into();
+            }
+            data["tag_name"] = format!("{prefix}{version}-alpha.1").into();
+            assert_eq!(parse(&data), None);
+        }
+        assert_eq!(official_version("2.1.352\n"), Some(Version::new(2, 1, 352)));
+        assert_eq!(official_version("<html>fail</html>"), None);
+        assert_eq!(links(Agent::Acp), None);
+    }
+
+    #[test]
+    fn local_results_survive_remote_errors_and_late_results_cannot_replace_a_new_path() {
+        let (tx, rx) = mpsc::channel();
+        let path = Path::new("agent");
+        let mut releases = Releases {
+            target: Some((Agent::Jcode, path.into())),
+            pending: Some(rx),
+            ..Releases::default()
+        };
+        tx.send((Source::Installed, Some(Version::new(3, 1, 4))))
+            .unwrap();
+        tx.send((Source::Stable, None)).unwrap();
+        drop(tx);
+        releases.poll(Agent::Jcode, path);
+        assert_eq!(releases.local, Some(Version::new(3, 1, 4)));
+        assert_eq!(
+            releases.description(Agent::Jcode, Lang::Zh),
+            Lang::Zh.t("version_error")
+        );
+        let (tx, rx) = mpsc::channel();
+        releases.pending = Some(rx);
+        releases.poll(Agent::Jcode, Path::new("changed"));
+        assert!(
+            tx.send((Source::Installed, Some(Version::new(9, 1, 2))))
+                .is_err()
+        );
+        assert!(releases.local.is_none());
+    }
+
+    #[test]
+    fn claude_channels_are_separate() {
+        let releases = Releases {
+            target: Some((Agent::Claude, "agent".into())),
+            local: Some(Version::new(2, 1, 353)),
+            stable: Some(Version::new(2, 1, 352)),
+            latest: Some(Version::new(2, 1, 353)),
+            ..Releases::default()
+        };
+        let info = releases.description(Agent::Claude, Lang::En);
+        assert!(info.contains("2.1.352") && info.contains("2.1.353"));
+        assert!(!info.contains(Lang::En.t("update_available")));
+    }
+}

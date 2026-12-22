@@ -1,5 +1,6 @@
 //! Session search stays local. Cache the matching turns until the query or history changes.
 use super::*;
+use crate::agents::Agent;
 use cpui::{Key, Scrollbar};
 use state::Chat;
 use std::ops::Range;
@@ -7,7 +8,7 @@ use std::ops::Range;
 #[derive(Default)]
 pub struct Search {
     pub query: String,
-    cached: Option<String>,
+    cached: Option<(Agent, String)>,
     rows: Vec<ResultRow>,
     index: usize,
     pointer: Option<(f32, f32)>,
@@ -199,7 +200,8 @@ impl ResultRow {
                 }
                 if !turn.answer.is_empty() || !turn.error.is_empty() {
                     ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text("CodeWhale").text_size(13).font_semibold();
+                        ui.image(ch.agent.icon(t.is_dark())).size(16, 16);
+                        ui.text(ch.agent.name()).text_size(13).font_semibold();
                         ui.text(&turn.model)
                             .text_size(12)
                             .muted()
@@ -222,9 +224,13 @@ impl Search {
         self.cached = None;
     }
 
-    fn refresh(&mut self, chats: &[Chat]) -> bool {
+    fn refresh(&mut self, chats: &[Chat], agent: Agent) -> bool {
         let q = self.query.trim().to_lowercase();
-        if self.cached.as_ref() == Some(&q) {
+        if self
+            .cached
+            .as_ref()
+            .is_some_and(|(a, text)| *a == agent && text == &q)
+        {
             return false;
         }
         // A background completion may refresh the index as the user navigates.
@@ -235,7 +241,7 @@ impl Search {
             .map(|r| r.live_id);
         self.rows.clear();
         self.index = 0;
-        for group in history::groups(chats) {
+        for group in history::groups(chats, &[], agent) {
             let mut folder = Some(group.label);
             for i in group.indices {
                 if let Some(mut row) = ResultRow::find(i, &chats[i], &q) {
@@ -247,7 +253,7 @@ impl Search {
                 }
             }
         }
-        self.cached = Some(q);
+        self.cached = Some((agent, q));
         true
     }
 
@@ -366,6 +372,7 @@ impl Deck {
         let wide = w >= 754.;
         let list_width = if wide { (w * 0.4).round() } else { w - 2. };
         let l = self.data.lang;
+        let agent = self.agent();
         let s = &mut self.search;
         let chats = &self.data.chats;
         let mut pick = None;
@@ -405,7 +412,7 @@ impl Deck {
                     }
                 });
             line(ui);
-            let reset = s.refresh(chats);
+            let reset = s.refresh(chats, agent);
             if reset {
                 for row in &mut s.rows {
                     let path = &chats[row.chat].cwd;
@@ -417,16 +424,17 @@ impl Deck {
             let moved = s.pointer != ui.input().pointer && !reset && !down && !up;
             s.pointer = ui.input().pointer;
             if s.rows.is_empty() {
+                let has_history = chats.iter().any(|c| c.agent == agent);
                 ui.column().fill().items_center().gap(10).children(|ui| {
                     ui.spacer();
                     ui.icon(I::Search).size(32).text_color(t.muted_foreground);
-                    ui.text(l.t(if chats.is_empty() {
+                    ui.text(l.t(if !has_history {
                         "no_history"
                     } else {
                         "no_match"
                     }))
                     .font_semibold();
-                    if !chats.is_empty() {
+                    if has_history {
                         ui.text(l.t("search_retry")).muted().text_size(13);
                     }
                     ui.spacer();
@@ -518,6 +526,7 @@ mod tests {
             cwd: "docs/Project".into(),
             stamp: 1,
             provider: String::new(),
+            agent: Default::default(),
             external: false,
             session: None,
             turns: vec![
@@ -539,19 +548,23 @@ mod tests {
             query: "版本".into(),
             ..Default::default()
         };
-        assert!(search.refresh(&chats));
-        assert!(!search.refresh(&chats));
+        assert!(search.refresh(&chats, Agent::CodeWhale));
+        assert!(!search.refresh(&chats, Agent::CodeWhale));
         let row = &search.rows[0];
         assert_eq!(row.turn, 1);
         assert_eq!(&row.snippet[row.mark.clone()], "版本");
         for q in ["发布", "PROJECT", "DOCS", "整理"] {
             search.query = q.into();
-            assert!(search.refresh(&chats));
+            assert!(search.refresh(&chats, Agent::CodeWhale));
             assert_eq!(search.rows[0].turn, 2);
         }
+        assert!(search.refresh(&chats, Agent::Claude));
+        assert!(search.rows.is_empty());
+        assert!(search.refresh(&chats, Agent::CodeWhale));
+        assert_eq!(search.rows.len(), 1);
         chats.clear();
         search.invalidate();
-        assert!(search.refresh(&chats));
+        assert!(search.refresh(&chats, Agent::CodeWhale));
         assert!(search.rows.is_empty());
         let s = "İ 😀";
         assert_eq!(&s[locate(s, "😀").unwrap()], "😀");

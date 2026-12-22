@@ -442,7 +442,7 @@ mod tests {
         form.cap = "131072".into();
         form.count = "1".into();
         app.prefs.output = Some(form);
-        app.prefs.page = Page::Engine;
+        app.prefs.query = app.data.lang.t("output_group").into();
         for _ in 0..4 {
             ctx.frame(&mut canvas, &mut app);
         }

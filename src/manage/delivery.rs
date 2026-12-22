@@ -303,6 +303,7 @@ impl Deck {
             ui.toast(self.data.lang.t("wait"));
             return;
         }
+        self.agents.scheduler.backend = crate::agents::Agent::CodeWhale;
         self.hub.page = TASKS;
         let c = &mut self.center;
         let task = c

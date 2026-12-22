@@ -6,7 +6,7 @@ use std::{collections::HashSet, time::SystemTime};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Revision(SystemTime, u64);
 impl Revision {
-    fn from(m: &fs::Metadata) -> Option<Self> {
+    pub(crate) fn from(m: &fs::Metadata) -> Option<Self> {
         m.is_file().then_some(Self(m.modified().ok()?, m.len()))
     }
 }
@@ -14,6 +14,7 @@ impl Revision {
 pub(crate) struct Scan {
     changed: Vec<Chat>,
     retained: HashSet<String>,
+    owned: HashMap<String, (Revision, PathBuf)>,
 }
 
 #[derive(Deserialize)]
@@ -118,18 +119,74 @@ pub(crate) struct Details {
 }
 impl Deck {
     pub(super) fn start_scan(&mut self, dir: PathBuf) {
-        let known = self
+        let known: HashMap<_, _> = self
             .data
             .chats
             .iter()
             .filter_map(|c| Some((c.session.clone()?, c.live.revision?)))
             .collect();
-        let hidden = self.data.hidden.iter().cloned().collect();
+        let hidden: HashSet<_> = self.data.hidden.iter().cloned().collect();
         let (tx, rx) = mpsc::channel();
+        // Resolve only known session IDs when library import is off.
+        let owned: HashSet<_> = self
+            .data
+            .chats
+            .iter()
+            .filter(|c| !c.external && !c.agent.native())
+            .filter_map(|c| c.session.clone())
+            .collect();
+        let mut settings = self.data.agents.clone();
+        let imported = settings.import.clone();
+        settings.import.extend(
+            self.data
+                .chats
+                .iter()
+                .filter(|c| !c.external && !c.agent.native())
+                .map(|c| c.agent),
+        );
+        let roots = crate::agents::history::roots(&settings);
         self.sessions_dir.clone_from(&dir);
         self.syncing = Some(rx);
         thread::spawn(move || {
-            let _ = tx.send(scan_changes(&dir, known, hidden));
+            let batch = scan_changes(&dir, known.clone(), hidden.clone()).map(|mut batch| {
+                for (agent, root) in roots {
+                    crate::agents::history::visit_indexed(
+                        &root,
+                        agent,
+                        4,
+                        &mut |id, path, meta, index| {
+                            let key = agent.key(id);
+                            if hidden.contains(&key)
+                                || (!imported.contains(&agent) && !owned.contains(&key))
+                            {
+                                return;
+                            }
+                            let Some(revision) = Revision::from(meta) else {
+                                return;
+                            };
+                            if known.get(&key) == Some(&revision) {
+                                batch.retained.insert(key);
+                            } else if !imported.contains(&agent) {
+                                batch.owned.insert(key, (revision, path.into()));
+                            } else if let Some(mut chat) = crate::agents::history::parse_indexed(
+                                agent, id, path, meta, false, index,
+                            ) {
+                                chat.live.revision = Some(revision);
+                                chat.live.transcript = Some(path.into());
+                                chat.live.needs_details = chat
+                                    .turns
+                                    .iter()
+                                    .any(|t| !t.tools.is_empty() || !t.runtime_splits.is_empty());
+                                batch.changed.push(chat);
+                            } else if known.contains_key(&key) {
+                                batch.retained.insert(key);
+                            }
+                        },
+                    );
+                }
+                batch
+            });
+            let _ = tx.send(batch);
         });
     }
     // Bound the heavy, recoverable payloads. Never discard a stream, a
@@ -170,7 +227,18 @@ impl Deck {
                 Err(mpsc::TryRecvError::Empty) => {}
                 result => {
                     self.syncing = None;
-                    if let Ok(Ok(batch)) = result {
+                    if let Ok(Ok(mut batch)) = result {
+                        for chat in &mut self.data.chats {
+                            if !chat.external
+                                && let Some(id) = &chat.session
+                                && let Some((revision, path)) = batch.owned.remove(id)
+                            {
+                                batch.retained.insert(id.clone());
+                                chat.live.revision = Some(revision);
+                                chat.live.transcript = Some(path);
+                                chat.live.needs_details = true;
+                            }
+                        }
                         let removed = self.data.chats.iter().any(|chat| {
                             (chat.external || chat.live.revision.is_some())
                                 && chat
@@ -180,6 +248,7 @@ impl Deck {
                         });
                         if !batch.changed.is_empty() || batch.retained.is_empty() || removed {
                             self.merge_scan(batch.changed, &batch.retained);
+                            self.attach_saved(false);
                         }
                     } else {
                         self.notice = self.data.lang.t("history_read_failed").into();
@@ -199,20 +268,43 @@ impl Deck {
                         if let Ok(Some(mut full)) = result {
                             remove_withdrawn(&mut full, &self.data.withdrawn);
                             for (turn, data) in chat.turns.iter_mut().zip(full.turns) {
-                                if turn.prompt != data.prompt
-                                    || turn.answer.trim() != data.answer.trim()
+                                if !same_prompt(chat.agent, turn, &data)
+                                    || (chat.agent.native()
+                                        && turn.answer.trim() != data.answer.trim())
                                 {
                                     continue;
                                 }
                                 if turn.error.is_empty() {
                                     turn.completed_ms = turn.completed_ms.or(data.completed_ms);
                                 }
-                                if turn.answer == data.answer
+                                if !chat.agent.native() && !data.activity.tools.is_empty() {
+                                    if turn.activity.tools.iter().all(|tool| tool.id.is_empty()) {
+                                        turn.activity = data.activity;
+                                        // Keep previously verified file receipts available.
+                                        if !turn.delivered.is_empty()
+                                            && let Some(t) = turn
+                                                .activity
+                                                .tools
+                                                .iter_mut()
+                                                .find(|t| t.name.ends_with("deckiyo_present"))
+                                        {
+                                            t.name = "present".into();
+                                            t.presented = turn.delivered.clone();
+                                        }
+                                    } else {
+                                        turn.activity.supplement(data.activity, &turn.answer);
+                                    }
+                                } else if turn.answer == data.answer
                                     && (turn.activity.parts.is_empty() || chat.external)
                                 {
                                     turn.activity = data.activity;
                                 } else {
                                     turn.activity.supplement(data.activity, &turn.answer);
+                                }
+                                if turn.trace.plan.is_empty() {
+                                    for tool in &turn.activity.tools {
+                                        turn.trace.observe(tool);
+                                    }
                                 }
                                 if turn.tools.is_empty() {
                                     turn.tools = data.tools;
@@ -250,12 +342,27 @@ impl Deck {
             revision,
             rx,
         });
+        let agent = chat.agent;
+        let path = chat
+            .live
+            .transcript
+            .clone()
+            .unwrap_or_else(|| self.sessions_dir.join(format!("{session}.json")));
         if chat.external {
             self.keep_recent_details(chat.live.id);
         }
-        let path = self.sessions_dir.join(format!("{session}.json"));
         thread::spawn(move || {
-            let data = parse(&path).filter(|_| {
+            let data = if agent.native() {
+                parse(&path)
+            } else {
+                fs::symlink_metadata(&path)
+                    .ok()
+                    .filter(|m| Revision::from(m) == Some(revision))
+                    .and_then(|m| {
+                        crate::agents::history::parse(agent, agent.raw(&session)?, &path, &m, true)
+                    })
+            }
+            .filter(|_| {
                 fs::symlink_metadata(&path)
                     .ok()
                     .and_then(|m| Revision::from(&m))
@@ -497,6 +604,91 @@ mod tests {
             "demo output"
         );
     }
+    #[test]
+    fn imported_image_turn_reconciles_picker_links_and_hydrates_matching_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session_image.json");
+        let id = "session_image";
+        let agent = Agent::Jcode;
+        let data = serde_json::json!({"id":id, "working_dir":root.path().join("other"), "messages":[
+            {"role":"user","content":[{"type":"image","source":{"data":"private"}},
+                {"type":"text","text":"check\n@\"spec.txt\""}]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"x","name":"read","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"extracted"}]},
+            {"role":"assistant","content":"answer"},
+            {"role":"user","content":"follow-up"}
+        ]});
+        fs::write(&path, data.to_string()).unwrap();
+        let meta = path.metadata().unwrap();
+        let mut imported = crate::agents::history::parse(agent, id, &path, &meta, false).unwrap();
+        imported.live.revision = Revision::from(&meta);
+        imported.live.needs_details = true;
+        imported.live.transcript = Some(path);
+        let mut app = Deck::new();
+        let prompt = "check\n[Attached image: image.png]\n@\"spec.txt\"";
+        let local = Turn {
+            prompt: prompt.into(),
+            answer: "answer".into(),
+            attachments: serde_json::from_str(r#"[{"label":"image.png"},{"label":"spec.txt"}]"#)
+                .unwrap(),
+            delivered: vec!["report.md".into()],
+            duration_ms: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(log_prompt(agent, &local), "check\n@\"spec.txt\"\n🖼");
+        app.data.chats.push(Chat {
+            agent,
+            live: Default::default(),
+            stamp: 0,
+            title: "original".into(),
+            provider: "route".into(),
+            cwd: root.path().into(),
+            session: Some(agent.key(id)),
+            external: false,
+            local_pin: true,
+            turns: vec![local],
+        });
+        app.merge_history(vec![imported]);
+        app.switch(Some(0));
+        drain(&mut app);
+        let chat = &app.data.chats[0];
+        assert_eq!(chat.cwd, root.path());
+        assert_eq!(chat.provider, "route");
+        assert_eq!(chat.title, "original");
+        assert!(chat.local_pin && !chat.external);
+        assert_eq!(chat.turns.len(), 2);
+        let turn = &chat.turns[0];
+        assert_eq!(turn.prompt, prompt);
+        assert_eq!(turn.attachments.len(), 2);
+        assert_eq!(turn.delivered, [PathBuf::from("report.md")]);
+        assert_eq!(turn.activity.tools[0].output, "extracted");
+        assert_eq!(turn.duration_ms, Some(500));
+        assert_eq!(crate::attachments::user_text(turn), "check");
+    }
+
+    #[test]
+    fn image_only_native_turn_is_preserved_in_summary_and_details() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("12345678.json");
+        let data = serde_json::json!({
+            "metadata":{"id":"12345678","workspace":root.path()},
+            "messages":[
+                {"role":"user","content":[{"type":"text","text":"<image path=external.png>"},
+                    {"type":"image_url"},{"type":"text","text":"</image>"}]},
+                {"role":"assistant","content":[{"type":"text","text":"a drawing"}]}
+            ]
+        });
+        fs::write(&path, data.to_string()).unwrap();
+        for chat in [
+            parse(&path).unwrap(),
+            brief(&path, &path.metadata().unwrap()).unwrap(),
+        ] {
+            assert_eq!(chat.turns.len(), 1);
+            assert_eq!(chat.turns[0].prompt, "🖼");
+            assert_eq!(chat.turns[0].answer, "a drawing");
+        }
+    }
+
     #[test]
     fn old_native_details_can_be_evicted_and_reopened() {
         let root = tempfile::tempdir().unwrap();

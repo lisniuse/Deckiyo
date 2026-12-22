@@ -15,6 +15,7 @@ fn start_fake(app: &mut Deck, title: &str) -> (Sender<Event>, Arc<AtomicBool>) {
         provider: String::new(),
         title: title.into(),
         session: None,
+        agent: Default::default(),
         external: false,
         stamp: 1,
         turns: vec![state::Turn {
@@ -175,7 +176,8 @@ fn settings_stay_usable_while_a_chat_streams() {
     assert!(app.data.completion_sound);
     assert_eq!(app.data.chats[0].turns[0].answer, "streaming");
     // Change the default in the dialog without altering the active turn.
-    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
+    click_control(&mut ctx, &mut canvas, &mut app, "agents");
+    click_control(&mut ctx, &mut canvas, &mut app, "default_permission");
     click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_chat");
     assert_eq!(app.data.default_mode, Mode::Chat);
     assert_eq!(app.mode(), Mode::Edit);
@@ -216,6 +218,8 @@ fn settings_shortcut_and_engine_link_work_during_background_chat() {
     ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
     draw(&mut ctx, &mut app);
     click(&mut ctx, &mut canvas, &mut app, 121., 754.);
+    ctx.frame(&mut canvas, &mut app);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "prefs_executable");
     let save_disabled = |ctx: &mut Context| {
         ctx.accessibility()
             .nodes

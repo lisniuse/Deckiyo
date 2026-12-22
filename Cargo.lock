@@ -801,6 +801,7 @@ name = "deckiyo"
 version = "0.2.5"
 dependencies = [
  "arboard",
+ "base64",
  "chrono",
  "cpui",
  "cpui-desktop",

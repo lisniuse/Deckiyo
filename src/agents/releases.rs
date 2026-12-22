@@ -26,6 +26,14 @@ fn links(a: Agent) -> Option<(&'static str, &'static str)> {
             "https://github.com/1jehuang/jcode#installation",
             "https://github.com/1jehuang/jcode/releases/latest",
         )),
+        Agent::Antigravity => Some((
+            "https://antigravity.google/docs/getting-started?tab=cli",
+            "https://antigravity.google/changelog",
+        )),
+        Agent::OpenCode => Some((
+            "https://opencode.ai/docs/",
+            "https://github.com/anomalyco/opencode/releases/latest",
+        )),
         Agent::Acp | Agent::CodeWhale => None,
     }
 }
@@ -92,6 +100,7 @@ fn installed(a: Agent, exe: &Path) -> Option<Version> {
     } else if a == Agent::Claude {
         cmd.env("DISABLE_AUTOUPDATER", "1");
     }
+    super::builtin_acp::environment(&mut cmd, a);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -148,7 +157,7 @@ impl Releases {
         for source in [Source::Installed, Source::Stable, Source::Latest] {
             match source {
                 Source::Installed if !valid(exe) => continue,
-                Source::Stable if links(a).is_none() => continue,
+                Source::Stable if links(a).is_none() || a.builtin_acp() => continue,
                 Source::Latest if a != Agent::Claude => continue,
                 _ => {}
             }
@@ -195,8 +204,14 @@ impl Releases {
     }
 
     fn description(&self, a: Agent, l: Lang) -> String {
-        if a == Agent::Acp {
-            return l.t("agent_release_acp").into();
+        if a.managed_acp() {
+            return l
+                .t(if a.builtin_acp() {
+                    "agent_release_cli"
+                } else {
+                    "agent_release_acp"
+                })
+                .into();
         }
         if self.target.is_none() {
             return l.t("check_stable_note").into();
@@ -253,13 +268,13 @@ impl Releases {
             if self.pending.is_some() {
                 ui.spinner().size(17);
             } else if ui
-                .button(l.t(if a == Agent::Acp {
+                .button(l.t(if a.managed_acp() {
                     "agent_check"
                 } else {
                     "check_version"
                 }))
                 .icon(I::Refresh)
-                .disabled(a == Agent::Acp && !found)
+                .disabled(a.managed_acp() && !found)
                 .clicked()
             {
                 self.check(ui, a, exe);

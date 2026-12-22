@@ -96,12 +96,12 @@ impl Routine {
         }
     }
     fn fresh_chat(&self) -> bool {
-        self.agent == Agent::Acp && self.acp_fresh
+        self.agent.managed_acp() && self.acp_fresh
     }
 
     fn observe_turn(&mut self, chat: &Chat) -> bool {
         let before = (self.session.as_deref(), self.acp_fresh);
-        if self.agent == Agent::Acp
+        if self.agent.managed_acp()
             && let Some(load) = chat.live.acp.load_session
         {
             self.acp_fresh = !load;

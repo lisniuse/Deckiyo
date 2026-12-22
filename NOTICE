@@ -48,6 +48,7 @@ Jcode: 1jehuang/jcode v1.11.7, assets/brand/jcode-mark{,-dark}.png
 Codex: OpenAI Codex for Windows, light and dark application marks
 Claude Code: https://code.claude.com/docs/en/overview (site icon)
 ACP: https://agentclientprotocol.com/ (site icon, light and dark)
+Antigravity and OpenCode: stablyai/orca, src/shared/agent-icons (PNG)
 
 The CodeWhale and Jcode marks were resized from their source repositories.
 See licenses/AGENT-MARKS-NOTICE for the accompanying MIT license texts.

@@ -105,7 +105,7 @@ impl Probe {
             ui.request_repaint_after(Duration::from_millis(80));
             return;
         }
-        let target = if a == Agent::Acp || self.model.is_empty() {
+        let target = if a.managed_acp() || self.model.is_empty() {
             a.name().to_owned()
         } else {
             format!("{} · {}", a.name(), self.model)
@@ -133,12 +133,12 @@ impl Probe {
         {
             ui.text(l.t("multi_no_key")).text_size(13).w_fill();
         } else {
-            if a != Agent::Acp && entry.models.len() > 1 {
+            if !a.managed_acp() && entry.models.len() > 1 {
                 providers::choose_model(ui, l.t("mb_test_model"), &mut self.model, &entry.models);
             } else {
                 ui.text(target).text_size(13).w_fill().truncate();
             }
-            let note = if a == Agent::Acp {
+            let note = if a.managed_acp() {
                 "mb_acp_note"
             } else {
                 "mb_test_note"
@@ -273,7 +273,7 @@ fn check(
                 input: &input,
                 wake: None,
             };
-            if a == Agent::Acp {
+            if a.managed_acp() {
                 Channel::run(context, Handshake)
             } else {
                 super::super::run(context)
@@ -311,11 +311,11 @@ fn check(
             }
         }
         match worker.join() {
-            Ok(Ok(false)) if a == Agent::Acp => "mb_acp_ok",
+            Ok(Ok(false)) if a.managed_acp() => "mb_acp_ok",
             Ok(Ok(false)) if response && resolved_alias => "mb_alias",
             Ok(Ok(false)) if response => "route_test_ok",
             Ok(Ok(_)) => "route_test_unverified",
-            Ok(Err(_)) if launched && a == Agent::Acp => "mb_acp_error",
+            Ok(Err(_)) if launched && a.managed_acp() => "mb_acp_error",
             Ok(Err(message)) if launched => classify(&message),
             Ok(Err(message)) => [
                 "jc_private_profile",
@@ -334,10 +334,14 @@ fn check(
 
 // Generic ACP has no portable tool-free or ephemeral prompt mode. Only
 // negotiate the protocol and exit before creating a session.
-struct Handshake;
+pub(in crate::agents) struct Handshake;
 impl Protocol for Handshake {
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
-        cmd.args(&c.launch.args);
+        if c.launch.agent.builtin_acp() {
+            builtin_acp::configure(cmd, c.launch.agent, Mode::Read);
+        } else {
+            cmd.args(&c.launch.args);
+        }
         Ok(())
     }
     fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String> {

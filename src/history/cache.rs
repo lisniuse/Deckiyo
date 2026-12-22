@@ -15,6 +15,7 @@ pub(crate) struct Scan {
     changed: Vec<Chat>,
     retained: HashSet<String>,
     owned: HashMap<String, (Revision, PathBuf)>,
+    failed_backend: Option<Agent>,
 }
 
 #[derive(Deserialize)]
@@ -145,10 +146,38 @@ impl Deck {
                 .map(|c| c.agent),
         );
         let roots = crate::agents::history::roots(&settings);
+        let acp: Vec<_> = imported
+            .iter()
+            .copied()
+            .filter(|a| a.builtin_acp() && !settings.disabled.contains(a))
+            .map(|a| (a, self.agent_path(a).to_owned()))
+            .collect();
         self.sessions_dir.clone_from(&dir);
         self.syncing = Some(rx);
         thread::spawn(move || {
             let batch = scan_changes(&dir, known.clone(), hidden.clone()).map(|mut batch| {
+                for (agent, exe) in acp {
+                    let Some(chats) = crate::agents::builtin_acp::history::list(agent, &exe) else {
+                        batch.failed_backend = Some(agent);
+                        batch
+                            .retained
+                            .extend(known.keys().filter(|k| agent.raw(k).is_some()).cloned());
+                        continue;
+                    };
+                    for mut chat in chats {
+                        let Some(key) = &chat.session else { continue };
+                        if owned.contains(key) || hidden.contains(key) {
+                            continue;
+                        }
+                        let revision = Revision(SystemTime::UNIX_EPOCH, chat.stamp);
+                        if known.get(key) == Some(&revision) {
+                            batch.retained.insert(key.clone());
+                        } else {
+                            chat.live.revision = Some(revision);
+                            batch.changed.push(chat);
+                        }
+                    }
+                }
                 for (agent, root) in roots {
                     crate::agents::history::visit_indexed(
                         &root,
@@ -228,6 +257,13 @@ impl Deck {
                 result => {
                     self.syncing = None;
                     if let Ok(Ok(mut batch)) = result {
+                        if let Some(a) = batch.failed_backend {
+                            self.notice = self
+                                .data
+                                .lang
+                                .t("acp_history_error")
+                                .replace("{agent}", a.name());
+                        }
                         for chat in &mut self.data.chats {
                             if !chat.external
                                 && let Some(id) = &chat.session
@@ -265,7 +301,25 @@ impl Deck {
                             && c.session.as_ref() == Some(&job.session)
                             && c.live.revision == Some(job.revision)
                     }) {
-                        if let Ok(Some(mut full)) = result {
+                        if chat.agent.builtin_acp() {
+                            chat.live.needs_details = false;
+                            if let Ok(Some(mut full)) = result {
+                                remove_withdrawn(&mut full, &self.data.withdrawn);
+                                if chat.external && chat.live.run.is_none() {
+                                    chat.turns = full.turns;
+                                    chat.live.acp = full.live.acp;
+                                    self.search.invalidate();
+                                    self.end = true;
+                                }
+                            } else {
+                                chat.live.revision = None;
+                                self.notice = self
+                                    .data
+                                    .lang
+                                    .t("acp_history_error")
+                                    .replace("{agent}", chat.agent.name());
+                            }
+                        } else if let Ok(Some(mut full)) = result {
                             remove_withdrawn(&mut full, &self.data.withdrawn);
                             for (turn, data) in chat.turns.iter_mut().zip(full.turns) {
                                 if !same_prompt(chat.agent, turn, &data)
@@ -328,7 +382,7 @@ impl Deck {
             }
             return;
         }
-        if self.syncing.is_some() {
+        if self.syncing.is_some() || self.details.is_some() {
             return;
         }
         let (Some(session), Some(revision)) = (chat.session.as_ref(), chat.live.revision) else {
@@ -343,6 +397,16 @@ impl Deck {
             rx,
         });
         let agent = chat.agent;
+        if agent.builtin_acp() {
+            let exe = self.agent_path(agent).to_owned();
+            let cwd = chat.cwd.clone();
+            thread::spawn(move || {
+                let _ = tx.send(crate::agents::builtin_acp::history::load(
+                    agent, &exe, &cwd, &session,
+                ));
+            });
+            return;
+        }
         let path = chat
             .live
             .transcript

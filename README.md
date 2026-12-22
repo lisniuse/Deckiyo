@@ -6,7 +6,7 @@
 
 <p align="center">Formerly PilotDeck. Existing profiles in <code>~/.pilot-deck/</code> continue to work.</p>
 
-<p align="center"><strong>A native desktop client for CodeWhale, Codex CLI, Claude Code, Jcode and custom ACP agents</strong></p>
+<p align="center"><strong>A native desktop client for CodeWhale, Codex CLI, Claude Code, Jcode, Antigravity CLI, OpenCode and custom ACP agents</strong></p>
 
 <p align="center">
   English · <a href="README.zh-CN.md">简体中文</a> ·
@@ -20,7 +20,7 @@ Open a project, choose an agent in the composer and run independent conversation
 
 ## Choose an agent
 
-Open **Settings → Agent backends** and choose an agent from the second sidebar. All five pages group settings under **Chats**, **Executable and connection**, **Output and retries** and **Local service**. You can edit one agent while chatting with another. Changing the default backend affects new chats. Existing chats stay with their original agent.
+Open **Settings → Agent backends** and choose an agent from the second sidebar. All seven pages group settings under **Chats**, **Executable and connection**, **Output and retries** and **Local service**. You can edit one agent while chatting with another. Changing the default backend affects new chats. Existing chats stay with their original agent.
 
 ![Per-agent preferences with CodeWhale selected](docs/screenshots/backends-en.png)
 
@@ -30,23 +30,27 @@ Open **Settings → Agent backends** and choose an agent from the second sidebar
 | Codex CLI | Local app-server | Read-only, workspace write with approval requests, or full access |
 | Claude Code | Bidirectional stream JSON | Plan, accept edits, or bypass permissions |
 | Jcode | Private ACP service per turn | Read-only, file edits, chat without tools, or full tools |
+| Antigravity CLI | Built-in ACP connection through `agy` | Plan, accept edits or full access |
+| OpenCode | Built-in ACP connection through `opencode` | Plan, build or build with automatic approval |
 | Custom ACP | Agent Client Protocol v1 | Modes advertised by the connected session |
 
-The sidebar and conversation search show only the active backend. Pins, project counts and recent chats update when you switch. Folders added manually remain available across backends. Switching agents in an existing chat opens a separate conversation in the same folder. Each backend and folder has its own unsent draft and attachments. Enable **Show native CLI history** separately for Codex, Claude Code or Jcode to include local transcripts. Importing a transcript leaves it untouched. Continuing or rewinding a chat can change the backend's history. Hiding an entry leaves the original file intact. A custom ACP server must support session loading to continue saved chats.
+The sidebar and conversation search show only the active backend. Pins, project counts and recent chats update when you switch. Folders added manually remain available across backends. Switching agents in an existing chat opens a separate conversation in the same folder. Each backend and folder has its own unsent draft and attachments. Enable **Show native CLI history** separately for Codex, Claude Code, Jcode, Antigravity CLI or OpenCode to include local transcripts. For Antigravity and OpenCode, Deckiyo fetches a list of sessions first and loads messages and tool calls when you open a chat. Importing a transcript leaves it untouched. Continuing or rewinding a chat can change the backend's history. Hiding an entry leaves the original file intact. A custom ACP server must support session loading to continue saved chats.
 
-Use the model button in the composer to search models or adjust reasoning effort. Deckiyo checks CLI sign-in and API key status before listing models. Jcode lists a separate row for each provider of a model. Select a row to save both the model and its provider for this conversation. Hover to see the authentication method. Deckiyo hides OpenCode Zen models marked `-free` and `big-pickle` because Zen restricts those models to the OpenCode client. Select a different model manually if a saved chat used one of them. Deckiyo checks Antigravity sign-in with the local CLI. If an older chat saved only a model ID with multiple providers, choose a row before sending. Custom ACP sessions supply their own available models. The list does not test billing, quotas or per-model access by sending prompts. The slider follows the levels reported by the CLI. Model and effort selections belong to the conversation.
+Use the model button in the composer to search models or adjust reasoning effort. For Codex CLI, Claude Code and Jcode, Deckiyo checks CLI sign-in and API key status before listing models. Jcode lists a separate row for each provider of a model. Select a row to save both the model and its provider for this conversation. Hover to see the authentication method. In the Jcode picker, Deckiyo hides OpenCode Zen models marked `-free` and `big-pickle` because Zen restricts those models to the OpenCode client. Select a different model manually if a saved chat used one of them. Jcode provider detection checks Antigravity sign-in with the local CLI. If an older chat saved only a model ID with multiple providers, choose a row before sending. Custom ACP sessions supply their own available models. The list does not test billing, quotas or per-model access by sending prompts. The slider follows the levels reported by the CLI. Model and effort selections belong to the conversation.
 
-Set **Default permissions** separately for CodeWhale, Codex CLI, Claude Code and Jcode. A choice in the composer lasts until you leave that chat. Saved defaults, including full access (YOLO), survive restarts. Review [how permissions work](#permissions-and-local-data) before enabling it.
+**Antigravity CLI and OpenCode** use the CLI's own sign-in and provider settings. Install the CLI and sign in, then choose it under **Settings → Agent backends**. If detection fails, browse to the executable. The initial model list comes from `agy models` or `opencode models`. Once connected, the session supplies model choices and any supported reasoning levels. OpenCode uses IDs such as `provider/model`. Test the ACP connection to verify the handshake without sending a prompt.
+
+Set **Default permissions** separately for each built-in backend. A choice in the composer lasts until you leave that chat. Saved defaults, including full access (YOLO), survive restarts. Review [how permissions work](#permissions-and-local-data) before enabling it.
 
 Image-only prompts keep their own turn in imported history. Imported images appear as a placeholder and count. Existing Deckiyo attachment links remain available.
 
-Open a conversation and expand the completed activity to inspect tool calls. Deckiyo reads details on demand from matching native records, including its own conversations when library import is off. If the original file is missing, previously saved summaries remain available. Custom ACP has no common transcript format, so Deckiyo saves bounded, redacted tool excerpts in local history for new calls.
+Open a conversation and expand the completed activity to inspect tool calls. Deckiyo reads details on demand from matching native records, including its own conversations when library import is off. If the original file is missing, previously saved summaries remain available. For Antigravity, OpenCode and custom ACP chats, Deckiyo saves bounded, redacted tool excerpts in local history for new calls.
 
 ### Configure and test a backend
 
-Under **Executable and connection**, select a trusted executable and sign in to the CLI separately. For custom ACP, supply a JSON array of launch arguments and keep secrets out of it. CodeWhale uses its local service. Deckiyo starts each other backend on demand. For these four agents, set the handshake timeout under **Output and retries** (60 seconds by default) and stop a running turn under **Local service**. Leave output and retry fields blank to inherit the CLI settings.
+Under **Executable and connection**, select a trusted executable and sign in to the CLI separately. For custom ACP, supply a JSON array of launch arguments and keep secrets out of it. CodeWhale uses its local service. Deckiyo starts each other backend on demand. For these agents, set the handshake timeout under **Output and retries** (60 seconds by default) and stop a running turn under **Local service**. Leave output and retry fields blank to inherit the CLI settings.
 
-Saving **Global instructions** for CodeWhale updates its own files. For the other four backends, Deckiyo saves instructions separately and includes them in future requests to the selected agent. Instructions and enabled skill text, including skill tags, share a 24,000-byte limit per backend.
+Saving **Global instructions** for CodeWhale updates its own files. For other backends, Deckiyo saves instructions separately and includes them in future requests to the selected agent. Instructions and enabled skill text, including skill tags, share a 24,000-byte limit per backend.
 
 In **Providers & models**, each external backend supports multiple presets. Paste up to 512 model IDs per preset, separated by newlines, commas or semicolons, then choose a default model. Enable one preset at a time or turn it off to restore the backend default. If the destination changes or an older chat has no saved provider, Deckiyo asks before sending its history to the selected service. Cancel to keep your draft. If the ACP executable or its arguments changed, restore the previous connection or start a new chat.
 
@@ -56,6 +60,7 @@ In **Providers & models**, each external backend supports multiple presets. Past
 | Codex CLI | CLI account or a Responses API endpoint | Tool output limit. HTTP and stream retries apply only to custom providers configured in Deckiyo |
 | Claude Code | CLI account or an Anthropic Messages endpoint | Generation limit and request retries |
 | Jcode | Existing provider ID or `profile:name`. Jcode manages credentials | Generation limit for Anthropic, OpenAI, OpenRouter and Bedrock, retry count and maximum backoff |
+| Antigravity CLI and OpenCode | Named model presets. The CLI manages credentials and routing | Handshake timeout only |
 | Custom ACP | Named model presets. The ACP program handles authentication and routing | Handshake timeout only. The server controls output and retries |
 
 For custom Codex CLI and Claude Code endpoints, enter a trusted HTTPS URL and the **name** of the environment variable holding the key. Loopback addresses also accept HTTP. Leave both fields blank to use the CLI account. For a custom endpoint, enter model IDs for that endpoint. The picker distinguishes unverified entries and successful tests. Failed models stay in settings for retesting. Returning a different model ID may indicate an alias and leaves the requested ID unverified.
@@ -71,13 +76,13 @@ To check a saved Codex, Claude Code or Jcode preset without activating it, selec
 - **Scheduled tasks** have their own backend selector. Choose a backend beside the page title to see its tasks or create a task for that CLI. Changing the chat backend leaves saved tasks unchanged. Changing a local task to a different local backend starts a separate conversation on its next run. When moving between CodeWhale and the local scheduler, an existing daily or weekday schedule with one permanent folder opens as a paused copy. Pause the original before enabling the copy.
 - **Background tasks** appear in the activity timeline when the backend reports them. Expand the elapsed time to inspect individual results. A task without a final status stays unconfirmed. This view does not control processes.
 - **Jcode task queries.** In read-only and edit modes, Deckiyo shares the IDs and last known states of up to 32 recent tasks from the current chat. Jcode groups listing, cancelling and cleanup under the same `bg` tool, so it stays disabled in these modes. If Jcode blocks an automatic list request after a reply, Deckiyo keeps the answer and shows a diagnostic when it can verify the system follow-up. Other failures remain visible.
-- **Local scheduling** for additional agents runs only while Deckiyo is open, including in the tray. Choose a local time, weekdays, a minute interval or one run. Each task keeps its provider, model, folder and chat. If the binding changes or an older task lacks it, review the task, choose **Use current settings**, and save to start a new chat. A custom ACP agent without session loading starts a new chat each time. The most recent missed run stays on the task card with a reason. Choose **Run once** or **Skip this run**. Deckiyo never automatically replays missed requests. Codex and Jcode use read-only mode. Claude uses plan mode. Custom ACP agents use their own policy. A task can incur provider charges.
+- **Local scheduling** for additional agents runs only while Deckiyo is open, including in the tray. Choose a local time, weekdays, a minute interval or one run. Each task keeps its provider, model, folder and chat. If the binding changes or an older task lacks it, review the task, choose **Use current settings**, and save to start a new chat. A custom ACP agent without session loading starts a new chat each time. The most recent missed run stays on the task card with a reason. Choose **Run once** or **Skip this run**. Deckiyo never automatically replays missed requests. Codex and Jcode use read-only mode. Claude Code, Antigravity and OpenCode use plan mode. Custom ACP agents use their own policy. A task can incur provider charges.
 - **Background processes** lists active Deckiyo CLI turns and CodeWhale jobs. Stopping a turn targets the owned process group. Detached programs and unrelated system processes are excluded.
-- **Temporary chats** use ephemeral requests for Codex and Claude Code. Earlier text is supplied from memory, so these chats have no persistent CLI thread. Jcode uses a disposable home. For named profiles, the selected connection settings are copied without credentials. The child receives the key through its environment. Temporary profiles with extra headers or extra body fields are blocked. Anthropic-compatible Jcode profiles support Bearer and x-api-key authentication. Custom ACP programs cannot guarantee cleanup and do not offer this option. Temporary chat cleanup does not delete provider logs.
+- **Temporary chats** use ephemeral requests for Codex and Claude Code. Earlier text is supplied from memory, so these chats have no persistent CLI thread. Jcode uses a disposable home. For named profiles, the selected connection settings are copied without credentials. The child receives the key through its environment. Temporary profiles with extra headers or extra body fields are blocked. Anthropic-compatible Jcode profiles support Bearer and x-api-key authentication. Antigravity, OpenCode and custom ACP programs cannot guarantee cleanup and do not offer this option. Temporary chat cleanup does not delete provider logs.
 
 CodeWhale retains its original runtime and management controls. The CodeWhale-specific instructions below describe that backend.
 
-Developers can run python scripts/test-agents.py followed by codex, claude or jcode and the absolute CLI path. The test uses an isolated profile and a loopback model. Set DECKIYO_TEST_MCP to the absolute release executable path to include delivery.
+Developers can run python scripts/test-agents.py followed by codex, claude or jcode and the absolute CLI path. The test uses an isolated profile and a loopback model. Set DECKIYO_TEST_MCP to the absolute release executable path to include delivery. Run `python scripts/test-builtin-acp.py agy <executable>` for an isolated handshake or `python scripts/test-builtin-acp.py opencode <executable>` for a two-turn loopback test with history reload.
 
 ## Performance
 
@@ -184,7 +189,7 @@ Click a sent attachment to view it. Files link to their original location. Decki
 | Codex CLI | The app server rewinds the original thread or forks at the previous turn when you keep the original. |
 | Claude Code | The next send forks at the verified ID of the previous assistant reply. |
 | Jcode | A private daemon rewinds a copy of a closed session. Deckiyo checks the retained messages and replaces the unchanged original atomically. Keeping the original uses a new session with retained text. |
-| Custom ACP | The next send starts a new session with the retained user and assistant text. |
+| Antigravity CLI, OpenCode and custom ACP | The next send starts a new session with the retained user and assistant text. |
 
 The preview identifies the method. A new session can also be used for interrupted or unsupported histories. It carries up to 64 KiB of retained text, consumes context tokens and omits previous tools and attachments. Rewinding to the first message starts with empty context. If a branch replaces the original in the sidebar, the original backend record remains available. A failed history check stops a native rewind.
 
@@ -307,18 +312,18 @@ On normal exit Deckiyo remembers the window size, position, maximized state, sid
 - **Settings → General → Launch Deckiyo at login** starts the app for your account only. It is off by default. Keep the executable in a stable location.
 - **Settings → About** shows the running version and checks GitHub for a newer stable release. Automatic checks run at startup and every 24 hours while the app stays open. You can disable them and still check manually.
 - **Install updates automatically** is off by default. If enabled, Deckiyo downloads the matching archive, checks its size and SHA-256 digest against the GitHub release metadata, and replaces the executable. The new version starts on your next launch. Active chats keep running. If the app directory is read-only, use the release page for manual installation.
-- **Settings → Agent backends** checks each CLI separately. CodeWhale, Codex CLI, Claude Code and Jcode offer official installation or release links and stable version checks. Claude Code also shows its latest channel when it differs. Custom ACP checks only the installed program's version. Deckiyo updates leave the CLI executables unchanged.
+- **Settings → Agent backends** checks each CLI separately. CodeWhale, Codex CLI, Claude Code and Jcode offer official installation or release links and stable version checks. Claude Code also shows its latest channel when it differs. Antigravity CLI, OpenCode and custom ACP show the installed version only. Deckiyo updates leave the CLI executables unchanged.
 
 ![Deckiyo version, automatic checks and installation controls](docs/screenshots/updates-en.png)
 
 ## Permissions and local data
 
-In **Settings → Agent backends**, select an agent and save its default permissions under **Chats**. CodeWhale, Codex CLI and Jcode start in **Read only**. Claude Code starts in **Plan**. Custom ACP controls its own permissions and may act without asking Deckiyo.
+In **Settings → Agent backends**, select an agent and save its default permissions under **Chats**. CodeWhale, Codex CLI and Jcode start in **Read only**. Claude Code, Antigravity CLI and OpenCode start in **Plan**. Custom ACP controls its own permissions and may act without asking Deckiyo.
 
 Confirming **Allow edits** or **Full access (YOLO)** as a default applies it across all workspaces for that backend, including resumed chats. A running turn keeps its current permissions. Scheduled tasks keep their own rules. To change permissions temporarily, use the composer. Leaving the chat restores the saved default.
 
 > [!WARNING]
-> **Full access (YOLO)** can run commands and change files outside the workspace with your account privileges. CodeWhale skips approvals and disables its sandbox. Codex requests full access, and Claude Code requests permission bypass. Jcode uses its full tool profile and Deckiyo approves individual tool requests automatically. The CLI may still enforce restrictions.
+> **Full access (YOLO)** can run commands and change files outside the workspace with your account privileges. CodeWhale skips approvals and disables its sandbox. Codex requests full access, and Claude Code requests permission bypass. Jcode uses its full tool profile and Deckiyo approves individual tool requests automatically. Antigravity receives `--dangerously-skip-permissions`. OpenCode uses Build mode and Deckiyo approves individual permission requests once. Questions still require an answer. Each CLI can enforce additional restrictions.
 
 Jcode limits read-only mode to reading, listing and searching. Allowing edits adds file changes. These tool lists do not restrict file paths.
 

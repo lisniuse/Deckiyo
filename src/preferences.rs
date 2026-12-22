@@ -699,6 +699,10 @@ impl Deck {
                             "agent_help",
                         ],
                     );
+                let mut agents = Vec::new();
+                if !q.is_empty() && !name_match {
+                    found |= self.codewhale_preferences(ui, l, q);
+                }
                 for a in Agent::ALL {
                     if name_match && !a.name().eq_ignore_ascii_case(q) {
                         continue;
@@ -725,6 +729,17 @@ impl Deck {
                             && matches(q, &["multi_provider_hint", "multi_key", "multi_url"]))
                         || (!a.native() && a != Agent::Acp && matches(q, &["multi_import"]))
                         || (a == Agent::Acp && matches(q, &["agent_args", "agent_managed_hint"]))
+                        || (a.builtin_acp()
+                            && matches(
+                                q,
+                                &[
+                                    "install_help",
+                                    "release_page",
+                                    "mode_yolo",
+                                    "agent_plan",
+                                    "backend_acp_limits",
+                                ],
+                            ))
                         || (a == Agent::Jcode
                             && matches(
                                 q,
@@ -735,22 +750,30 @@ impl Deck {
                                 ],
                             ))
                     {
-                        found = true;
-                        if ui
-                            .button(a.name())
-                            .icon(a.icon(dark))
-                            .icon_end(I::ChevronRight)
-                            .outline()
-                            .w_fill()
-                            .clicked()
-                        {
-                            self.show_backend_preferences(a);
-                            ui.request_repaint();
-                        }
+                        agents.push(a);
                     }
                 }
-                if !q.is_empty() && !name_match {
-                    found |= self.codewhale_preferences(ui, l, q);
+                if !agents.is_empty() {
+                    found = true;
+                    let columns = if ui.window_size().0 < 820. { 2 } else { 3 };
+                    ui.column().w_fill().gap(5).children(|ui| {
+                        for row in agents.chunks(columns) {
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                for &a in row {
+                                    if nav_button(ui, a.name(), false, |ui| {
+                                        ui.image(a.icon(dark)).size(16, 16);
+                                        ui.text(a.name()).text_size(13).w_fill().truncate();
+                                    }) {
+                                        self.show_backend_preferences(a);
+                                        ui.request_repaint();
+                                    }
+                                }
+                                for _ in row.len()..columns {
+                                    ui.row().w_fill();
+                                }
+                            });
+                        }
+                    });
                 }
             }
             Page::Editors => {

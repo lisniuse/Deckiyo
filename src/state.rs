@@ -850,6 +850,14 @@ impl Deck {
             self.notice = self.data.lang.t("agent_bad_model").into();
             return;
         }
+        if agent.builtin_acp()
+            && let Some(i) = self.selected
+            && self.data.chats[i].external
+            && self.data.chats[i].live.needs_details
+        {
+            self.notice = self.data.lang.t("loading").into();
+            return;
+        }
         if agent == crate::agents::Agent::Acp
             && let Some(i) = self.selected
             && let Some(id) = &self.data.chats[i].session

@@ -76,7 +76,7 @@
   "mb_name": "预设名称",
   "mb_bad_name": "请输入不重复的预设名称。",
   "mb_credentials": "只填写环境变量名，密钥保留在环境变量中。",
-  "multi_temp_acp": "自定义 ACP 后端无法保证清理临时记录，请先选择内置后端。",
+  "multi_temp_acp": "此后端无法保证清理临时记录，请使用非临时工作区或切换后端。",
   "multi_find_skills": "查找本机技能",
   "multi_no_skills": "未在后端或项目的技能目录中找到 SKILL.md 文件。",
   "multi_mcp_hint": "已启用的 stdio 服务由后端启动。请仅使用可信程序，参数会以明文保存在本地，勿填密钥。",
@@ -969,6 +969,7 @@
   "backend_permission_codex_edit": "Codex 可在工作区沙箱中修改文件、运行命令。如需更多权限，可能会请求批准。",
   "backend_permission_claude_edit": "Claude Code 会自动批准文件编辑，其他操作可能仍需确认。",
   "backend_permission_jcode_full": "Jcode 将启用完整工具集。Deckiyo 会自动批准单次工具请求，包括执行命令、修改文件和调用 MCP 工具。Jcode 自身的限制仍然生效。",
+  "agent_release_cli": "检测本机版本。请按官方安装说明更新此 CLI。",
   "agent_release_acp": "请按此 ACP 程序的说明更新。",
   "agent_release_latest": "最新版",
   "agent_release_local_error": "无法读取本机版本。",
@@ -1216,5 +1217,8 @@
   "jc_no_tools_guide": "当前仅限聊天。请勿调用任何工具，包括 bg。运行时的 Sync wait 只是提示信息，回答用户后请结束本轮。",
   "jc_bg_restricted": "「{mode}」模式不允许调用 Jcode 的 bg 工具。可在任务中心查看已上报的状态。本次调用没有更改后台任务。",
   "jc_bg_note": "已收到回答。Jcode 随后的自动后台任务查询因权限限制被跳过。",
-  "jc_bg_details": "查看诊断信息"
+  "jc_bg_details": "查看诊断信息",
+  "acp_history_error": "未能读取 {agent} 会话，请检查程序路径、登录状态和项目目录后刷新。",
+  "builtin_plan": "使用 CLI 的计划模式，工具访问范围由后端控制。",
+  "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。"
 }

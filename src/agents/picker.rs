@@ -417,7 +417,91 @@ impl Query {
         Some(catalog)
     }
 
+    fn builtin_catalog(&self) -> Option<Catalog> {
+        // OpenCode 2 can wait on a shared server during discovery. Only its
+        // models command accepts --standalone. Older versions reject the flag.
+        if self.agent == Agent::OpenCode
+            && let Some(c) = self.cli_models(true)
+        {
+            return Some(c);
+        }
+        self.cli_models(false)
+    }
+
+    fn cli_models(&self, standalone: bool) -> Option<Catalog> {
+        if !super::ui::valid(&self.path) {
+            return None;
+        }
+        let mut cmd = crate::engine::command(&self.path);
+        builtin_acp::environment(&mut cmd, self.agent);
+        cmd.arg("models")
+            .current_dir(&self.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if self.agent == Agent::OpenCode {
+            cmd.env("OPENCODE_DISABLE_MODELS_FETCH", "1");
+            if standalone {
+                cmd.arg("--standalone");
+            }
+        }
+        let mut child = crate::engine::TurnProcess::spawn(cmd).ok()?;
+        let output = child.child.stdout.take()?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if output.take(4 * 1024 * 1024).read_to_end(&mut bytes).is_ok() {
+                let _ = tx.send(bytes);
+            }
+        });
+        let timeout = if self.agent == Agent::Antigravity {
+            60
+        } else {
+            20
+        };
+        let data = rx.recv_timeout(Duration::from_secs(timeout));
+        if data.is_err() {
+            let _ = child.interrupt();
+            let _ = child.child.wait();
+            return None;
+        }
+        if !wait_success(&mut child.child, Duration::from_secs(2)) {
+            return None;
+        }
+        let bytes = data.ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut models = vec![];
+        for line in text.lines() {
+            let Some(id) = line.split_whitespace().next() else {
+                continue;
+            };
+            if valid_model(id)
+                && !id.contains(char::is_whitespace)
+                && (self.agent != Agent::OpenCode || id.contains('/'))
+                && (self.agent != Agent::Antigravity || line.contains('\t') || id == line.trim())
+                && seen.insert(id)
+            {
+                models.push(id.to_string())
+            }
+        }
+        Some(Catalog {
+            selected: self.model.clone(),
+            models,
+            ..Default::default()
+        })
+    }
+
     fn fetch(&self) -> Option<Catalog> {
+        if self.agent.builtin_acp() {
+            return self.builtin_catalog().or_else(|| {
+                (!self.configured.is_empty()).then(|| Catalog {
+                    selected: self.model.clone(),
+                    models: self.configured.clone(),
+                    ..Default::default()
+                })
+            });
+        }
         if self.agent != Agent::Jcode {
             return self.protocol_catalog().or_else(|| {
                 if !self.provider.is_empty()
@@ -585,12 +669,18 @@ impl Deck {
         {
             configured.push(model.clone());
         }
-        if agent == Agent::Acp {
+        if agent == Agent::Acp
+            || agent.builtin_acp()
+                && self
+                    .selected
+                    .is_some_and(|i| !self.data.chats[i].live.acp.models.is_empty())
+        {
             let model = self.agent_model();
             let catalog = self
                 .selected
                 .map(|i| {
                     let caps = &self.data.chats[i].live.acp;
+                    let (model, _) = caps.resolve_model(agent, model);
                     let levels = if model.is_empty() || model == caps.model {
                         caps.levels
                             .iter()
@@ -636,7 +726,13 @@ impl Deck {
                     .selected
                     .and_then(|i| self.data.chats[i].session.as_ref())
                     .is_some_and(|id| self.data.agents.session_models.contains_key(id)),
-            model: self.agent_model().into(),
+            // Neither CLI needs the selection to list its catalog. Reuse
+            // the list when switching models within the same folder.
+            model: if agent.builtin_acp() {
+                String::new()
+            } else {
+                self.agent_model().into()
+            },
         };
         let picker = &mut self.agents.picker;
         if picker.query.as_ref() != Some(&query) {
@@ -670,12 +766,22 @@ impl Deck {
         {
             return &c.selected;
         }
+        if self.agent() == Agent::Antigravity
+            && !self.agent_model().is_empty()
+            && let Some(i) = self.selected
+        {
+            return self.data.chats[i]
+                .live
+                .acp
+                .resolve_model(Agent::Antigravity, self.agent_model())
+                .0;
+        }
         self.model()
     }
-    fn jcode_session_options(&self) -> Option<&Capabilities> {
+    fn session_options(&self) -> Option<&Capabilities> {
         let chat = &self.data.chats[self.selected?];
         let caps = &chat.live.acp;
-        (chat.agent == Agent::Jcode
+        ((chat.agent == Agent::Jcode || chat.agent.builtin_acp())
             && caps.reported_options
             && !caps.model.is_empty()
             && caps.model == self.picker_name())
@@ -686,7 +792,7 @@ impl Deck {
         if self.jcode_client_only() {
             return (vec![], None);
         }
-        if let Some(caps) = self.jcode_session_options() {
+        if let Some(caps) = self.session_options() {
             let levels: Vec<_> = caps
                 .levels
                 .iter()
@@ -707,7 +813,7 @@ impl Deck {
             return self.data.lang.t("jc_zen_client_only").into();
         }
         let picker = &self.agents.picker;
-        let session = self.jcode_session_options();
+        let session = self.session_options();
         let key = if self.agent() == Agent::Acp && self.selected.is_none() {
             "acp_list"
         } else if session.is_none() && picker.pending.is_some() {
@@ -855,6 +961,11 @@ impl Deck {
                     (agent != Agent::Jcode || !jcode_route.is_empty())
                         && checks.get(id) == Some(&"mb_unavailable")
                 };
+                let session_catalog = agent == Agent::Acp
+                    || agent.builtin_acp()
+                        && self
+                            .selected
+                            .is_some_and(|i| !self.data.chats[i].live.acp.models.is_empty());
                 let picker = &mut self.agents.picker;
                 ui.column().w_fill().gap(5).children(|ui| {
                     ui.row().w_fill().gap(4).children(|ui| {
@@ -862,7 +973,7 @@ impl Deck {
                             .placeholder(l.t("jc_search"))
                             .aria_label(l.t("jc_search"))
                             .w_fill();
-                        if agent != Agent::Acp
+                        if !session_catalog
                             && ui
                                 .button(l.t("refresh"))
                                 .icon(I::RotateCcw)
@@ -1027,6 +1138,10 @@ pub(super) fn check_catalog(agent: Agent, exe: &Path, cwd: &Path) {
         ..Default::default()
     };
     let catalog = q.fetch().expect("model list");
+    if agent == Agent::OpenCode {
+        assert!(catalog.models.iter().any(|id| id == "decktest/local-test"));
+        return;
+    }
     assert!(
         catalog.models.len() > 1 && catalog.levels.contains(&Effort::High),
         "{agent:?} {catalog:?}"
@@ -1271,7 +1386,7 @@ mod tests {
         assert_eq!(app.picker_levels(), (vec![], None));
         assert!(app.picker_status().contains("Jcode"));
         app.data.model = "demo-beta".into();
-        assert!(app.jcode_session_options().is_none());
+        assert!(app.session_options().is_none());
     }
     #[test]
     fn jcode_composer() {

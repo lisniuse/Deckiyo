@@ -28,6 +28,8 @@ impl Agent {
             (Self::Codex, true) => mark!("codex-dark"),
             (Self::Jcode, false) => mark!("jcode"),
             (Self::Jcode, true) => mark!("jcode-dark"),
+            (Self::Antigravity, _) => mark!("antigravity"),
+            (Self::OpenCode, _) => mark!("opencode"),
             (Self::Acp, false) => mark!("acp"),
             (Self::Acp, true) => mark!("acp-dark"),
         }
@@ -333,7 +335,7 @@ impl Deck {
                         ui,
                         &name,
                         current,
-                        a == Agent::Acp && self.workspaces.temporary(&self.data.cwd),
+                        a.managed_acp() && self.workspaces.temporary(&self.data.cwd),
                     ) {
                         if ready {
                             self.select_agent(a);
@@ -616,6 +618,8 @@ impl Deck {
             Agent::Codex => "prefs-codex-file",
             Agent::Claude => "prefs-claude-file",
             Agent::Jcode => "prefs-jcode-file",
+            Agent::Antigravity => "prefs-agy-file",
+            Agent::OpenCode => "prefs-oc-file",
             Agent::Acp => "prefs-acp-file",
             Agent::CodeWhale => return,
         };
@@ -893,6 +897,20 @@ mod tests {
         assert!(app.prefs.query.is_empty());
         assert!(visible(&mut ctx, Lang::Zh.t("default_permission")));
         assert!(visible(&mut ctx, Lang::Zh.t("manage")));
+        for (agent, tag) in [
+            (Agent::Antigravity, "prefs-antigravity"),
+            (Agent::OpenCode, "prefs-opencode"),
+        ] {
+            click_named(&mut ctx, &mut canvas, &mut app, &name(agent));
+            for _ in 0..3 {
+                ctx.frame(&mut canvas, &mut app);
+            }
+            assert_eq!(app.prefs.backend, agent);
+            assert!(visible(&mut ctx, Lang::Zh.t("default_permission")));
+            assert!(visible(&mut ctx, Lang::Zh.t("multi_import")));
+            assert!(!visible(&mut ctx, Lang::Zh.t("agent_args")));
+            preview(&canvas, tag);
+        }
         click_named(&mut ctx, &mut canvas, &mut app, &name(Agent::Acp));
         assert!(visible(&mut ctx, Lang::Zh.t("agent_args")));
         assert!(!visible(&mut ctx, Lang::Zh.t("multi_import")));

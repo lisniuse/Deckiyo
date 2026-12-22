@@ -304,6 +304,10 @@ impl Activity {
             });
             if let Some(call) = found {
                 call.status = t.status;
+                // An ACP update can include arguments missing from the initial call.
+                if call.input.is_empty() && !t.input.is_empty() {
+                    call.input = t.input;
+                }
                 call.ms = t.ms;
                 call.output = t.output;
                 if !t.presented.is_empty() {

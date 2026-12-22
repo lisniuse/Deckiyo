@@ -2,7 +2,7 @@ use super::*;
 use crate::{I, Ui};
 use serde_json::{Value as V, json};
 
-mod probe;
+pub(in crate::agents) mod probe;
 mod providers;
 
 pub(super) const GUIDANCE_LIMIT: usize = 24_000;
@@ -55,9 +55,22 @@ fn skill_files(agent: Agent, cwd: &Path) -> Vec<PathBuf> {
         roots.push(h.join("skills"))
     }
     if let Some(h) = env::home_dir() {
+        if agent == Agent::Antigravity {
+            roots.push(h.join(".gemini/antigravity/skills"));
+        }
+        if agent == Agent::OpenCode {
+            roots.push(h.join(".config/opencode/skills"));
+        }
         roots.push(h.join(".agents/skills"))
     }
-    for hidden in [".agents", ".codex", ".claude", ".jcode"] {
+    for hidden in [
+        ".agents",
+        ".codex",
+        ".claude",
+        ".jcode",
+        ".opencode",
+        ".agent",
+    ] {
         roots.push(cwd.join(hidden).join("skills"))
     }
     let mut out = Vec::new();

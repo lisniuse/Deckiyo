@@ -317,7 +317,7 @@ impl Drop for Workspaces {
 impl Deck {
     pub fn fresh_workspace(&mut self, temporary: bool) {
         let next = self.agent();
-        if temporary && next == crate::agents::Agent::Acp {
+        if temporary && next.managed_acp() {
             self.notice = self.data.lang.t("multi_temp_acp").into();
             return;
         }

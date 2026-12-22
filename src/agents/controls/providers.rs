@@ -61,7 +61,7 @@ impl Entry {
                     && !id.contains(char::is_whitespace)
                     && !id.contains(':')
             }
-            Agent::Acp => !self.model.is_empty(),
+            Agent::Acp | Agent::Antigravity | Agent::OpenCode => !self.model.is_empty(),
             Agent::CodeWhale => false,
         }
     }
@@ -195,7 +195,7 @@ impl Deck {
                     .placeholder(l.t("multi_name"))
                     .aria_label(l.t("mb_name"))
                     .w_fill();
-                if a != Agent::Acp {
+                if !a.managed_acp() {
                     let label = if a == Agent::Jcode {
                         "multi_provider_id"
                     } else {
@@ -274,7 +274,7 @@ impl Deck {
         let title = match a {
             Agent::Codex => format!("{} · {}", l.t("mb_presets"), l.t("protocol_responses")),
             Agent::Claude => format!("{} · {}", l.t("mb_presets"), l.t("protocol_messages")),
-            Agent::Acp => l.t("mb_acp_presets").to_string(),
+            Agent::Acp | Agent::Antigravity | Agent::OpenCode => l.t("mb_acp_presets").to_string(),
             _ => l.t("mb_presets").to_string(),
         };
         let mut edit = None;
@@ -300,7 +300,7 @@ impl Deck {
         });
         ui.text(l.t(match a {
             Agent::Jcode => "multi_jcode_provider",
-            Agent::Acp => "multi_acp_provider",
+            Agent::Acp | Agent::Antigravity | Agent::OpenCode => "multi_acp_provider",
             _ => "multi_provider_hint",
         }))
         .w_fill()
@@ -326,7 +326,7 @@ impl Deck {
         };
         panel.probe.poll();
         let busy = panel.probe.running();
-        if a != Agent::Acp && !profile.providers.is_empty() {
+        if !a.managed_acp() && !profile.providers.is_empty() {
             ui.text(l.t("mb_manual_status"))
                 .w_fill()
                 .muted()
@@ -440,14 +440,14 @@ impl Deck {
                                     a == Agent::Jcode && self.workspaces.temporary(&self.data.cwd),
                                 )
                             };
-                            let caption = if a == Agent::Acp {
+                            let caption = if a.managed_acp() {
                                 format!("{} · {label}", l.t("route_model"))
                             } else {
                                 format!("{} · {label} · {}", l.t("route_model"), l.t(state))
                             };
                             ui.text(caption).text_size(13).w_fill().truncate();
-                            if a != Agent::Acp || index == 0 {
-                                let key = if a == Agent::Acp {
+                            if !a.managed_acp() || index == 0 {
+                                let key = if a.managed_acp() {
                                     "mb_acp_test"
                                 } else {
                                     "route_test"

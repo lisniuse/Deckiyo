@@ -335,3 +335,18 @@ fn add_models_via_dialog_and_switch_default() {
         p.manual.ids
     );
 }
+
+#[test]
+fn model_menu_distinguishes_stored_keys_from_usable_routes() {
+    let status = "configured yes no no config\nblocked yes no no not-sent\nxai no no no owned-oauth-configured\nopenai-codex no no no Codewhale-owned ChatGPT sign-in\nabsent no no no missing";
+    assert_eq!(auth_state(status, "configured"), Some((true, true)));
+    assert_eq!(auth_state(status, "blocked"), Some((true, false)));
+    assert_eq!(auth_state(status, "xai"), Some((false, true)));
+    assert_eq!(auth_state(status, "openai-codex"), Some((false, true)));
+    assert_eq!(auth_state(status, "absent"), Some((false, false)));
+    assert_eq!(auth_state(status, "unknown"), None);
+    let mut routes = Routes::default();
+    routes.authenticated_fixture("first");
+    assert!(routes.authenticated(""));
+    assert!(!routes.authenticated("second"));
+}

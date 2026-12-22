@@ -203,6 +203,8 @@ impl Request {
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
+    Signal(Box<crate::studio::Signal>),
+    Checkpoint(String),
     Applied(bool),
     Questions(Vec<Form>),
     AnswerFailed(String),
@@ -212,7 +214,6 @@ pub enum Event {
     Compacting(bool),
     Snapshot(Activity),
     Session(String),
-    Models(Vec<String>),
     ActualModel(String),
     AcpOptions(Box<crate::agents::Capabilities>),
     Child(u32),
@@ -288,6 +289,8 @@ impl Job {
         api: Option<Connection>,
         limit: Option<std::num::NonZeroU32>,
         wake: Option<cpui::Waker>,
+        history_hint: Option<crate::agents::history::RecallHint>,
+        profile_dir: Option<PathBuf>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -295,14 +298,36 @@ impl Job {
         let (replies, input) = mpsc::channel();
         thread::spawn(move || {
             let result = if !launch.agent.native() {
-                crate::agents::run(crate::agents::Context {
+                // Only generic ACP may grant edits independently of the desktop mode.
+                let read_only = launch.agent != crate::agents::Agent::Acp
+                    && matches!(req.mode, Mode::Chat | Mode::Read);
+                let capture = profile_dir
+                    .as_deref()
+                    .filter(|_| !req.temporary && !read_only)
+                    .and_then(|dir| crate::rewind::files::begin(dir, &req.cwd))
+                    .map(std::cell::RefCell::new);
+                let checkpoint = history_hint.map(|h| h.checkpoint(&req, launch.agent));
+                let result = crate::agents::run(crate::agents::Context {
+                    capture: capture.as_ref(),
                     req: &req,
                     launch: &launch,
                     tx: &tx,
                     stop: &flag,
                     input: &input,
                     wake: wake.as_ref(),
-                })
+                });
+                if read_only && !req.temporary {
+                    let _ = tx.send(Event::Checkpoint(crate::rewind::files::NONE.to_owned()));
+                } else if let Some(id) = capture.and_then(|c| c.into_inner().finish()) {
+                    let _ = tx.send(Event::Checkpoint(id));
+                }
+                if matches!(result, Ok(true))
+                    && let Some((id, index)) =
+                        crate::agents::history::interrupted(&req, &launch, checkpoint)
+                {
+                    let _ = tx.send(Event::Interrupted(id, index));
+                }
+                result
             } else {
                 match api {
                     Some(connection) => loop {

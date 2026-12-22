@@ -12,8 +12,16 @@ use std::{
     time::Instant,
 };
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "crate::studio::Trace::empty")]
+    pub(crate) trace: crate::studio::Trace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) checkpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rewind_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) continuation: Option<crate::rewind::Continuation>,
     #[serde(default)]
     pub imported: bool,
     // Fingerprints of runtime messages that older history readers split off.
@@ -56,6 +64,7 @@ pub struct RunningTurn {
     pub questions: Vec<crate::questions::Form>,
     pub started: Instant,
     pub recalling: bool,
+    pub(crate) review_on_stop: bool,
     pub compacting: bool,
     pub effort: Option<crate::effort::Effort>,
 }
@@ -69,12 +78,14 @@ impl RunningTurn {
             files: Vec::new(),
             original: None,
             recalling: false,
+            review_on_stop: false,
             compacting: false,
             effort,
         }
     }
 }
 pub struct Live {
+    pub(crate) flow: crate::studio::Flow,
     pub id: u64,
     pub run: Option<RunningTurn>,
     pub draft: String,
@@ -87,11 +98,13 @@ pub struct Live {
     pub(crate) needs_details: bool,
     pub(crate) transcript: Option<PathBuf>,
     pub(crate) acp: crate::agents::Capabilities,
+    pub(crate) origin: Option<crate::agents::ProviderBinding>,
 }
 impl Default for Live {
     fn default() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
+            flow: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             run: None,
             draft: String::new(),
@@ -104,6 +117,7 @@ impl Default for Live {
             needs_details: false,
             transcript: None,
             acp: Default::default(),
+            origin: None,
         }
     }
 }
@@ -149,7 +163,11 @@ pub struct Store {
     pub sidebar_width: Option<u16>,
     pub closed_folders: std::collections::BTreeSet<String>,
     pub lang: Lang,
+    // CodeWhale keeps the original field. A missing backend must never
+    // inherit another agent's permissions when upgrading from an older build.
     pub default_mode: Mode,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) backend_modes: std::collections::BTreeMap<crate::agents::Agent, Mode>,
     pub close_action: crate::tray::CloseAction,
     pub auto_check: bool,
     pub auto_install: bool,
@@ -216,6 +234,7 @@ impl Default for Store {
             agents: Default::default(),
             lang: Lang::default(),
             default_mode: Mode::default(),
+            backend_modes: Default::default(),
             close_action: Default::default(),
             auto_check: true,
             auto_install: false,
@@ -320,6 +339,8 @@ pub fn short(s: &str, n: usize) -> String {
     }
 }
 pub struct Deck {
+    pub(crate) studio: crate::studio::Studio,
+    pub(crate) rewind: crate::rewind::Manager,
     pub agents: crate::agents::Manager,
     pub data: Store,
     pub hub: crate::hub::Hub,
@@ -347,7 +368,8 @@ pub struct Deck {
     pub updates: crate::updates::Updates,
     pub app_update: crate::app_update::Updater,
     pub probing: Option<Receiver<engine::Probe>>,
-    pub(crate) new_drafts: std::collections::HashMap<PathBuf, (String, Vec<Attachment>)>,
+    pub(crate) new_drafts:
+        std::collections::HashMap<(crate::agents::Agent, PathBuf), (String, Vec<Attachment>)>,
     pub notice: String,
     pub edit_exe: String,
     pub prefs: crate::preferences::Preferences,
@@ -396,6 +418,8 @@ impl Deck {
                 app.read_layout(&dir);
                 app.start_local_history(dir.join("history.json"));
                 app.file = Some(dir);
+                app.recover_rewind();
+                app.load_drafts();
                 if let Some(workspace) = env::args_os()
                     .nth(1)
                     .map(PathBuf::from)
@@ -427,6 +451,8 @@ impl Deck {
     }
     pub fn new() -> Self {
         Self {
+            studio: Default::default(),
+            rewind: Default::default(),
             data: Store::default(),
             agents: Default::default(),
             hub: Default::default(),
@@ -505,7 +531,7 @@ impl Deck {
             for chat in &mut chats {
                 for turn in &mut chat.turns {
                     if !chat.agent.native() {
-                        turn.restore_calls();
+                        turn.restore_calls(chat.agent);
                     }
                     if !turn.delivered.is_empty()
                         && !turn.activity.tools.iter().any(|t| !t.presented.is_empty())
@@ -539,6 +565,7 @@ impl Deck {
         match job.join() {
             Ok(Ok(chats)) => {
                 self.data.chats.extend(chats);
+                self.restore_inputs();
                 self.search.invalidate();
             }
             _ => {
@@ -548,8 +575,11 @@ impl Deck {
         }
     }
     pub fn save(&mut self) {
+        self.try_save();
+    }
+    pub(crate) fn try_save(&mut self) -> bool {
         self.finish_local_history();
-        let Some(path) = &self.file else { return };
+        let Some(path) = &self.file else { return false };
         let save = || -> std::io::Result<()> {
             fs::create_dir_all(path)?;
             self.write_config(path)?;
@@ -571,7 +601,9 @@ impl Deck {
         };
         if let Err(e) = save() {
             self.notice = format!("{} {e}", self.data.lang.t("save_fail"));
+            return false;
         }
+        true
     }
     pub fn save_preferences(&mut self) -> bool {
         let Some(dir) = &self.file else {
@@ -589,7 +621,7 @@ impl Deck {
             .and_then(|i| self.data.chats[i].live.run.as_ref())
     }
     pub fn any_running(&self) -> bool {
-        self.data.any_running()
+        self.data.any_running() || self.rewind.applying() || self.studio.working()
     }
     pub fn mode(&self) -> Mode {
         if let Some(i) = self.selected
@@ -598,14 +630,12 @@ impl Deck {
         {
             return turn.mode;
         }
-        if !self.agent().native() {
-            return if self.agent() == crate::agents::Agent::Acp {
-                Mode::Read
-            } else {
-                self.mode_override.unwrap_or(Mode::Read)
-            };
+        let agent = self.agent();
+        if agent == crate::agents::Agent::Acp {
+            return Mode::Read;
         }
-        self.mode_override.unwrap_or(self.data.default_mode)
+        self.mode_override
+            .unwrap_or_else(|| self.backend_default_mode(agent))
     }
     // A default is a client preference. Do not rewrite the engine config or chat history.
     pub fn set_default_mode(&mut self, mode: Mode) {
@@ -614,7 +644,9 @@ impl Deck {
             self.data.default_mode = previous;
             return;
         }
-        self.mode_override = None;
+        if self.agent().native() {
+            self.mode_override = None;
+        }
     }
     pub(crate) fn take_draft(&mut self) -> (String, Vec<Attachment>) {
         (
@@ -623,11 +655,26 @@ impl Deck {
         )
     }
     pub(crate) fn stash_draft(&mut self) {
+        self.stash_for(self.agent());
+    }
+    fn stash_for(&mut self, agent: crate::agents::Agent) {
         if self.draft.is_empty() && self.files.is_empty() {
             return;
         }
         let draft = self.take_draft();
-        self.new_drafts.insert(self.data.cwd.clone(), draft);
+        self.new_drafts
+            .insert((agent, self.data.cwd.clone()), draft);
+    }
+    fn take_new_draft(&mut self) -> (String, Vec<Attachment>) {
+        self.new_drafts
+            .remove(&(self.agent(), self.data.cwd.clone()))
+            .unwrap_or_default()
+    }
+    pub(crate) fn restore_backend_draft(&mut self, previous: crate::agents::Agent) {
+        if self.selected.is_none() && previous != self.agent() {
+            self.stash_for(previous);
+            (self.draft, self.files) = self.take_new_draft();
+        }
     }
     pub fn switch(&mut self, idx: Option<usize>) {
         self.layout.pending = false;
@@ -648,8 +695,16 @@ impl Deck {
             self.data.cwd = self.data.chats[i].cwd.clone();
         }
         self.hub.page = "";
+        // Starting a chat inside a selected project keeps the active backend.
+        self.agents.draft = if idx.is_none() {
+            self.selected
+                .map(|i| self.data.chats[i].agent)
+                .or(self.agents.draft)
+        } else {
+            None
+        };
         self.selected = idx;
-        self.agents.draft = None;
+        self.agents.draft_provider.clear();
         self.data.model.clear();
         if let Some(i) = idx
             && !self.data.chats[i].agent.native()
@@ -657,6 +712,11 @@ impl Deck {
             && let Some(model) = self.data.agents.session_models.get(id)
         {
             self.data.model.clone_from(model);
+            if self.data.chats[i].agent == crate::agents::Agent::Jcode
+                && let Some(provider) = self.data.agents.session_providers.get(id)
+            {
+                self.data.chats[i].provider.clone_from(provider);
+            }
         }
         (self.draft, self.files) = match idx {
             Some(i) => {
@@ -667,7 +727,7 @@ impl Deck {
                     std::mem::take(&mut live.files),
                 )
             }
-            None => self.new_drafts.remove(&self.data.cwd).unwrap_or_default(),
+            None => self.take_new_draft(),
         };
         self.mode_override = None;
         self.effort = idx.and_then(|i| {
@@ -686,6 +746,7 @@ impl Deck {
     pub fn change_workspace(&mut self, path: PathBuf) {
         // A new-chat draft can be moved to another project. A follow-up
         // draft belongs to its original conversation.
+        let previous_agent = self.agent();
         let draft = if self.selected.is_none() {
             self.take_draft()
         } else {
@@ -701,19 +762,14 @@ impl Deck {
             self.data.directories.insert(0, path.clone());
             self.data.directories.truncate(40);
         }
-        let picked = if self.selected.is_none() {
-            self.agents.draft
-        } else {
-            None
-        };
         let old_workspace = std::mem::replace(&mut self.data.cwd, path);
         self.switch(None);
-        self.agents.draft = picked;
         if !draft.0.is_empty() || !draft.1.is_empty() {
-            if self.draft.is_empty() && self.files.is_empty() {
+            if self.draft.is_empty() && self.files.is_empty() && self.agent() == previous_agent {
                 (self.draft, self.files) = draft;
             } else {
-                self.new_drafts.insert(old_workspace, draft);
+                self.new_drafts
+                    .insert((previous_agent, old_workspace), draft);
             }
         }
         self.hub = Default::default();
@@ -745,6 +801,14 @@ impl Deck {
         }
     }
     pub fn send(&mut self) {
+        self.send_to_confirmed_origin(None)
+    }
+
+    pub(crate) fn send_to_confirmed_origin(&mut self, approved: Option<crate::agents::Pending>) {
+        if self.rewind.busy(&self.data.cwd) || self.maintenance_busy(&self.data.cwd) {
+            self.notice = self.data.lang.t("rewind_files_busy").into();
+            return;
+        }
         if self.desktop.exiting
             || self.current_run().is_some()
             || (self.draft.trim().is_empty() && self.files.is_empty())
@@ -777,9 +841,45 @@ impl Deck {
             return;
         }
         if !agent.native()
-            && (self.data.model.starts_with('-') || self.data.model.contains(char::is_control))
+            && (self.agent_model().starts_with('-')
+                || self.agent_model().contains(char::is_control))
         {
             self.notice = self.data.lang.t("agent_bad_model").into();
+            return;
+        }
+        if agent == crate::agents::Agent::Acp
+            && let Some(i) = self.selected
+            && let Some(id) = &self.data.chats[i].session
+        {
+            if !id.starts_with(&crate::agents::acp_prefix(&exe, &self.data.agents.args)) {
+                self.notice = self.data.lang.t("acp_other_endpoint").into();
+                return;
+            }
+            if self.data.chats[i].live.acp.load_session == Some(false) {
+                self.notice = self.data.lang.t("agent_no_resume").into();
+                return;
+            }
+        }
+        let jcode_provider = if agent == crate::agents::Agent::Jcode {
+            match self.jcode_send_provider() {
+                Ok(id) => id,
+                Err(key) => {
+                    self.notice = self.data.lang.t(key).into();
+                    return;
+                }
+            }
+        } else {
+            String::new()
+        };
+        let origin = (!agent.native()).then(|| self.provider_for_request(agent, &jcode_provider));
+        let pending = origin
+            .as_ref()
+            .and_then(|o| self.origin_needs_confirmation(o));
+        if pending != approved {
+            if pending.is_some() {
+                self.agents.show_origin = true;
+                self.agents.pending_origin = pending;
+            }
             return;
         }
         let mode = self.mode();
@@ -829,6 +929,48 @@ impl Deck {
         } else {
             attachments::agent_prompt(&prompt, &self.draft, &self.files)
         };
+        let mut launch = self.agent_launch(agent, images);
+        if let Some(c) = self.selected.and_then(|i| self.data.chats.get(i)) {
+            launch.acp_mode = c.live.acp.selected.clone();
+            if c.session.is_none()
+                && !(self.workspaces.temporary(&c.cwd)
+                    && matches!(
+                        agent,
+                        crate::agents::Agent::Codex | crate::agents::Agent::Claude
+                    ))
+                && let Some((index, next)) = c
+                    .turns
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(i, t)| t.continuation.as_ref().map(|next| (i, next)))
+            {
+                match next {
+                    crate::rewind::Continuation::Claude(fork)
+                        if agent == crate::agents::Agent::Claude && fork.valid() =>
+                    {
+                        launch.profile.fork = Some(fork.clone());
+                    }
+                    crate::rewind::Continuation::Context => {
+                        let Some(prefix) = crate::rewind::context(&c.turns[..=index]) else {
+                            self.notice = self.data.lang.t("rewind_large").into();
+                            for link in sent {
+                                link.forget(&self.uploads);
+                            }
+                            return;
+                        };
+                        wire_prompt.insert_str(0, &prefix);
+                    }
+                    _ => {
+                        self.notice = self.data.lang.t("rewind_changed").into();
+                        for link in sent {
+                            link.forget(&self.uploads);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         let mut chat = if let Some(i) = self.selected {
             self.data.chats.remove(i)
         } else {
@@ -847,7 +989,7 @@ impl Deck {
         };
         chat.stamp = crate::history::now();
         if !agent.native() {
-            chat.provider.clear()
+            chat.provider = jcode_provider
         } else if chat.provider.is_empty() {
             chat.provider = self.routes.active.clone();
         }
@@ -904,7 +1046,10 @@ impl Deck {
             Request {
                 temporary,
                 extra_dirs,
-                provider: if api.is_some() || chat.session.is_some() {
+                provider: if agent == crate::agents::Agent::Jcode
+                    || api.is_some()
+                    || chat.session.is_some()
+                {
                     chat.provider.clone()
                 } else {
                     String::new()
@@ -924,13 +1069,12 @@ impl Deck {
                 session: chat.session.clone(),
                 prompt: wire_prompt,
             },
-            crate::agents::Launch {
-                acp_mode: chat.live.acp.selected.clone(),
-                ..self.agent_launch(agent, images)
-            },
+            launch,
             api,
             self.data.max_output_tokens,
             self.desktop.waker.clone(),
+            crate::agents::history::recall_hint(&chat, &self.data.withdrawn),
+            self.file.clone(),
         );
         let mut run = RunningTurn::new(
             job,
@@ -945,6 +1089,7 @@ impl Deck {
             run.original = Some(std::mem::take(&mut self.draft));
         }
         chat.live.effort = self.effort;
+        chat.live.flow.reset();
         chat.live.run = Some(run);
         chat.live.unread = false;
         chat.live.draft_only = false;
@@ -965,6 +1110,9 @@ impl Deck {
             ..Default::default()
         });
         self.data.chats.insert(0, chat);
+        if let Some(origin) = origin {
+            self.remember_chat_origin(0, origin);
+        }
         self.selected = Some(0);
         self.agents.draft = None;
         self.open_group(0);
@@ -972,8 +1120,11 @@ impl Deck {
         self.end = true;
         self.focus = true;
         self.save();
+        self.drafts_changed();
     }
     pub fn poll(&mut self) {
+        self.poll_rewind();
+        self.poll_studio();
         if self.refresh_pending && !self.any_running() && !self.desktop.exiting {
             self.refresh_pending = false;
             self.sync_history();
@@ -1002,6 +1153,7 @@ impl Deck {
             let Some(run) = chat.live.run.as_mut() else {
                 continue;
             };
+            let turn_index = chat.turns.len().saturating_sub(1);
             let turn = chat
                 .turns
                 .last_mut()
@@ -1017,6 +1169,12 @@ impl Deck {
                     }
                 };
                 match e {
+                    Event::Checkpoint(id) => turn.checkpoint = Some(id),
+                    Event::Signal(signal) => {
+                        chat.live
+                            .flow
+                            .apply(turn, *signal, self.data.lang, &mut self.notice)
+                    }
                     Event::Applied(model) => {
                         reload |= model;
                         if self.selected == Some(i) {
@@ -1041,19 +1199,22 @@ impl Deck {
                     }
                     Event::Text(s) => turn.activity.text(&mut turn.answer, &s),
                     Event::Interrupted(id, index) => {
-                        if run.recalling && !self.workspaces.temporary(&chat.cwd) {
-                            self.data
-                                .withdrawn
-                                .entry(id)
-                                .or_default()
-                                .insert(index, crate::history::fingerprint(&turn.prompt));
+                        if run.recalling
+                            && !run.review_on_stop
+                            && !self.workspaces.temporary(&chat.cwd)
+                        {
+                            crate::history::record_withdrawn(
+                                &mut self.data.withdrawn,
+                                id,
+                                index,
+                                chat.agent,
+                                turn_index,
+                                turn,
+                            );
                         }
                     }
                     Event::ActualModel(model) => turn.model = model,
                     Event::AcpOptions(options) => chat.live.acp = *options,
-                    Event::Models(names) => {
-                        self.agents.models.insert(chat.agent, names);
-                    }
                     Event::Session(s) => {
                         if !self.workspaces.temporary(&chat.cwd)
                             && (std::mem::take(&mut chat.local_pin)
@@ -1067,6 +1228,12 @@ impl Deck {
                         // A background turn can receive its session ID after
                         // the user has already switched to a different chat.
                         if !self.workspaces.temporary(&chat.cwd) {
+                            if let Some(origin) = &chat.live.origin {
+                                self.data
+                                    .agents
+                                    .session_origins
+                                    .insert(s.clone(), origin.clone());
+                            }
                             let previous = chat
                                 .session
                                 .as_ref()
@@ -1079,14 +1246,21 @@ impl Deck {
                     }
                     Event::Child(pid) => run.pid = Some(pid),
                     Event::Tool(mut call) => {
+                        turn.trace.observe(&call);
                         if !chat.agent.native() {
                             crate::agents::bridge::complete(&mut call, &turn.activity, &chat.cwd);
                             turn.delivered.extend(call.presented.iter().cloned());
                         }
-                        if call.status == crate::activity::Status::Running {
+                        if call.status == crate::activity::Status::Running
+                            && call.background_id().is_none()
+                        {
                             turn.tools.push(call.name.clone());
                         }
-                        turn.activity.append(call);
+                        if chat.agent.native() {
+                            turn.activity.append_native(call);
+                        } else {
+                            turn.activity.append(call);
+                        }
                     }
                     Event::Thinking(text) => turn.activity.think(&text),
                     Event::Compacting(active) => run.compacting = active,
@@ -1133,8 +1307,15 @@ impl Deck {
 
             let Some(stopped) = done else { continue };
             changed = true;
-            let recall = run.recalling && stopped;
+            let review = run.review_on_stop && stopped;
+            let recall = run.recalling && stopped && !review;
+            if review {
+                self.rewind.stopped = Some((chat.live.id, turn_index));
+            }
             let mut finished = chat.live.run.take().unwrap();
+            chat.live
+                .flow
+                .settle(turn, stopped, self.data.lang, &mut self.notice);
             let selected = self.selected == Some(i);
             let foreground = selected && self.hub.page.is_empty() && !self.desktop.hidden;
             if recall {
@@ -1150,6 +1331,8 @@ impl Deck {
                         self.data.pinned_sessions.remove(&id);
                         self.data.session_efforts.remove(&id);
                         self.data.agents.session_models.remove(&id);
+                        self.data.agents.session_providers.remove(&id);
+                        self.data.agents.session_origins.remove(&id);
                         self.data.hidden.push(id);
                     }
                     // An off-screen recall keeps a draft row until the user
@@ -1205,16 +1388,18 @@ impl Deck {
             }
         }
         if let Some(i) = discard {
-            self.data.chats.remove(i);
+            self.agents.draft = Some(self.data.chats.remove(i).agent);
             self.selected = None;
         }
         if reload {
             self.probe();
         }
         if changed {
+            self.studio_finish();
             self.search.invalidate();
             self.save();
         }
+        self.advance_queue();
         for notice in completed {
             self.notify_complete(notice);
         }

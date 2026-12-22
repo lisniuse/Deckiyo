@@ -585,6 +585,74 @@ fn builtin_themes() {
     }
 }
 #[test]
+fn background_task_preview() {
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.data.dark = true;
+    app.data.night_theme = "ink".into();
+    let mut t = state::Turn {
+        prompt: "扫描项目结构".into(),
+        model: "demo-flash".into(),
+        duration_ms: Some(493000),
+        ..Default::default()
+    };
+    for notice in [
+        "Background task started demo1 · Git history and status",
+        "demo1 · bash · ✓ completed · 0.8s · exit 0",
+        "Background task started demo2 · Recent git log",
+        "demo2 · bash · ✗ failed · 1.2s · exit 1",
+    ] {
+        t.activity
+            .append(crate::background::jcode("Background task", notice).unwrap());
+    }
+    t.activity
+        .text(&mut t.answer, "扫描完成。项目包含一个前端和一个服务端。");
+    t.activity.append(
+        crate::background::jcode(
+            "Runtime",
+            "⏳ Sync wait flag injected: 88% of recent working time spent waiting on tools.",
+        )
+        .unwrap(),
+    );
+    t.activity.process_open = true;
+    app.data.chats.push(state::Chat {
+        agent: agents::Agent::Jcode,
+        live: Default::default(),
+        local_pin: false,
+        external: false,
+        title: "扫描项目结构".into(),
+        stamp: 1,
+        session: None,
+        cwd: app.data.cwd.clone(),
+        provider: String::new(),
+        turns: vec![t],
+    });
+    app.selected = Some(0);
+    let mut theme = chrome::chosen(&app.data, true).skin();
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..5 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "bg-tasks");
+    let title = app.data.chats[0].turns[0].activity.tools[0].background_title(Lang::Zh);
+    click_named(&mut ctx, &mut canvas, &mut app, &title);
+    assert!(app.data.chats[0].turns[0].activity.tools[0].open);
+    let t = &mut app.data.chats[0].turns[0];
+    t.activity.process_open = false;
+    t.activity.append(
+        crate::background::task("runtime:todo", "", activity::Status::Success, "").unwrap(),
+    );
+    t.activity
+        .text(&mut t.answer, "\n\n补充检查完成。未发现缺失的配置文件。");
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "jcode-continuation");
+}
+
+#[test]
 fn activity_panels() {
     use activity::{Activity, Status, Tool};
     let mut app = Deck::new();
@@ -772,9 +840,15 @@ fn default_permission_picker() {
         ctx.frame(&mut canvas, &mut app);
     }
     preview(&canvas, "general");
-    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
+    click_control(&mut ctx, &mut canvas, &mut app, "agents");
+    ctx.input.pointer = None;
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "prefs-cw");
+    click_control(&mut ctx, &mut canvas, &mut app, "default_permission");
     preview(&canvas, "defaultmenu");
-    click(&mut ctx, &mut canvas, &mut app, 859., 480.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_yolo");
     preview(&canvas, "defaultask");
     assert_eq!(app.mode(), Mode::Read);
     assert!(!dir.path().join("config.json").exists());
@@ -783,8 +857,8 @@ fn default_permission_picker() {
         ctx.frame(&mut canvas, &mut app);
     }
     assert_eq!(app.data.default_mode, Mode::Read);
-    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
-    click(&mut ctx, &mut canvas, &mut app, 859., 480.);
+    click_control(&mut ctx, &mut canvas, &mut app, "default_permission");
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_yolo");
     click(&mut ctx, &mut canvas, &mut app, 730., 451.);
     ctx.input.pointer = None;
     for _ in 0..3 {
@@ -802,11 +876,11 @@ fn default_permission_picker() {
     for _ in 0..3 {
         ctx.frame(&mut canvas, &mut app);
     }
-    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
-    click(&mut ctx, &mut canvas, &mut app, 859., 442.);
+    click_control(&mut ctx, &mut canvas, &mut app, "default_permission");
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_chat");
     assert_eq!(app.mode(), Mode::Chat);
-    click(&mut ctx, &mut canvas, &mut app, 859., 351.);
-    click(&mut ctx, &mut canvas, &mut app, 859., 414.);
+    click_control(&mut ctx, &mut canvas, &mut app, "default_permission");
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "mode_edit");
     assert_eq!(app.mode(), Mode::Chat);
     click(&mut ctx, &mut canvas, &mut app, 730., 450.);
     assert_eq!(app.mode(), Mode::Edit);
@@ -987,6 +1061,7 @@ fn effort_picker() {
     let mut app = Deck::new();
     app.version = "0.10.5".into();
     app.models.push("deepseek-flash".into());
+    app.routes.authenticated_fixture("deepseek");
     app.data.dark = true;
     app.data.night_theme = "ink".into();
     app.configured_effort = Some(Effort::Auto);
@@ -1068,15 +1143,15 @@ fn preference_pages() {
     preview(&canvas, "gearidle");
     click(&mut ctx, &mut canvas, &mut app, 34., 754.);
     assert_eq!(app.edit_exe, app.data.exe.to_string_lossy());
-    for (page, y) in [
-        ("generalview", 177.),
-        ("lookview", 208.),
-        ("engineview", 270.),
-        ("editorsview", 301.),
-        ("keysview", 332.),
-        ("aboutview", 363.),
+    for (page, key) in [
+        ("generalview", "general"),
+        ("lookview", "appearance"),
+        ("engineview", "agents"),
+        ("editorsview", "editors"),
+        ("keysview", "shortcuts"),
+        ("aboutview", "prefs_about"),
     ] {
-        click(&mut ctx, &mut canvas, &mut app, 259., y);
+        click_control(&mut ctx, &mut canvas, &mut app, key);
         ctx.input.pointer = None;
         ctx.frame(&mut canvas, &mut app);
         preview(&canvas, page);
@@ -1893,13 +1968,19 @@ fn readme_previews() {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidesettings{suffix}"));
+        click_control(&mut ctx, &mut canvas, &mut app, "agents");
+        ctx.input.pointer = None;
+        for _ in 0..3 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, &format!("guidebackends{suffix}"));
         click(&mut ctx, &mut canvas, &mut app, 257., 208.);
         ctx.input.pointer = None;
         for _ in 0..3 {
             ctx.frame(&mut canvas, &mut app);
         }
         preview(&canvas, &format!("guidethemes{suffix}"));
-        click(&mut ctx, &mut canvas, &mut app, 257., 394.);
+        click_control(&mut ctx, &mut canvas, &mut app, "prefs_about");
         ctx.input.pointer = None;
         for _ in 0..3 {
             ctx.frame(&mut canvas, &mut app);
@@ -1980,7 +2061,7 @@ fn update_preference_controls() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut app);
     }
-    click(&mut ctx, &mut canvas, &mut app, 257., 394.);
+    click_control(&mut ctx, &mut canvas, &mut app, "prefs_about");
     click_control(&mut ctx, &mut canvas, &mut app, "app_auto_check");
     assert!(!app.data.auto_check && !app.data.auto_install);
     assert!(!app.app_update.busy());
@@ -2224,9 +2305,23 @@ fn message_actions_and_hover_time() {
     ctx.input.pointer = Some((436., 248.));
     draw(&mut ctx, &mut canvas, &mut app);
     preview(&canvas, "completeden");
+    let copy = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find_map(|(_, n)| {
+            (n.role() == cpui::accesskit::Role::Button
+                && n.label() == Some(Lang::En.t("copy_prompt")))
+            .then(|| n.bounds())
+            .flatten()
+        })
+        .unwrap();
     let mut copied = None;
     for phase in 0..4 {
-        ctx.input.pointer = Some((1070., 128.));
+        ctx.input.pointer = Some((
+            ((copy.x0 + copy.x1) * 0.5) as f32,
+            ((copy.y0 + copy.y1) * 0.5) as f32,
+        ));
         ctx.input.down = phase == 1;
         ctx.input.pressed = phase == 1;
         ctx.input.released = phase == 2;

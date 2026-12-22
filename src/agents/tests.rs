@@ -88,7 +88,7 @@ fn backend_selection_controls() {
     for _ in 0..3 {
         ctx.frame(&mut canvas, &mut app);
     }
-    crate::tests::click(&mut ctx, &mut canvas, &mut app, 255., 268.);
+    crate::tests::click_control(&mut ctx, &mut canvas, &mut app, "agents");
     for _ in 0..3 {
         ctx.frame(&mut canvas, &mut app);
     }
@@ -133,6 +133,29 @@ fn cli_loopback() {
     let mut session = None;
     let exe = PathBuf::from(env::var_os("TEST_AGENT_EXE").unwrap());
     picker::check_catalog(agent, &exe, &cwd);
+    // Both a fresh chat and a resumed chat must use the selected provider,
+    // even if the profile's default points at an unrelated local service.
+    let fixture = (agent == Agent::Jcode).then(|| {
+        let root = history::home(agent).unwrap();
+        assert_eq!(root.parent(), cwd.parent());
+        let file = root.join("config.toml");
+        let previous = std::fs::read(&file).unwrap();
+        std::fs::write(
+            &file,
+            r#"[provider]
+default_provider="basalt"
+default_model="fixture-model"
+[providers.basalt]
+type="openai-compatible"
+base_url="http://127.0.0.1:1/v1"
+auth="none"
+requires_api_key=false
+models=[{id="fixture-model",context_window=16384}]
+"#,
+        )
+        .unwrap();
+        (file, previous)
+    });
     for i in 0..2 {
         let mut app = Deck::new();
         app.data.cwd = cwd.clone();
@@ -166,6 +189,9 @@ fn cli_loopback() {
         if i == 0 {
             app.select_agent(agent);
         } else {
+            // Restore the same origin data as a real client restart.
+            let saved: crate::state::Store = crate::state::read(cwd.join("config.json")).unwrap();
+            app.data.agents.session_origins = saved.agents.session_origins;
             app.start_local_history(cwd.join("history.json"));
             app.finish_local_history();
             assert_eq!(app.data.chats.len(), 1);
@@ -193,11 +219,14 @@ fn cli_loopback() {
         }
         assert_eq!(app.mode(), Mode::Read);
         if agent == Agent::Jcode && i == 0 {
-            app.data.model = "claude-opus-4-6".into();
+            app.choose_agent_model("claude-opus-4-6".into(), "anthropic-api".into());
             app.set_effort(Some(crate::effort::Effort::High));
             if env::var_os("DECKIYO_TEST_MCP").is_some() {
                 app.mode_override = Some(Mode::Yolo);
             }
+        }
+        if agent == Agent::Jcode {
+            assert_eq!(app.jcode_send_provider().unwrap(), "anthropic-api");
         }
         app.draft = format!("local-test-{i}");
         app.send();
@@ -242,6 +271,9 @@ fn cli_loopback() {
             assert_eq!(chat.session, session)
         }
         session = chat.session.clone();
+    }
+    if let Some((file, previous)) = fixture {
+        std::fs::write(file, previous).unwrap();
     }
     let mut imported = Deck::new();
     imported.data.agents.import.insert(agent);

@@ -8,19 +8,33 @@ use std::process::Command;
 
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct Capabilities {
+    // None until the server has answered initialize. Scheduled ACP turns
+    // can use a fresh chat when the server cannot restore a previous one.
+    pub load_session: Option<bool>,
     pub modes: Vec<(String, String)>,
     pub current: String,
     pub selected: Option<String>,
     pub pending: Option<String>,
     pub model: String,
+    pub models: Vec<String>,
     pub levels: Vec<String>,
+    pub reported_options: bool,
     pub effort: String,
     mode_option: String,
     effort_option: String,
 }
+fn listed(row: &V) -> bool {
+    row["available"] != false
+        && row["disabled"] != true
+        && row["hidden"] != true
+        && row["requiresAuthentication"] != true
+}
 fn values(option: &V) -> Vec<(String, String)> {
     let mut items = vec![];
     for row in option["options"].as_array().into_iter().flatten() {
+        if !listed(row) {
+            continue;
+        }
         if row["options"].is_array() {
             items.extend(values(row));
         } else if let Some(value) = row["value"].as_str() {
@@ -38,10 +52,18 @@ impl Capabilities {
                 .map(|m| (s(m, "id").into(), s(m, "name").into()))
                 .collect();
         }
+        if let Some(rows) = result["models"]["availableModels"].as_array() {
+            self.models = rows
+                .iter()
+                .filter(|r| listed(r))
+                .filter_map(|r| r["modelId"].as_str().map(str::to_owned))
+                .collect();
+        }
         if let Some(model) = result["models"]["currentModelId"].as_str() {
             self.model = model.into();
         }
         if let Some(opts) = result["configOptions"].as_array() {
+            self.reported_options = true;
             self.levels.clear();
             self.effort.clear();
             for opt in opts {
@@ -51,7 +73,12 @@ impl Capabilities {
                         self.current = s(opt, "currentValue").into();
                         self.modes = values(opt);
                     }
-                    "model" => self.model = s(opt, "currentValue").into(),
+                    "model" => {
+                        self.model = s(opt, "currentValue").into();
+                        if opt["options"].is_array() {
+                            self.models = values(opt).into_iter().map(|(id, _)| id).collect();
+                        }
+                    }
                     "thought_level" => {
                         self.effort_option = s(opt, "id").into();
                         self.effort = s(opt, "currentValue").into();
@@ -75,6 +102,11 @@ impl Acp {
     fn observe(&mut self, ch: &Channel<'_>, result: &V) {
         self.caps.update(result);
         if ch.cx.launch.agent == Agent::Acp {
+            ch.cx.emit(Event::AcpOptions(Box::new(self.caps.clone())));
+        } else if result["configOptions"].is_array() {
+            // The connected Jcode session is authoritative for effort. Its
+            // unfiltered model list must not replace the authenticated catalog.
+            self.caps.models.clear();
             ch.cx.emit(Event::AcpOptions(Box::new(self.caps.clone())));
         }
     }
@@ -152,7 +184,33 @@ impl Acp {
     }
     fn update(&mut self, c: &Context<'_>, u: &V) {
         match s(u, "sessionUpdate") {
-            "agent_message_chunk" => c.emit(Event::Text(s(&u["content"], "text").into())),
+            "plan" => c.emit(crate::studio::Signal::plan(&u["entries"]).event()),
+            "usage_update" => c.emit(
+                crate::studio::Signal::Window(u["used"].as_u64(), u["size"].as_u64(), false)
+                    .event(),
+            ),
+            "notice" => {
+                let title = s(u, "title");
+                let body = s(u, "description");
+                if c.launch.agent == Agent::Jcode
+                    && let Some(task) = crate::background::jcode(title, body)
+                {
+                    c.emit(Event::Tool(task))
+                } else {
+                    c.emit(Event::Text(format!("\n[{title}] {body}\n")))
+                }
+            }
+            "agent_message_chunk" => {
+                let text = s(&u["content"], "text");
+                if c.launch.agent == Agent::Jcode
+                    && let Some((task, len)) = crate::background::legacy(text.trim_start())
+                    && text.trim_start()[len..].trim().is_empty()
+                {
+                    c.emit(Event::Tool(task))
+                } else {
+                    c.emit(Event::Text(text.into()))
+                }
+            }
             "agent_thought_chunk" => c.emit(Event::Thinking(s(&u["content"], "text").into())),
             "tool_call" | "tool_call_update" => {
                 let id = s(u, "toolCallId");
@@ -191,7 +249,12 @@ impl Protocol for Acp {
         Ok(())
     }
     fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String> {
-        ch.rpc(1,"initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"Deckiyo","version":env!("CARGO_PKG_VERSION")}}))
+        let caps = if ch.cx.launch.agent == Agent::Jcode {
+            json!({"session":{"notices":{}}})
+        } else {
+            json!({})
+        };
+        ch.rpc(1,"initialize",json!({"protocolVersion":1,"clientCapabilities":caps,"clientInfo":{"name":"Deckiyo","version":env!("CARGO_PKG_VERSION")}}))
     }
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let p = &v["params"];
@@ -230,9 +293,12 @@ impl Protocol for Acp {
                 if !ch.cx.launch.images.is_empty() && caps["promptCapabilities"]["image"] != true {
                     return Err(ch.cx.lang().t("agent_no_image").into());
                 }
+                self.caps.load_session = Some(caps["loadSession"] == true);
                 let mut params = json!({"cwd":ch.cx.req.cwd,"mcpServers":ch.cx.acp_servers()});
                 let method = if let Some(id) = ch.cx.session()? {
                     if caps["loadSession"] != true {
+                        // The advertised capabilities may have changed since the previous run.
+                        self.observe(ch, &V::Null);
                         return Err(ch.cx.lang().t("agent_no_resume").into());
                     }
                     self.session = id.into();
@@ -248,23 +314,6 @@ impl Protocol for Acp {
                     self.session = id.into()
                 }
                 ch.session(&self.session)?;
-                let mut names = result["models"]["availableModels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v["modelId"].as_str())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                if names.is_empty()
-                    && let Some(option) = result["configOptions"]
-                        .as_array()
-                        .and_then(|opts| opts.iter().find(|o| o["category"] == "model"))
-                {
-                    names = values(option).into_iter().map(|(v, _)| v).collect();
-                }
-                if !names.is_empty() {
-                    ch.cx.emit(Event::Models(names))
-                }
                 self.model_option = result["configOptions"]
                     .as_array()
                     .and_then(|opts| opts.iter().find(|opt| opt["category"] == "model"))
@@ -306,7 +355,17 @@ impl Protocol for Acp {
                 }
                 self.configure_model(ch)
             }
-            Some(3) => self.configure_effort(ch, result),
+            Some(3) => {
+                // Some ACP servers acknowledge set_model with {}. An explicit
+                // conflicting model, however, must stop before session/prompt.
+                let mut confirmed = Capabilities::default();
+                confirmed.update(result);
+                if !confirmed.model.is_empty() && confirmed.model != ch.cx.req.model {
+                    return Err(ch.cx.lang().t("agent_model_mismatch").into());
+                }
+                self.caps.model.clone_from(&ch.cx.req.model);
+                self.configure_effort(ch, result)
+            }
             Some(5) => {
                 self.observe(ch, result);
                 if ch.cx.launch.agent == Agent::Jcode
@@ -347,4 +406,18 @@ impl Protocol for Acp {
     fn cancel(&self) -> Option<V> {
         (!self.session.is_empty()).then(||json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))
     }
+}
+
+#[test]
+fn catalog_follows_the_connected_acp_session() {
+    let mut caps = Capabilities::default();
+    caps.update(&json!({"models":{"availableModels":[
+        {"modelId":"visible"},{"modelId":"hidden","hidden":true},
+        {"modelId":"offline","available":false},{"modelId":"login","requiresAuthentication":true}
+    ]}}));
+    assert_eq!(caps.models, ["visible"]);
+    caps.update(&json!({"configOptions":[{"category":"model","options":[{"group":"group","options":[{"value":"new"},{"value":"inactive","disabled":true}]}]}]}));
+    assert_eq!(caps.models, ["new"]);
+    caps.update(&json!({"models":{"availableModels":[]}}));
+    assert!(caps.models.is_empty());
 }

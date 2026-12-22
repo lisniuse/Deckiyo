@@ -32,15 +32,16 @@ fn tools(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<A
         "manage_inactive"
     };
     ui.row().w_fill().gap(9).children(|ui| {
-        ui.row()
-            .size(7, 7)
-            .rounded(4)
-            .bg(if status == "manage_active" {
-                t.success
+        crate::studio::parts::badge(
+            ui,
+            if active { I::Check } else { I::Minus },
+            if status == "manage_active" {
+                crate::studio::parts::good(t)
             } else {
                 t.muted_foreground
-            });
-        ui.text(l.t(status)).muted().text_size(12);
+            },
+            l.t(status),
+        );
         ui.spacer();
         let mut button = |ui: &mut Ui<'_>, key, icon| {
             if ui
@@ -503,10 +504,28 @@ fn detail(
 }
 
 impl Deck {
+    pub(crate) fn native_schedule_page(
+        &mut self,
+        ui: &mut Ui<'_>,
+        draft: Option<crate::agents::ScheduleDraft>,
+    ) {
+        if self.center.busy.is_some() {
+            ui.toast(self.data.lang.t("wait"));
+            return;
+        }
+        self.open_manage(ui, TASKS);
+        self.center.edit = draft.map(Editor::from_draft);
+    }
     pub fn open_manage(&mut self, ui: &mut Ui<'_>, key: &'static str) {
         if self.center.busy.is_some() {
             ui.toast(self.data.lang.t("wait"));
             return;
+        }
+        if key == TASKS {
+            self.agents.scheduler.backend = crate::agents::Agent::CodeWhale;
+            self.agents.scheduler.edit = None;
+            self.agents.scheduler.confirm = None;
+            self.agents.scheduler.copy = false;
         }
         self.hub.page = key;
         self.center.load(key, &self.data, ui.waker());
@@ -536,6 +555,7 @@ impl Deck {
         let mut pick = None;
         let mut back = false;
         let showing = c.detail.is_some() || c.edit.is_some();
+        let mut next_agent = None;
         ui.row().h(56).w_fill().px(16).gap(10).children(|ui| {
             back = icon(
                 ui,
@@ -554,6 +574,15 @@ impl Deck {
                 page
             };
             ui.text(l.t(title)).text_size(17).font_semibold();
+            if page == TASKS && c.detail.is_none() {
+                next_agent = Self::schedule_picker(
+                    ui,
+                    l,
+                    &self.data.agents,
+                    crate::agents::Agent::CodeWhale,
+                    c.pending.is_some() || c.busy.is_some() && c.op != "load",
+                );
+            }
             if busy || c.opening.is_some() {
                 ui.spinner().size(16);
             }
@@ -586,6 +615,30 @@ impl Deck {
                 }
             }
         });
+        if let Some(agent) = next_agent {
+            let draft = if let Some(edit) = &c.edit {
+                let root = if temporary {
+                    &self.workspaces.previous
+                } else {
+                    &c.root
+                };
+                let Some(draft) = edit.schedule_draft(root).filter(|d| {
+                    d.folder.is_absolute()
+                        && d.folder.is_dir()
+                        && !self.workspaces.temporary(&d.folder)
+                }) else {
+                    ui.toast(l.t("schedule_transfer_limit"));
+                    return;
+                };
+                Some(draft)
+            } else {
+                None
+            };
+            c.edit = None;
+            self.local_schedule_page(agent, draft);
+            ui.request_repaint();
+            return;
+        }
         line(ui);
         if !c.error.is_empty() {
             ui.row().px(22).py(8).w_fill().children(|ui| {
@@ -655,6 +708,14 @@ impl Deck {
             edit.temporary = temporary;
             edit.current_session = self.selected.filter(|_| !temporary).and_then(|i| {
                 let ch = &self.data.chats[i];
+                if !ch.agent.native()
+                    || edit
+                        .folder
+                        .as_ref()
+                        .is_some_and(|dir| history::identity(dir) != history::identity(&ch.cwd))
+                {
+                    return None;
+                }
                 if edit.original["cwds"][0].as_str().is_some_and(|path| {
                     history::identity(Path::new(path)) != history::identity(&ch.cwd)
                 }) {
@@ -759,11 +820,30 @@ impl Deck {
                 .text_size(12)
                 .muted();
             });
+            if page == MCP || page == SKILLS {
+                ui.row().px(20).pb(10).w_fill().children(|ui| {
+                    let keys: &[&str] = if page == SKILLS {
+                        &[
+                            "desk_all",
+                            "skill_builtin",
+                            "skill_project",
+                            "skill_global",
+                            "skill_custom",
+                        ]
+                    } else {
+                        &["desk_all", "desk_enabled", "desk_disabled"]
+                    };
+                    crate::studio::parts::tabs(ui, l, keys, &mut c.category);
+                });
+            }
             let q = c.query.trim().to_lowercase();
-            ui.key((page, &q), |ui| {
+            ui.key((page, &q, c.category), |ui| {
                 ui.scroll().fill().px(20).pb(18).gap(10).children(|ui| {
                     let mut found = false;
                     for item in &c.items {
+                        if c.category != 0 && category(page, item) != c.category {
+                            continue;
+                        }
                         if !q.is_empty()
                             && !["name", "description", "target", "prompt", "path"]
                                 .iter()
@@ -795,7 +875,7 @@ impl Deck {
                                 ui.icon(symbol(page))
                                     .size(32)
                                     .text_color(t.muted_foreground);
-                                ui.text(l.t(if !q.is_empty() {
+                                ui.text(l.t(if !q.is_empty() || c.category != 0 {
                                     "manage_empty"
                                 } else {
                                     match page {
@@ -947,5 +1027,20 @@ impl Deck {
                 c.pending = None;
             }
         }
+    }
+}
+
+fn category(page: &str, item: &V) -> usize {
+    if page == MCP {
+        return if item["enabled"] == true { 1 } else { 2 };
+    }
+    if item["is_bundled"] == true || item["local_scope"] == "skill_builtin" {
+        1
+    } else if item["local_scope"] == "skill_project" || item["managed_scope"] == "project" {
+        2
+    } else if item["local_scope"] == "skill_global" || item["managed_scope"] == "global" {
+        3
+    } else {
+        4
     }
 }

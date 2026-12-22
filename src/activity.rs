@@ -53,6 +53,7 @@ pub(crate) enum Stream {
     Text,
     Thought,
     Tools,
+    Notice,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Part {
@@ -161,6 +162,10 @@ impl Activity {
         if let Some(last) = self.parts.last_mut()
             && last.stream == stream
             && last.range.end == start
+            && (stream != Stream::Tools
+                || start == 0
+                || (self.tools[start - 1].background_id().is_none()
+                    && self.tools[start].background_id().is_none()))
         {
             last.range.end = end;
         } else {
@@ -176,18 +181,62 @@ impl Activity {
         answer.push_str(chunk);
         self.record(Stream::Text, start, answer.len());
     }
+    // Keep the original answer and byte offsets on disk. Only suppress
+    // complete, recognized Jcode notices in the rendered transcript.
+    pub(crate) fn jcode_history_text(&mut self, answer: &mut String, chunk: &str) {
+        let mut pos = 0;
+        let mut fenced = false;
+        for (at, _) in chunk.match_indices("[Jcode: ") {
+            if at < pos || at > 0 && !chunk[..at].ends_with('\n') {
+                continue;
+            }
+            let prior = &chunk[pos..at];
+            for line in prior.lines() {
+                if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+                    fenced = !fenced;
+                }
+            }
+            self.text(answer, prior);
+            pos = at;
+            if !fenced && let Some((task, len)) = crate::background::legacy(&chunk[at..]) {
+                self.append(task);
+                let start = answer.len();
+                answer.push_str(&chunk[at..at + len]);
+                self.record(Stream::Notice, start, answer.len());
+                pos += len;
+            }
+        }
+        self.text(answer, &chunk[pos..]);
+    }
+
     pub fn think(&mut self, chunk: &str) {
         let start = self.thinking.len();
         self.thinking.push_str(chunk);
         self.record(Stream::Thought, start, self.thinking.len());
     }
+    pub(crate) fn copy_answer<'a>(&self, answer: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.parts.iter().any(|p| p.stream == Stream::Notice) && self.covers(answer) {
+            return std::borrow::Cow::Owned(
+                self.parts
+                    .iter()
+                    .filter(|p| p.stream == Stream::Text)
+                    .map(|p| &answer[p.range.clone()])
+                    .collect(),
+            );
+        }
+        std::borrow::Cow::Borrowed(answer)
+    }
     fn covers(&self, answer: &str) -> bool {
         let mut ends = [0; 3];
         for part in &self.parts {
-            let end = &mut ends[part.stream as usize];
+            let end = &mut ends[if part.stream == Stream::Notice {
+                0
+            } else {
+                part.stream as usize
+            }];
             if part.range.start != *end
                 || !match part.stream {
-                    Stream::Text => answer.get(part.range.clone()).is_some(),
+                    Stream::Text | Stream::Notice => answer.get(part.range.clone()).is_some(),
                     Stream::Thought => self.thinking.get(part.range.clone()).is_some(),
                     Stream::Tools => part.range.end <= self.tools.len(),
                 }
@@ -199,7 +248,45 @@ impl Activity {
         ends == [answer.len(), self.thinking.len(), self.tools.len()]
     }
 
+    pub(crate) fn append_native(&mut self, t: Tool) {
+        let task = if matches!(t.status, Status::Success | Status::Failed) {
+            let name = self
+                .tools
+                .iter()
+                .rev()
+                .find(|x| x.id == t.id)
+                .map_or(t.name.as_str(), |x| x.name.as_str());
+            crate::background::codewhale(name, &t.output)
+        } else {
+            None
+        };
+        self.append(t);
+        if let Some(task) = task {
+            self.append(task);
+        }
+    }
+
     pub fn append(&mut self, mut t: Tool) {
+        if t.background_id().is_some()
+            && let Some(previous) = self
+                .tools
+                .iter_mut()
+                .rev()
+                .find(|x| x.id == t.id && x.background_id().is_some())
+        {
+            if previous.status != Status::Running && t.status == Status::Running {
+                return;
+            }
+            previous.status = t.status;
+            previous.ms = t.ms.or(previous.ms);
+            if previous.target.is_empty() || t.background_id() == Some("runtime:wait") {
+                previous.target = t.target;
+            }
+            if !t.output.is_empty() {
+                previous.output = t.output;
+            }
+            return;
+        }
         // Native snapshots only have is_error and the original CodeWhale message.
         if t.status == Status::Failed
             && t.output.starts_with("Error: Tool '")
@@ -207,7 +294,7 @@ impl Activity {
         {
             t.status = Status::Denied;
         }
-        if t.status != Status::Running {
+        if t.status != Status::Running && t.background_id().is_none() {
             let found = self.tools.iter_mut().rev().find(|x| {
                 if t.id.is_empty() {
                     x.name == t.name && x.status == Status::Running
@@ -233,7 +320,7 @@ impl Activity {
     pub fn finish(&mut self, stopped: bool) {
         for x in &mut self.tools {
             if x.status == Status::Running {
-                x.status = if stopped {
+                x.status = if stopped && x.background_id().is_none() {
                     Status::Stopped
                 } else {
                     Status::Unknown
@@ -342,6 +429,32 @@ impl Activity {
             }
         }
     }
+    // A completed reply followed by an automatic todo continuation is
+    // still user-facing. Keep both replies outside the process disclosure.
+    fn reply_parts(&self, answer: &str) -> Vec<usize> {
+        let mut replies = Vec::new();
+        let mut last = None;
+        for (index, part) in self.parts.iter().enumerate() {
+            match part.stream {
+                Stream::Text if !answer[part.range.clone()].trim().is_empty() => last = Some(index),
+                Stream::Tools
+                    if self.tools[part.range.clone()]
+                        .iter()
+                        .any(|t| t.background_id() == Some("runtime:todo")) =>
+                {
+                    if let Some(i) = last.take() {
+                        replies.push(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(i) = last {
+            replies.push(i);
+        }
+        replies
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui<'_>,
@@ -370,15 +483,11 @@ impl Activity {
             }
             return;
         }
-        // Keep the final Markdown reply outside the disclosure. Earlier text
-        // belongs with the actions it introduced and keeps its original key.
-        let last = (ordered && matches!(phase, Phase::Completed(_)))
-            .then(|| {
-                self.parts.iter().rposition(|p| {
-                    p.stream == Stream::Text && !answer[p.range.clone()].trim().is_empty()
-                })
-            })
-            .flatten();
+        let replies = if ordered && matches!(phase, Phase::Completed(_)) {
+            self.reply_parts(answer)
+        } else {
+            Vec::new()
+        };
         if let Phase::Completed(duration_ms) = phase
             && !answer.trim().is_empty()
         {
@@ -386,16 +495,28 @@ impl Activity {
             let mut theme = ui.theme();
             theme.font_size_sm = 14.;
             theme.control_height_sm = 28.;
-            let trigger = ui.with_theme(theme, |ui| {
-                ui.button(label)
-                    .small()
-                    .ghost()
-                    .icon_end(if self.process_open {
-                        I::ChevronDown
-                    } else {
-                        I::ChevronRight
-                    })
-                    .response()
+            let trigger = ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let trigger = ui.with_theme(theme, |ui| {
+                    ui.button(label)
+                        .small()
+                        .ghost()
+                        .icon_end(if self.process_open {
+                            I::ChevronDown
+                        } else {
+                            I::ChevronRight
+                        })
+                        .response()
+                });
+                let summary = crate::background::summary(&self.tools, l);
+                if !summary.is_empty() {
+                    ui.text(&summary)
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&summary);
+                }
+                trigger
             });
             if trigger.clicked() {
                 self.process_open = !self.process_open;
@@ -405,7 +526,7 @@ impl Activity {
                 .restore_focus(&trigger)
                 .children(|ui, shown| {
                     ui.column().w_fill().gap(16).opacity(shown).children(|ui| {
-                        self.draw_process(ui, answer, style, (ordered, last), false, pictures);
+                        self.draw_process(ui, answer, style, (ordered, &replies), false, pictures);
                     });
                 });
         } else {
@@ -413,12 +534,12 @@ impl Activity {
                 ui,
                 answer,
                 style,
-                (ordered, last),
+                (ordered, &replies),
                 matches!(phase, Phase::Running),
                 pictures,
             );
         }
-        if let Some(index) = last {
+        for index in replies {
             ui.key(("activity", index), |ui| {
                 crate::markdown_view::chat(
                     ui,
@@ -426,7 +547,8 @@ impl Activity {
                     style,
                 );
             });
-        } else if !ordered && !answer.is_empty() {
+        }
+        if !ordered && !answer.is_empty() {
             crate::markdown_view::chat(ui, answer, style);
         }
     }
@@ -436,7 +558,7 @@ impl Activity {
         ui: &mut Ui<'_>,
         answer: &str,
         style: crate::fonts::ChatStyle,
-        (ordered, last): (bool, Option<usize>),
+        (ordered, replies): (bool, &[usize]),
         follow: bool,
         pictures: &mut Inline<'_>,
     ) {
@@ -444,10 +566,11 @@ impl Activity {
         if ordered {
             let count = self.parts.len();
             for (index, part) in self.parts.iter_mut().enumerate() {
-                if Some(index) == last {
+                if replies.binary_search(&index).is_ok() {
                     continue;
                 }
                 ui.key(("activity", index), |ui| match part.stream {
+                    Stream::Notice => {}
                     Stream::Text => {
                         let text = answer[part.range.clone()].trim_start_matches(['\r', '\n']);
                         if !text.trim().is_empty() {
@@ -559,6 +682,21 @@ fn tools(
     l: Lang,
     pictures: &mut Inline<'_>,
 ) {
+    if calls.iter().any(|t| t.background_id().is_some()) {
+        for (index, group) in calls
+            .chunk_by_mut(|a, b| a.background_id().is_none() && b.background_id().is_none())
+            .enumerate()
+        {
+            ui.key(("task-group", index), |ui| {
+                if group[0].background_id().is_some() {
+                    group[0].draw(ui, l);
+                } else {
+                    tools(ui, group, open, live, l, pictures)
+                }
+            });
+        }
+        return;
+    }
     ui.column().w_fill().gap(3).children(|ui| {
         let (symbol, title, active) = summary(calls, l);
         let trigger = heading(ui, symbol, &title, open, live && active);
@@ -878,7 +1016,7 @@ impl Tool {
             _ => Kind::Other,
         }
     }
-    fn elapsed(&self, l: Lang) -> Option<String> {
+    pub(crate) fn elapsed(&self, l: Lang) -> Option<String> {
         self.ms.map(|n| {
             if n >= 1000 {
                 format!("{:.1} {}", n as f64 / 1000., l.t("unit_sec"))
@@ -941,8 +1079,23 @@ impl Tool {
             Status::Running => (I::Clock, t.ring),
             _ => (self.kind().symbol(), t.muted_foreground),
         };
-        let title = self.description(l);
-        let mut info = self.name.clone();
+        let (title, mut info, symbol, color) = if let Some(id) = self.background_id() {
+            let runtime = id.starts_with("runtime:");
+            let info = if runtime {
+                l.t("bg_runtime").into()
+            } else {
+                format!("{} · {id}", l.t("bg_id"))
+            };
+            let (symbol, color) = match self.status {
+                _ if runtime => (I::Clock, t.muted_foreground),
+                Status::Success => (I::Check, t.success),
+                Status::Unknown => (I::Clock, t.muted_foreground),
+                _ => (symbol, color),
+            };
+            (crate::studio::inbox::name(self, l), info, symbol, color)
+        } else {
+            (self.description(l), self.name.clone(), symbol, color)
+        };
         if let Some(time) = self.elapsed(l) {
             info.push_str(&format!("  ·  {time}"));
         }
@@ -962,6 +1115,11 @@ impl Tool {
                 theme.foreground = color;
                 let trigger = ui.with_theme(theme, |ui| {
                     ui.button(&title)
+                        .aria_label(if self.background_id().is_some() {
+                            self.background_title(l)
+                        } else {
+                            title.clone()
+                        })
                         .icon(symbol)
                         .icon_only()
                         .ghost()
@@ -978,6 +1136,19 @@ impl Tool {
                     })
                     .w_fill()
                     .truncate();
+                if crate::studio::inbox::task(self) {
+                    if let Some(time) = self.elapsed(l) {
+                        ui.text(time).text_size(12).muted();
+                    }
+                    crate::studio::parts::status(ui, self.status, l);
+                    ui.icon(if self.open {
+                        I::ChevronDown
+                    } else {
+                        I::ChevronRight
+                    })
+                    .size(14)
+                    .text_color(t.muted_foreground);
+                }
                 trigger
             });
         if crate::hit(ui, row) || trigger.clicked() {
@@ -1031,6 +1202,21 @@ impl Tool {
                     });
             });
     }
+}
+
+#[test]
+fn automatic_continuation_keeps_each_finished_reply_visible() {
+    let mut a = Activity::default();
+    let mut answer = String::new();
+    a.text(&mut answer, "Working");
+    a.append(Tool::start("a".into(), "read".into(), Value::Null));
+    a.text(&mut answer, "Report");
+    a.append(crate::background::task("runtime:todo", "", Status::Success, "").unwrap());
+    a.text(&mut answer, "Checking");
+    a.append(Tool::start("b".into(), "read".into(), Value::Null));
+    a.text(&mut answer, "Conclusion");
+    a.finish(false);
+    assert_eq!(a.reply_parts(&answer), [2, 6]);
 }
 
 #[test]

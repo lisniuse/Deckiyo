@@ -72,6 +72,7 @@ pub struct Center {
     fixture: bool,
     current: &'static str,
     query: String,
+    category: usize,
     items: Vec<V>,
     error: String,
     edit: Option<editor::Editor>,
@@ -326,6 +327,7 @@ impl Center {
         self.items.clear();
         self.install_after_connect = false;
         self.query.clear();
+        self.category = 0;
         self.detail = None;
         self.pending = None;
         self.edit = None;
@@ -645,8 +647,10 @@ impl Deck {
                 let old = std::mem::replace(&mut self.data.exe, path);
                 if self.save_preferences() {
                     self.hub = Default::default();
-                    self.mode_override = None;
-                    self.data.model.clear();
+                    if self.agent().native() {
+                        self.mode_override = None;
+                        self.data.model.clear();
+                    }
                     self.center = Default::default();
                     self.probe();
                     if self.data.runtime_autostart {

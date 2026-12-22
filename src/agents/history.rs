@@ -2,11 +2,12 @@
 use super::transport::s;
 use super::*;
 use crate::activity::{Status, Tool, pretty};
+use crate::history::Revision;
 use crate::state::{Chat, Live, Turn};
 use serde_json::Value as V;
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     time::UNIX_EPOCH,
 };
 
@@ -22,29 +23,97 @@ pub(crate) fn home(a: Agent) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|h| h.join(folder)))
 }
+fn root(a: Agent) -> Option<PathBuf> {
+    Some(home(a)?.join(if a == Agent::Claude {
+        "projects"
+    } else {
+        "sessions"
+    }))
+}
+
 pub(crate) fn roots(settings: &Settings) -> Vec<(Agent, PathBuf)> {
     settings
         .import
         .iter()
         .filter(|a| !settings.disabled.contains(a))
-        .filter_map(|&a| {
-            Some((
-                a,
-                home(a)?.join(if a == Agent::Claude {
-                    "projects"
-                } else {
-                    "sessions"
-                }),
-            ))
-        })
+        .filter_map(|&a| Some((a, root(a)?)))
         .collect()
 }
+// A paginated Codex thread can have several physical rollout files. A
+// revert creates a new UUIDv7 segment suffixed to the original thread ID.
+// The older files remain on disk and supply only a bounded inherited prefix.
+type Segment = (String, PathBuf, fs::Metadata);
+#[derive(Default)]
+pub(crate) struct Rollouts(BTreeMap<String, Option<Segment>>);
+
+impl Rollouts {
+    fn scan(root: &Path, depth: usize) -> Self {
+        let mut index = Self::default();
+        walk(root, Agent::Codex, depth, &mut |key, path, meta| {
+            let stem = path.file_stem().and_then(|p| p.to_str()).unwrap_or("");
+            let thread = stem
+                .rsplit_once('_')
+                .and_then(|(name, version)| {
+                    let id = name.get(name.len().checked_sub(36)?..)?;
+                    (version == key && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'))
+                        .then_some(id)
+                })
+                .unwrap_or(key);
+            index
+                .0
+                .entry(key.to_owned())
+                .and_modify(|slot| *slot = None)
+                .or_insert_with(|| Some((thread.into(), path.into(), meta.clone())));
+        });
+        index
+    }
+
+    fn heads(&self, mut visit: impl FnMut(&str, &Path, &fs::Metadata)) {
+        let mut heads = BTreeMap::new();
+        for (key, row) in &self.0 {
+            let Some((thread, path, meta)) = row else {
+                continue;
+            };
+            // BTreeMap order is generation order for UUIDv7 segment IDs.
+            // A versioned head always supersedes an unsuffixed legacy file.
+            if key != thread || !heads.contains_key(thread) {
+                heads.insert(thread, (path, meta));
+            }
+        }
+        for (thread, (path, meta)) in heads {
+            visit(thread, path, meta);
+        }
+    }
+}
+
+pub(crate) fn visit_indexed(
+    root: &Path,
+    agent: Agent,
+    depth: usize,
+    f: &mut impl FnMut(&str, &Path, &fs::Metadata, Option<&Rollouts>),
+) {
+    if agent == Agent::Codex {
+        let index = Rollouts::scan(root, depth);
+        index.heads(|id, path, meta| f(id, path, meta, Some(&index)));
+    } else {
+        walk(root, agent, depth, &mut |id, path, meta| {
+            f(id, path, meta, None)
+        });
+    }
+}
+
 pub(crate) fn visit(
     root: &Path,
     agent: Agent,
     depth: usize,
     f: &mut impl FnMut(&str, &Path, &fs::Metadata),
 ) {
+    visit_indexed(root, agent, depth, &mut |id, path, meta, _| {
+        f(id, path, meta)
+    });
+}
+
+fn walk(root: &Path, agent: Agent, depth: usize, f: &mut impl FnMut(&str, &Path, &fs::Metadata)) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -53,8 +122,15 @@ pub(crate) fn visit(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                continue;
+            }
+        }
         if meta.is_dir() && depth > 0 && entry.file_name() != "subagents" {
-            visit(&path, agent, depth - 1, f);
+            walk(&path, agent, depth - 1, f);
             continue;
         }
         if !meta.is_file()
@@ -88,6 +164,34 @@ pub(crate) fn visit(
         }
     }
 }
+fn visible(b: &V) -> bool {
+    b["redacted"] != true && !matches!(s(b, "visibility"), "internal" | "hidden" | "private")
+}
+
+// A native log is not a trusted file picker. Keep the turn and image count,
+// without copying base64 or turning paths supplied by an agent into links.
+fn user_content(content: &V) -> String {
+    let images = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| {
+            visible(b)
+                && matches!(
+                    s(b, "type"),
+                    "image"
+                        | "Image"
+                        | "image_url"
+                        | "input_image"
+                        | "local_image"
+                        | "localImage"
+                        | "LocalImage"
+                )
+        })
+        .count();
+    crate::history::image_prompt(text(content), images)
+}
+
 fn text(content: &V) -> String {
     if let Some(s) = content.as_str() {
         return s.to_owned();
@@ -97,15 +201,48 @@ fn text(content: &V) -> String {
         .into_iter()
         .flatten()
         .filter(|b| {
-            matches!(
-                b["type"].as_str(),
-                Some("text" | "Text" | "input_text" | "output_text")
-            )
+            visible(b)
+                && matches!(
+                    b["type"].as_str(),
+                    Some("text" | "Text" | "input_text" | "output_text")
+                )
         })
         .filter_map(|b| b["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
 }
+// Jcode persists auto-pokes as user-role text, without a display_role.
+// Match only its complete reminder envelope. Do not suppress
+// arbitrary XML, quoted examples, mixed content or prompts in other CLIs.
+fn jcode_continuation(msg: &V) -> Option<String> {
+    if msg["role"] != "user" || !msg["display_role"].is_null() {
+        return None;
+    }
+    let raw = match &msg["content"] {
+        V::String(body) => body.as_str(),
+        V::Array(blocks) => match blocks.as_slice() {
+            [b] if matches!(s(b, "type"), "text" | "Text") => b["text"].as_str()?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut lines = raw.trim().lines();
+    if lines.next()?.trim() != "<system-reminder>"
+        || lines.next()?.trim() != "Automated continuation from Jcode, not a message from the user."
+        || lines.next_back()?.trim() != "</system-reminder>"
+    {
+        return None;
+    }
+    let body = lines.next()?.trim();
+    if body.is_empty()
+        || body.contains("</system-reminder>")
+        || lines.any(|l| l.contains("</system-reminder>"))
+    {
+        return None;
+    }
+    Some(crate::history::fingerprint(raw))
+}
+
 #[derive(Default)]
 struct Transcript {
     cwd: PathBuf,
@@ -146,6 +283,28 @@ impl Transcript {
             _ => {}
         }
     }
+    fn jcode_message(&mut self, msg: &V) {
+        if msg["display_role"]
+            .as_str()
+            .is_some_and(|r| !matches!(r, "user" | "assistant"))
+        {
+            return;
+        }
+        if let Some(digest) = jcode_continuation(msg) {
+            if let Some(turn) = self.turns.last_mut() {
+                turn.runtime_splits.push(digest);
+                if self.details
+                    && let Some(notice) =
+                        crate::background::task("runtime:todo", "", Status::Success, "")
+                {
+                    turn.activity.append(notice);
+                }
+            }
+            return;
+        }
+        self.message(msg);
+    }
+
     fn message(&mut self, msg: &V) {
         if let Some(m) = msg["model"].as_str().filter(|s| !s.starts_with('<')) {
             self.model = m.into();
@@ -159,12 +318,10 @@ impl Transcript {
             return;
         };
         if role == "user" && !blocks.iter().any(|b| b["type"] == "tool_result") {
-            self.add("user", text(&msg["content"]));
+            self.add("user", user_content(&msg["content"]));
         }
         for b in blocks {
-            if b["redacted"] == true
-                || matches!(s(b, "visibility"), "internal" | "hidden" | "private")
-            {
+            if !visible(b) {
                 continue;
             }
             match s(b, "type") {
@@ -235,6 +392,14 @@ impl Transcript {
     }
     fn codex_tool(&mut self, item: &V) {
         let kind = s(item, "type");
+        if matches!(kind, "CollabAgentToolCall" | "collabAgentToolCall")
+            && self.details
+            && let Some(turn) = self.turns.last_mut()
+        {
+            for task in crate::background::codex_agents(item) {
+                turn.activity.append(task);
+            }
+        }
         let name = match kind {
             "CommandExecution" | "commandExecution" | "exec_command_end" => "exec_command",
             "FileChange" | "fileChange" | "patch_apply_end" => "apply_patch",
@@ -304,6 +469,14 @@ impl Transcript {
             {
                 return Some(());
             }
+            if kind == "system"
+                && self.details
+                && row["sessionId"] == id
+                && let Some(task) = crate::background::claude(row)
+                && let Some(turn) = self.turns.last_mut()
+            {
+                turn.activity.append(task);
+            }
             if let Some(t) = row["customTitle"].as_str() {
                 self.title = t.into()
             }
@@ -351,13 +524,21 @@ impl Transcript {
                 "item_completed" => {
                     let item = &p["item"];
                     match item["type"].as_str().unwrap_or_default() {
-                        "UserMessage" => self.add("user", text(&item["content"])),
+                        "UserMessage" => self.add("user", user_content(&item["content"])),
                         "AgentMessage" => self.add("assistant", text(&item["content"])),
                         _ => self.codex_tool(item),
                     }
                 }
                 "user_message" => {
-                    self.add("user", p["message"].as_str().unwrap_or_default().into())
+                    let images = ["images", "local_images", "localImages"]
+                        .iter()
+                        .filter_map(|key| p[*key].as_array())
+                        .map(Vec::len)
+                        .sum();
+                    self.add(
+                        "user",
+                        crate::history::image_prompt(s(p, "message").into(), images),
+                    )
                 }
                 "agent_message" => self.add(
                     "assistant",
@@ -383,12 +564,129 @@ pub(crate) fn parse(
     meta: &fs::Metadata,
     details: bool,
 ) -> Option<Chat> {
+    parse_indexed(a, id, path, meta, details, None)
+}
+
+pub(crate) fn parse_indexed(
+    a: Agent,
+    id: &str,
+    path: &Path,
+    meta: &fs::Metadata,
+    details: bool,
+    index: Option<&Rollouts>,
+) -> Option<Chat> {
+    read_transcript(a, id, path, meta, details, index).map(|(chat, _)| chat)
+}
+
+// Follow only UUID references already indexed under the same sessions tree.
+// Each edge restricts both bytes and ordinals. Never follow a path from JSON.
+fn codex_rows(
+    head: &Path,
+    id: &str,
+    catalog: Option<&Rollouts>,
+    mut visit: impl FnMut(&str, &V) -> Option<()>,
+) -> Option<()> {
+    let mut deferred = None;
+    let mut segments = vec![];
+    let mut path = head.to_owned();
+    let mut thread = id.to_owned();
+    let mut limits = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        if !seen.insert(path.clone()) || seen.len() > 64 {
+            return None;
+        }
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let (bytes, ordinal) = limits.unwrap_or((meta.len(), u64::MAX));
+        if bytes == 0 || bytes > meta.len() {
+            return None;
+        }
+        let mut reader = BufReader::new(fs::File::open(&path).ok()?.take(bytes));
+        let mut first = Vec::new();
+        reader
+            .by_ref()
+            .take(8 * 1024 * 1024)
+            .read_until(b'\n', &mut first)
+            .ok()?;
+        let row: V = serde_json::from_slice(&first).ok()?;
+        let p = &row["payload"];
+        if row["type"] != "session_meta" || p["id"] != thread || !p["source"]["subagent"].is_null()
+        {
+            return None;
+        }
+        let base = &p["history_base"];
+        let next = if base.is_null() {
+            None
+        } else {
+            let key = base["thread_id"].as_str()?;
+            let end = base["end_ordinal_exclusive"].as_u64()?.min(ordinal);
+            let byte_end = base["end_byte_offset"].as_u64()?;
+            let index = catalog.unwrap_or_else(|| {
+                deferred.get_or_insert_with(|| {
+                    let root = head
+                        .ancestors()
+                        .find(|p| p.file_name().is_some_and(|s| s == "sessions"))
+                        .or_else(|| head.parent())
+                        .unwrap_or(head);
+                    Rollouts::scan(root, 4)
+                })
+            });
+            let (source, file, _) = index.0.get(key)?.as_ref()?;
+            if source != &thread && p["forked_from_id"].as_str() != Some(source.as_str()) {
+                return None;
+            }
+            Some((source.clone(), file.clone(), (byte_end, end)))
+        };
+        segments.push((thread, row, reader, ordinal));
+        let Some((source, file, cutoff)) = next else {
+            break;
+        };
+        thread = source;
+        path = file;
+        limits = Some(cutoff);
+    }
+    for (source, row, reader, ordinal) in segments.into_iter().rev() {
+        visit(&source, &row)?;
+        for line in reader.split(b'\n') {
+            let line = line.ok()?;
+            if line.is_empty() || line.len() > 32 * 1024 * 1024 {
+                continue;
+            }
+            if let Ok(event) = serde_json::from_slice::<V>(&line) {
+                if ordinal != u64::MAX && event["ordinal"].as_u64()? >= ordinal {
+                    break;
+                }
+                visit(&source, &event)?;
+            }
+        }
+    }
+    Some(())
+}
+
+fn read_transcript(
+    a: Agent,
+    id: &str,
+    path: &Path,
+    meta: &fs::Metadata,
+    details: bool,
+    index: Option<&Rollouts>,
+) -> Option<(Chat, Option<u64>)> {
+    let mut latest_input = None;
+    let mut note_input = |row: &V| {
+        latest_input = row["timestamp"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .and_then(|t| u64::try_from(t.timestamp_millis()).ok());
+    };
     let mut t = Transcript {
         details,
         ..Default::default()
     };
-    let reader = BufReader::new(fs::File::open(path).ok()?);
     if a == Agent::Jcode {
+        let reader = BufReader::new(fs::File::open(path).ok()?);
         if meta.len() > 128 * 1024 * 1024 {
             return None;
         }
@@ -400,21 +698,35 @@ pub(crate) fn parse(
         t.title = snap["title"].as_str().unwrap_or_default().into();
         t.model = snap["model"].as_str().unwrap_or_default().into();
         for msg in snap["messages"].as_array()? {
-            if msg["display_role"]
-                .as_str()
-                .is_none_or(|r| matches!(r, "user" | "assistant"))
-            {
-                t.message(msg)
+            let before = t.turns.len();
+            t.jcode_message(msg);
+            if t.turns.len() > before {
+                note_input(msg);
             }
         }
     } else {
-        for line in reader.split(b'\n') {
-            let line = line.ok()?;
-            if line.is_empty() || line.len() > 16 * 1024 * 1024 {
-                continue;
+        let mut visit = |source: &str, row: &V| {
+            let before = t.turns.len();
+            t.line(a, source, row)?;
+            if t.turns.len() > before {
+                note_input(row);
+            } else if t.turns.len() < before {
+                note_input(&V::Null);
             }
-            if let Ok(row) = serde_json::from_slice(&line) {
-                t.line(a, id, &row)?
+            Some(())
+        };
+        if a == Agent::Codex {
+            codex_rows(path, id, index, &mut visit)?;
+        } else {
+            let reader = BufReader::new(fs::File::open(path).ok()?);
+            for line in reader.split(b'\n') {
+                let line = line.ok()?;
+                if line.is_empty() || line.len() > 32 * 1024 * 1024 {
+                    continue;
+                }
+                if let Ok(row) = serde_json::from_slice(&line) {
+                    visit(id, &row)?;
+                }
             }
         }
     }
@@ -433,7 +745,7 @@ pub(crate) fn parse(
     } else {
         &t.title
     };
-    Some(Chat {
+    let chat = Chat {
         agent: a,
         live: Live::default(),
         title: crate::short(title, 55),
@@ -449,14 +761,190 @@ pub(crate) fn parse(
         local_pin: false,
         provider: String::new(),
         external: true,
+    };
+    Some((chat, latest_input))
+}
+
+// No directory scan at send time. Most imported chats already have a trusted
+// transcript path and a revision from the history cache.
+pub(crate) struct RecallHint {
+    path: Option<PathBuf>,
+    revision: Option<Revision>,
+    expected: usize,
+}
+
+pub(crate) fn recall_hint(
+    chat: &Chat,
+    withdrawn: &BTreeMap<String, BTreeMap<usize, String>>,
+) -> Option<RecallHint> {
+    if !matches!(chat.agent, Agent::Claude | Agent::Codex | Agent::Jcode) {
+        return None;
+    }
+    let hidden = withdrawn
+        .get(chat.session.as_ref()?)
+        .map_or(0, BTreeMap::len);
+    Some(RecallHint {
+        path: chat.live.transcript.clone(),
+        revision: chat.live.revision,
+        expected: chat.turns.len() + hidden,
     })
 }
 
-// Keep only timing/status and answer offsets when a native transcript can
-// supply details. ACP has no portable history file, so retain a bounded,
-// redacted excerpt there. Never serialize private reasoning or UI state.
-#[derive(Serialize, Deserialize)]
+pub(crate) struct Checkpoint {
+    started: u64,
+    expected: usize,
+    before: Option<(PathBuf, Revision)>,
+}
+
+impl RecallHint {
+    pub(crate) fn checkpoint(self, req: &Request, agent: Agent) -> Checkpoint {
+        if req.temporary {
+            return Checkpoint {
+                started: 0,
+                expected: 0,
+                before: None,
+            };
+        }
+        let session = req.session.as_deref().and_then(|key| agent.raw(key));
+        self.before_send(agent, session, &req.cwd)
+    }
+
+    fn before_send(self, agent: Agent, id: Option<&str>, cwd: &Path) -> Checkpoint {
+        let mut expected = self.expected;
+        let path = self.path.or_else(|| {
+            // Jcode also has a direct lookup for desktop sessions not yet indexed.
+            let name = id?;
+            if agent != Agent::Jcode
+                || !name.starts_with("session_")
+                || !name
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+            {
+                return None;
+            }
+            Some(root(agent)?.join(format!("{name}.json")))
+        });
+        let before = path.and_then(|path| {
+            let meta = fs::symlink_metadata(&path).ok()?;
+            let current = Revision::from(&meta)?;
+            if Some(current) != self.revision {
+                // A CLI may have appended one or more turns since the last
+                // import. Count them from this file only, on the job worker.
+                let chat = parse(agent, id?, &path, &meta, false)?;
+                if crate::history::identity(cwd) != crate::history::identity(&chat.cwd) {
+                    return None;
+                }
+                expected = chat.turns.len();
+            }
+            Some((path, current))
+        });
+        Checkpoint {
+            started: crate::history::now(),
+            expected,
+            before,
+        }
+    }
+}
+
+impl Checkpoint {
+    fn confirms(&self, path: &Path, now: Revision, index: usize, timestamp: Option<u64>) -> bool {
+        if let Some((source, old)) = &self.before {
+            return path == source && now != *old && index == self.expected;
+        }
+        // A newly resumed desktop chat may not have an indexed file yet.
+        // A timestamp on the user message is stronger than the file mtime:
+        // a pending tool result can update an unrelated earlier request.
+        timestamp.is_some_and(|ms| ms > self.started && ms <= crate::history::now())
+    }
+}
+
+// Called on the worker after the backend has stopped. Only an existing
+// session can have a prior turn to preserve. First-turn recalls hide the
+// whole newly assigned ID in Deck::poll.
+pub(crate) fn interrupted(
+    req: &Request,
+    launch: &Launch,
+    checkpoint: Option<Checkpoint>,
+) -> Option<(String, usize)> {
+    let checkpoint = checkpoint?;
+    if req.temporary {
+        return None;
+    }
+    let agent = launch.agent;
+    let session = req.session.as_ref()?;
+    let id = agent.raw(session)?;
+    let root = root(agent)?;
+    let prompt = crate::history::image_prompt(req.prompt.clone(), launch.images.len());
+    let index = interrupted_at(&root, agent, id, &req.cwd, &prompt, &checkpoint)?;
+    Some((session.clone(), index))
+}
+
+fn interrupted_at(
+    root: &Path,
+    agent: Agent,
+    id: &str,
+    cwd: &Path,
+    prompt: &str,
+    checkpoint: &Checkpoint,
+) -> Option<usize> {
+    let mut paths = vec![];
+    let mut last_read = None;
+    for delay in [0, 55, 115] {
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        if paths.is_empty() {
+            visit(root, agent, 4, &mut |candidate, path, _| {
+                if candidate == id {
+                    paths.push(path.to_owned());
+                }
+            });
+        }
+        // Never pick between two transcripts that claim the same ID.
+        let path = match paths.as_slice() {
+            [] => continue,
+            [path] => path,
+            _ => return None,
+        };
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            return None;
+        }
+        let revision = Revision::from(&meta)?;
+        if last_read == Some(revision)
+            || checkpoint
+                .before
+                .as_ref()
+                .is_some_and(|(_, old)| *old == revision)
+        {
+            continue;
+        }
+        last_read = Some(revision);
+        let Some((chat, timestamp)) = read_transcript(agent, id, path, &meta, false, None) else {
+            continue;
+        };
+        let index = chat.turns.len().checked_sub(1)?;
+        if checkpoint.confirms(path, revision, index, timestamp)
+            && crate::history::identity(&chat.cwd) == crate::history::identity(cwd)
+            && chat.turns[index].prompt.trim() == prompt.trim()
+        {
+            return Some(index);
+        }
+    }
+    None
+}
+
+// Ordinary calls can be hydrated from the native transcript. Background
+// notices and ACP have no portable log, so keep bounded, redacted excerpts.
+// Never serialize private reasoning or UI state.
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SavedCall {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    task_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    task_title: String,
     offset: usize,
     status: Status,
     ms: Option<u64>,
@@ -469,7 +957,7 @@ impl Turn {
     pub(crate) fn save_calls(&mut self, agent: Agent) {
         use crate::activity::Stream;
         let mut offset = 0;
-        let mut available = if agent == Agent::Acp { 32_768 } else { 0 };
+        let mut available = 32_768;
         let mut excerpt = |text: &str| {
             if available == 0 {
                 return String::new();
@@ -483,25 +971,41 @@ impl Turn {
         self.calls.clear();
         for part in &self.activity.parts {
             match part.stream {
-                Stream::Text => offset = part.range.end,
+                Stream::Text | Stream::Notice => offset = part.range.end,
                 Stream::Thought => {}
                 Stream::Tools => {
                     for tool in &self.activity.tools[part.range.clone()] {
                         self.tools.push(tool.name.clone());
+                        let task = tool.background_id().is_some();
                         self.calls.push(SavedCall {
+                            task_id: if task { tool.id.clone() } else { String::new() },
+                            task_title: if task {
+                                tool.target.clone()
+                            } else {
+                                String::new()
+                            },
                             offset,
                             status: tool.status,
                             ms: tool.ms,
-                            input: excerpt(&tool.input),
-                            output: excerpt(&tool.output),
+                            input: if agent == Agent::Acp {
+                                excerpt(&tool.input)
+                            } else {
+                                String::new()
+                            },
+                            output: if task || agent == Agent::Acp {
+                                excerpt(&tool.output)
+                            } else {
+                                String::new()
+                            },
                         });
                     }
                 }
             }
         }
     }
-    pub(crate) fn restore_calls(&mut self) {
-        if self.calls.is_empty() || self.calls.len() != self.tools.len() {
+    pub(crate) fn restore_calls(&mut self, agent: Agent) {
+        let legacy = agent == Agent::Jcode && self.answer.contains("[Jcode: ");
+        if self.calls.is_empty() && !legacy || self.calls.len() != self.tools.len() {
             return;
         }
         let mut answer = String::new();
@@ -510,8 +1014,14 @@ impl Turn {
             let Some(text) = self.answer.get(answer.len()..call.offset) else {
                 return;
             };
-            activity.text(&mut answer, text);
+            if legacy {
+                activity.jcode_history_text(&mut answer, text);
+            } else {
+                activity.text(&mut answer, text);
+            }
             activity.append(Tool {
+                id: call.task_id.clone(),
+                target: call.task_title.clone(),
                 name: name.clone(),
                 status: call.status,
                 ms: call.ms,
@@ -526,7 +1036,12 @@ impl Turn {
             });
         }
         let rest = &self.answer[answer.len()..];
-        activity.text(&mut answer, rest);
+        if legacy {
+            activity.jcode_history_text(&mut answer, rest);
+            activity.finish(false);
+        } else {
+            activity.text(&mut answer, rest);
+        }
         self.activity = activity;
     }
 }
@@ -535,6 +1050,391 @@ impl Turn {
 mod tests {
     use super::*;
     use serde_json::json;
+    const POKE: &str = "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 1 incomplete todo. Keep working on them.\nActionable todos:\n- \"Check docs\"\n</system-reminder>";
+
+    #[test]
+    fn jcode_poke_keeps_the_original_turn_across_summary_details_and_cache_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session_example.json");
+        let id = "session_example";
+        let snap = json!({"id":id,"working_dir":dir.path(),"messages":[
+            {"role":"user","content":[{"type":"text","text":"Inspect"}]},
+            {"role":"assistant","content":"First reply"},
+            {"role":"user","content":[{"type":"text","text":POKE}]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"r","name":"read","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"r","content":"sample"}]},
+            {"role":"assistant","content":"Follow-up"},
+            {"role":"user","content":"Next question"},
+            {"role":"assistant","content":"Second reply"}
+        ]});
+        fs::write(&path, snap.to_string()).unwrap();
+        let load =
+            |details| parse(Agent::Jcode, id, &path, &path.metadata().unwrap(), details).unwrap();
+        for full in [false, true] {
+            let c = load(full);
+            assert_eq!(c.turns.len(), 2);
+            assert_eq!(c.turns[0].prompt, "Inspect");
+            assert_eq!(c.turns[0].answer, "First reply\n\nFollow-up");
+            assert_eq!(c.turns[1].prompt, "Next question");
+            assert_eq!(
+                c.turns[0].runtime_splits,
+                [crate::history::fingerprint(POKE)]
+            );
+            if full {
+                assert_eq!(
+                    c.turns[0].activity.tools[0].background_id(),
+                    Some("runtime:todo")
+                );
+                assert_eq!(c.turns[0].activity.tools[1].output, "sample");
+            }
+        }
+        let mut app = Deck::new();
+        let mut old = load(false);
+        old.external = false;
+        old.turns[0].answer = "First reply".into();
+        old.turns[0].tools.clear();
+        old.turns.insert(
+            1,
+            Turn {
+                imported: true,
+                prompt: POKE.into(),
+                answer: "Follow-up".into(),
+                tools: vec!["read".into()],
+                ..Default::default()
+            },
+        );
+        app.data.chats.push(old);
+        app.merge_history(vec![load(false)]);
+        assert_eq!(app.data.chats[0].turns.len(), 2);
+        assert_eq!(
+            app.data.chats[0].turns[0].answer,
+            "First reply\n\nFollow-up"
+        );
+        assert_eq!(app.data.chats[0].turns[1].prompt, "Next question");
+    }
+
+    #[test]
+    fn jcode_poke_does_not_filter_user_examples_or_other_agents() {
+        let mut t = Transcript::default();
+        let exact = json!({"role":"user","content":POKE});
+        t.jcode_message(&exact);
+        assert!(t.turns.is_empty());
+        for message in [
+            json!({"role":"user","content":"<system-reminder>\nHello\n</system-reminder>"}),
+            json!({"role":"user","content":format!("Explain this: {POKE}")}),
+            json!({"role":"user","content":format!("{POKE}\nMore user text")}),
+            json!({"role":"user","content":[{"type":"text","text":POKE},{"type":"text","text":"Explain"}]}),
+            json!({"role":"user","display_role":"user","content":POKE}),
+        ] {
+            t.jcode_message(&message);
+        }
+        t.message(&exact);
+        assert_eq!(t.turns.len(), 6);
+        t.jcode_message(&json!({"role":"user","content":POKE.replace('\n',"\r\n")}));
+        assert_eq!(t.turns.len(), 6);
+        t.jcode_message(&json!({"role":"assistant","content":POKE}));
+        assert_eq!(t.turns[5].answer, POKE);
+    }
+
+    #[test]
+    fn image_turns_keep_their_own_answers_without_importing_links_or_hidden_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.json");
+        let id = "session_images";
+        let messages = json!([
+            {"role":"user","content":[
+                {"type":"image","source":{"data":"never copy this"}},
+                {"type":"text","text":"private","visibility":"hidden"},
+                {"type":"image","redacted":true}
+            ]},
+            {"role":"assistant","content":"first"},
+            {"role":"user","content":[
+                {"type":"image_url","url":"file:///external.png"},
+                {"type":"Image","path":"external.png"}
+            ]},
+            {"role":"assistant","content":"second"}
+        ]);
+        for agent in [Agent::Claude, Agent::Jcode, Agent::Codex] {
+            let lines = match agent {
+                Agent::Jcode => json!({"id":id,"working_dir":dir.path(),"messages":messages}).to_string(),
+                Agent::Claude => messages.as_array().unwrap().iter().map(|msg|
+                    json!({"sessionId":id,"cwd":dir.path(),"type":msg["role"],"message":msg}).to_string()
+                ).collect::<Vec<_>>().join("\n"),
+                Agent::Codex => [
+                    json!({"type":"session_meta","payload":{"id":id,"cwd":dir.path()}}),
+                    json!({"type":"event_msg","payload":{"type":"user_message","message":"","local_images":["external.png"]}}),
+                    json!({"type":"event_msg","payload":{"type":"agent_message","message":"first"}}),
+                    json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[
+                        {"type":"localImage","path":"external.png"},{"type":"input_image","url":"private"}]}}}),
+                    json!({"type":"event_msg","payload":{"type":"agent_message","message":"second"}})
+                ].iter().map(V::to_string).collect::<Vec<_>>().join("\n"),
+                _ => unreachable!(),
+            };
+            fs::write(&file, lines).unwrap();
+            for details in [false, true] {
+                let chat = parse(agent, id, &file, &file.metadata().unwrap(), details).unwrap();
+                assert_eq!(chat.turns.len(), 2);
+                assert_eq!(chat.turns[0].prompt, "🖼");
+                assert_eq!(chat.turns[0].answer, "first");
+                assert_eq!(chat.turns[1].prompt, "🖼 ×2");
+                assert_eq!(chat.turns[1].answer, "second");
+                assert!(chat.turns.iter().all(|t| t.attachments.is_empty()));
+                assert!(
+                    !serde_json::to_string(&chat)
+                        .unwrap()
+                        .contains("external.png")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_recall_filters_only_confirmed_native_occurrences() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path();
+        let id = "session_recall";
+        let agent = Agent::Jcode;
+        let session = agent.key(id);
+        let path = cwd.join(format!("{id}.json"));
+        let write = |count: usize| {
+            let mut messages = vec![];
+            for index in 0..count {
+                messages.push(json!({"role":"user","content":"repeat"}));
+                messages.push(json!({"role":"assistant","content":format!("answer {index}")}));
+            }
+            fs::write(
+                &path,
+                json!({"id":id,"working_dir":cwd,"messages":messages}).to_string(),
+            )
+            .unwrap();
+        };
+        let mut withdrawn = BTreeMap::new();
+        let turn = Turn {
+            prompt: "repeat".into(),
+            ..Default::default()
+        };
+        write(1);
+        let mut chat = parse(agent, id, &path, &path.metadata().unwrap(), false).unwrap();
+        chat.live.transcript = Some(path.clone());
+        chat.live.revision = Revision::from(&path.metadata().unwrap());
+        for count in [1, 2, 2, 3] {
+            let checkpoint =
+                recall_hint(&chat, &withdrawn)
+                    .unwrap()
+                    .before_send(agent, Some(id), cwd);
+            write(count);
+            if let Some(index) = interrupted_at(cwd, agent, id, cwd, "repeat", &checkpoint) {
+                crate::history::record_withdrawn(
+                    &mut withdrawn,
+                    session.clone(),
+                    index,
+                    agent,
+                    1,
+                    &turn,
+                );
+            }
+            assert_eq!(withdrawn.get(&session).map_or(0, BTreeMap::len), count - 1);
+        }
+        let checkpoint = recall_hint(&chat, &withdrawn)
+            .unwrap()
+            .before_send(agent, Some(id), cwd);
+        write(4);
+        for details in [false, true] {
+            let mut chat = parse(agent, id, &path, &path.metadata().unwrap(), details).unwrap();
+            crate::history::remove_withdrawn(&mut chat, &withdrawn);
+            assert_eq!(chat.turns.len(), 2);
+            assert_eq!(chat.turns[0].answer, "answer 0");
+            assert_eq!(chat.turns[1].answer, "answer 3");
+        }
+        assert!(
+            interrupted_at(cwd, agent, id, &cwd.join("other"), "repeat", &checkpoint).is_none()
+        );
+        assert!(interrupted_at(cwd, agent, id, cwd, "different", &checkpoint).is_none());
+        let other = cwd.join("nested");
+        fs::create_dir(&other).unwrap();
+        fs::copy(&path, other.join(path.file_name().unwrap())).unwrap();
+        assert!(interrupted_at(cwd, agent, id, cwd, "repeat", &checkpoint).is_none());
+    }
+
+    #[test]
+    fn an_intervening_cli_turn_is_kept_even_when_the_recalled_prompt_is_identical() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path();
+        let id = "abcd1234-ef12-3456-7890-000000012345";
+        let path = cwd.join(format!("{id}.jsonl"));
+        let agent = Agent::Claude;
+        let write = |answers: &[&str]| {
+            let mut lines = String::new();
+            for &answer in answers {
+                for (role, content) in [("user", "repeat"), ("assistant", answer)] {
+                    lines.push_str(&json!({"sessionId":id,"cwd":cwd,"type":role,"message":{"role":role,"content":content}}).to_string());
+                    lines.push('\n');
+                }
+            }
+            fs::write(&path, lines).unwrap();
+        };
+        write(&["first"]);
+        let mut local = parse(agent, id, &path, &path.metadata().unwrap(), false).unwrap();
+        local.live.transcript = Some(path.clone());
+        local.live.revision = Revision::from(&path.metadata().unwrap());
+        local.external = false;
+        let mut app = Deck::new();
+        write(&["first", "from CLI"]);
+        let checkpoint = recall_hint(&local, &app.data.withdrawn)
+            .unwrap()
+            .before_send(agent, Some(id), cwd);
+        assert_eq!(checkpoint.expected, 2);
+        assert_eq!(
+            interrupted_at(cwd, agent, id, cwd, "repeat", &checkpoint),
+            None
+        );
+        write(&["first", "from CLI", "recalled"]);
+        let index = interrupted_at(cwd, agent, id, cwd, "repeat", &checkpoint).unwrap();
+        assert_eq!(index, 2);
+        crate::history::record_withdrawn(
+            &mut app.data.withdrawn,
+            agent.key(id),
+            index,
+            agent,
+            local.turns.len(),
+            &local.turns[0],
+        );
+        app.data.chats.push(local);
+        write(&["first", "from CLI", "recalled", "sent again"]);
+        let imported = parse(agent, id, &path, &path.metadata().unwrap(), false).unwrap();
+        app.merge_history(vec![imported]);
+        let answers = app.data.chats[0]
+            .turns
+            .iter()
+            .map(|t| t.answer.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(answers, ["first", "from CLI", "sent again"]);
+    }
+
+    #[test]
+    fn unindexed_session_requires_a_recent_user_event_not_just_a_file_change() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path();
+        let id = "abcd1234-ef12-3456-7890-000000012345";
+        let file = cwd.join(format!("rollout-{id}.jsonl"));
+        let since = 1_600_000_000_000_u64;
+        let checkpoint = Checkpoint {
+            started: since,
+            expected: 1,
+            before: None,
+        };
+        let stamp = |n: u64| {
+            chrono::DateTime::from_timestamp_millis(n as i64)
+                .unwrap()
+                .to_rfc3339()
+        };
+        for (input_time, expected) in [
+            (stamp(since - 1), None),
+            ("".to_string(), None),
+            (stamp(since + 1), Some(2)),
+        ] {
+            let rows = [
+                json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":"first"}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":"second"}}),
+                json!({"type":"event_msg","timestamp":input_time,"payload":{"type":"user_message","message":"third"}}),
+                json!({"type":"event_msg","timestamp":stamp(since+2),"payload":{"type":"agent_message","message":"answer"}}),
+            ];
+            fs::write(
+                &file,
+                rows.iter().map(V::to_string).collect::<Vec<_>>().join("\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                interrupted_at(cwd, Agent::Codex, id, cwd, "third", &checkpoint),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn paginated_codex_rollouts_restore_only_the_live_prefix_across_repeated_reverts_and_forks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("sessions");
+        let other = root.join("2026/12/22");
+        fs::create_dir_all(&other).unwrap();
+        let id = "01a29bea-edcc-7340-b5ef-d65397b57763";
+        let fork = "01a29bea-f1e2-7083-8631-c9cfb1d47e24";
+        let seg1 = "01a29bea-f05a-7731-9412-70acb8338a37";
+        let seg2 = "01a29bea-f20b-7593-a26b-2b4052404305";
+        let row = |n: u64, text: &str| {
+            format!(
+                "{}\n",
+                json!({"ordinal":n,"type":"event_msg","payload":{"type":"user_message","message":text}})
+            )
+        };
+        let header = |thread: &str, from: Option<&str>, base: V| {
+            format!(
+                "{}\n",
+                json!({
+                    "type":"session_meta","payload":{"cwd":temp.path(),"id":thread,"forked_from_id":from,"history_base":base}
+                })
+            )
+        };
+        let base = |key: &str, end: u64, bytes: usize| json!({"thread_id":key,"end_ordinal_exclusive":end,"end_byte_offset":bytes});
+        let original = header(id, None, V::Null) + &row(2, "one");
+        fs::write(
+            root.join(format!("rollout-{id}.jsonl")),
+            original.clone() + &row(7, "discarded"),
+        )
+        .unwrap();
+        let first = header(id, None, base(id, 5, original.len())) + &row(6, "new");
+        fs::write(
+            other.join(format!("rollout-{id}_{seg1}.jsonl")),
+            first.clone() + &row(9, "discarded again"),
+        )
+        .unwrap();
+        let last = other.join(format!("rollout-{id}_{seg2}.jsonl"));
+        fs::write(
+            &last,
+            header(id, None, base(seg1, 8, first.len())) + &row(9, "newest"),
+        )
+        .unwrap();
+        fs::write(
+            other.join(format!("rollout-{fork}.jsonl")),
+            header(fork, Some(id), base(seg1, 8, first.len())) + &row(10, "branch"),
+        )
+        .unwrap();
+        let mut seen = 0;
+        visit_indexed(&root, Agent::Codex, 4, &mut |key, path, meta, index| {
+            seen += 1;
+            let last_prompt = if key == id {
+                "newest"
+            } else {
+                assert_eq!(key, fork);
+                "branch"
+            };
+            for details in [false, true] {
+                let chat = parse_indexed(
+                    Agent::Codex,
+                    key,
+                    path,
+                    meta,
+                    details,
+                    if details { None } else { index },
+                )
+                .unwrap();
+                let prompts = chat
+                    .turns
+                    .iter()
+                    .map(|turn| turn.prompt.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(prompts, ["one", "new", last_prompt]);
+            }
+        });
+        assert_eq!(seen, 2);
+        // Reject cycles and external filenames masquerading as segment IDs.
+        for bad in [seg2, "../../private"] {
+            fs::write(&last, header(id, None, base(bad, 4, 20))).unwrap();
+            assert!(parse(Agent::Codex, id, &last, &last.metadata().unwrap(), false).is_none());
+        }
+    }
+
     #[test]
     fn acp_keeps_call_order_without_private_fields() {
         let mut t = Turn::default();
@@ -556,7 +1456,7 @@ mod tests {
         let data = serde_json::to_string(&t).unwrap();
         assert!(!data.contains("private"));
         let mut restored: Turn = serde_json::from_str(&data).unwrap();
-        restored.restore_calls();
+        restored.restore_calls(Agent::Acp);
         assert_eq!(restored.activity.parts.len(), 3);
         assert_eq!(restored.activity.tools[0].status, Status::Failed);
         assert_eq!(restored.activity.tools[0].output, "not found");

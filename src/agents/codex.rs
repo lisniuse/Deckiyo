@@ -11,6 +11,7 @@ pub(super) struct Codex {
     thread: String,
     turn: String,
     streamed: HashSet<String>,
+    background: HashSet<String>,
 }
 
 impl Protocol for Codex {
@@ -20,6 +21,9 @@ impl Protocol for Codex {
     }
     fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String> {
         ch.rpc(1,"initialize",json!({"clientInfo":{"name":"deckiyo","title":"Deckiyo","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
+    }
+    fn steer(&mut self, ch: &mut Channel<'_>, text: String) -> bool {
+        !self.turn.is_empty() && ch.rpc(61,"turn/steer",json!({"threadId":self.thread,"expectedTurnId":self.turn,"input":[{"type":"text","text":text,"text_elements":[]}]})).is_ok()
     }
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let p = &v["params"];
@@ -61,23 +65,28 @@ impl Protocol for Codex {
             };
         }
         let res = &v["result"];
+        use crate::studio::Signal;
         match v["id"].as_u64() {
-            Some(90) => {
-                let names = res["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v["model"].as_str().or_else(|| v["id"].as_str()))
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
-                if !names.is_empty() {
-                    c.emit(Event::Models(names))
+            Some(61) => {
+                c.emit(
+                    Signal::Steered(!self.turn.is_empty() && res["turnId"] == self.turn).event(),
+                );
+                return Ok(());
+            }
+            Some(62) => {
+                if let Some(rows) = res["data"].as_array() {
+                    c.emit(Signal::servers(rows).event());
+                }
+                return Ok(());
+            }
+            Some(63) => {
+                if !res["rateLimits"].is_null() {
+                    c.emit(Signal::quota(&res["rateLimits"]).event());
                 }
                 return Ok(());
             }
             Some(1) => {
                 ch.send(json!({"jsonrpc":"2.0","method":"initialized"}))?;
-                ch.rpc(90, "model/list", json!({"limit":100}))?;
                 let c = &ch.cx;
                 let edit = c.mode() == Mode::Edit;
                 let sandbox = match c.mode() {
@@ -97,6 +106,13 @@ impl Protocol for Codex {
                 if !c.req.model.is_empty() {
                     params["model"] = json!(c.req.model)
                 }
+                if c.launch
+                    .profile
+                    .active()
+                    .is_some_and(|p| !p.value.is_empty())
+                {
+                    params["modelProvider"] = json!("deckiyo_custom");
+                }
                 let method = if let Some(id) = c.session()? {
                     params["threadId"] = json!(id);
                     params["excludeTurns"] = json!(true);
@@ -107,10 +123,28 @@ impl Protocol for Codex {
                 return ch.rpc(2, method, params);
             }
             Some(2) => {
+                if c.launch
+                    .profile
+                    .active()
+                    .is_some_and(|p| !p.value.is_empty())
+                    && res["modelProvider"]
+                        .as_str()
+                        .is_some_and(|p| p != "deckiyo_custom")
+                {
+                    return Err(c.lang().t("agent_provider_mismatch").into());
+                }
                 self.thread = s(&res["thread"], "id").into();
                 ch.session(&self.thread)?;
-                if c.req.model.is_empty() && !s(res, "model").is_empty() {
+                if (c.req.model.is_empty() || c.launch.profile.diagnostic)
+                    && !s(res, "model").is_empty()
+                {
                     c.emit(Event::ActualModel(s(res, "model").into()));
+                }
+                if c.launch.profile.compact {
+                    if c.session()?.is_none() {
+                        return Err(ch.error());
+                    }
+                    return ch.rpc(3, "thread/compact/start", json!({"threadId":self.thread}));
                 }
                 let mut input = vec![];
                 if !c.req.prompt.is_empty() {
@@ -120,6 +154,9 @@ impl Protocol for Codex {
                     input.push(json!({"type":"localImage","path":file}))
                 }
                 let mut params = json!({"threadId":self.thread,"input":input});
+                if !c.req.model.is_empty() {
+                    params["model"] = json!(c.req.model);
+                }
                 if let Some(level) = c.req.effort {
                     let effort = match level.agent_flag() {
                         "max" => "xhigh",
@@ -132,10 +169,15 @@ impl Protocol for Codex {
                         params["effort"] = json!(effort)
                     }
                 }
+                if !c.launch.profile.diagnostic {
+                    ch.rpc(62, "mcpServerStatus/list", json!({"limit":100}))?;
+                    ch.rpc(63, "account/rateLimits/read", json!({}))?;
+                }
                 return ch.rpc(3, "turn/start", params);
             }
             Some(3) => {
                 self.turn = s(&res["turn"], "id").into();
+                c.emit(Signal::Ready.event());
                 ch.ready = true;
                 return Ok(());
             }
@@ -156,7 +198,17 @@ impl Protocol for Codex {
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 c.emit(Event::Thinking(s(p, "delta").into()))
             }
+            "turn/plan/updated" => c.emit(Signal::plan(&p["plan"]).event()),
+            "account/rateLimits/updated" => c.emit(Signal::quota(&p["rateLimits"]).event()),
             "thread/tokenUsage/updated" => {
+                c.emit(
+                    Signal::Window(
+                        p["tokenUsage"]["last"]["totalTokens"].as_u64(),
+                        p["tokenUsage"]["modelContextWindow"].as_u64(),
+                        false,
+                    )
+                    .event(),
+                );
                 let usage = &p["tokenUsage"]["last"];
                 if let (Some(a), Some(b)) = (
                     usage["inputTokens"].as_u64(),
@@ -165,11 +217,45 @@ impl Protocol for Codex {
                     c.emit(Event::Usage(a, b))
                 }
             }
+            "item/commandExecution/terminalInteraction" => {
+                let pid = s(p, "processId");
+                if let Some(task) = crate::background::task(pid, "", Status::Running, "") {
+                    self.background.insert(pid.into());
+                    c.emit(Event::Tool(task));
+                }
+            }
             "serverRequest/resolved" => ch.withdraw("id", &p["requestId"]),
             "item/started" | "item/completed" => {
                 let item = &p["item"];
                 let id = s(item, "id");
                 let start = method == "item/started";
+                if item["type"] == "collabAgentToolCall" {
+                    for task in crate::background::codex_agents(item) {
+                        c.emit(Event::Tool(task));
+                    }
+                }
+                if item["type"] == "commandExecution" {
+                    let pid = s(item, "processId");
+                    if item["source"] == "unifiedExecInteraction" && !pid.is_empty() {
+                        self.background.insert(pid.into());
+                    }
+                    if self.background.contains(pid) {
+                        let state = match (start, item["exitCode"].as_i64(), s(item, "status")) {
+                            (false, _, "failed") => Status::Failed,
+                            (false, Some(0), _) => Status::Success,
+                            (false, Some(_), _) => Status::Failed,
+                            _ => Status::Running,
+                        };
+                        if state != Status::Running {
+                            self.background.remove(pid);
+                        }
+                        if let Some(task) =
+                            crate::background::task(pid, "", state, s(item, "aggregatedOutput"))
+                        {
+                            c.emit(Event::Tool(task));
+                        }
+                    }
+                }
                 match s(item, "type") {
                     "agentMessage" | "plan" => {
                         if !start && !self.streamed.remove(id) {

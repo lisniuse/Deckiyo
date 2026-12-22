@@ -160,6 +160,9 @@ fn collect(exe: &Path, cwd: &Path) -> Result<V, String> {
     Ok(manifest)
 }
 impl Hub {
+    pub(crate) fn engine_config(&self) -> bool {
+        self.page == "config" && !self.tab.is_empty()
+    }
     pub fn show_config(&mut self, exe: &Path, cwd: &Path) {
         self.page = "config";
         self.tab = "configuration";

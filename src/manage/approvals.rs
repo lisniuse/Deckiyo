@@ -198,6 +198,9 @@ impl Inbox {
 }
 const DIALOG: &str = "scheduled-approval";
 impl Deck {
+    pub(crate) fn approval_count(&self) -> usize {
+        self.center.inbox.requests.len()
+    }
     pub(crate) fn show_task_requests(&mut self) {
         self.center.inbox.open = true;
     }

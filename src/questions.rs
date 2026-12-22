@@ -49,6 +49,7 @@ impl std::fmt::Debug for LocalKey {
     }
 }
 pub enum Reply {
+    Steer(String),
     Answers {
         id: String,
         body: Value,
@@ -62,6 +63,7 @@ pub enum Reply {
 impl Reply {
     pub fn id(&self) -> &str {
         match self {
+            Self::Steer(_) => "",
             Self::Answers { id, .. } | Self::Decision { id, .. } => id,
         }
     }

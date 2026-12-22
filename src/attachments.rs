@@ -10,6 +10,7 @@ use std::{
 use tempfile::TempDir;
 
 pub(crate) const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
+#[derive(Clone)]
 pub struct Attachment {
     path: PathBuf,
     image: bool,
@@ -19,7 +20,7 @@ pub struct Attachment {
     staging: Option<Arc<TempDir>>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Sent {
     label: String,
     original: Option<PathBuf>,
@@ -37,6 +38,35 @@ impl Sent {
             let _ = fs::remove_file(path);
         }
     }
+    pub(crate) fn recall(&self, uploads: &mut Uploads, lang: Lang) -> Option<Attachment> {
+        let source = self.path(uploads)?;
+        if self.screenshot.is_none() && self._keep.is_none() {
+            return Attachment::file(source, lang).ok();
+        }
+        let dir = uploads.scratch().ok()?;
+        let label = Path::new(&self.label).file_name()?.to_str()?;
+        let path = dir.path().join(label);
+        fs::copy(source, &path).ok()?;
+        let mut file = Attachment::file(path, lang).ok()?;
+        file.staging = Some(Arc::new(dir));
+        Some(file)
+    }
+    pub(crate) fn fork(&self, uploads: &Uploads) -> std::io::Result<Self> {
+        let mut item = Self {
+            label: self.label.clone(),
+            original: self.original.clone(),
+            screenshot: None,
+            _keep: self._keep.clone(),
+        };
+        if let Some(path) = self
+            .screenshot
+            .as_deref()
+            .and_then(|id| uploads.archived(id))
+        {
+            item.screenshot = Some(uploads.archive(&path)?);
+        }
+        Ok(item)
+    }
     fn path(&self, uploads: &Uploads) -> Option<PathBuf> {
         let p = self
             .original
@@ -46,6 +76,9 @@ impl Sent {
     }
 }
 impl Attachment {
+    pub(crate) fn source(&self) -> &Path {
+        &self.path
+    }
     pub fn sent(&self, uploads: &Uploads, persist: bool) -> std::io::Result<Sent> {
         let clipboard = self.image && self.staging.is_some();
         let archive = clipboard && persist;
@@ -223,6 +256,7 @@ pub fn display(prompt: &str) -> std::borrow::Cow<'_, str> {
 
 impl Deck {
     pub fn attach_paths(&mut self, paths: Vec<PathBuf>) {
+        self.drafts_changed();
         for path in paths {
             if self.files.iter().any(|f| f.path == path) {
                 continue;
@@ -235,6 +269,7 @@ impl Deck {
         self.focus = true;
     }
     pub fn pasted(&mut self, ui: &Ui<'_>, before: String) {
+        self.drafts_changed();
         #[cfg(test)]
         let paths = Vec::<PathBuf>::new();
         #[cfg(not(test))]
@@ -287,6 +322,9 @@ impl Deck {
                             .w_fill()
                             .truncate();
                         if item.image {
+                            if crate::icon(ui, I::Edit, l.t("desk_annotate")) {
+                                self.images.annotate(ui, item.path.clone());
+                            }
                             ui.text(l.t("image_file")).muted().text_size(12);
                         }
                         if ui
@@ -307,6 +345,7 @@ impl Deck {
         });
         if let Some(i) = remove {
             self.files.remove(i);
+            self.drafts_changed();
             self.focus = true;
         }
         ui.row().h(6);

@@ -91,6 +91,7 @@ fn decode((path, root): &Source, small: bool) -> Option<Bitmap> {
     Bitmap::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
 }
 
+mod marks;
 enum Picture {
     Loading(Receiver<Option<Bitmap>>),
     Ready(Bitmap),
@@ -117,6 +118,7 @@ impl Picture {
 
 #[derive(Default)]
 pub struct Images {
+    result: Option<(Option<PathBuf>, Vec<u8>, String)>,
     thumbnails: VecDeque<(Source, Picture)>,
     viewer: Option<Viewer>,
 }
@@ -213,6 +215,7 @@ impl Images {
     }
     pub fn open(&mut self, ui: &mut Ui<'_>, path: PathBuf, root: Option<PathBuf>) {
         self.viewer = Some(Viewer {
+            marks: Default::default(),
             title: name(&path),
             picture: Picture::load((path, root), false),
             zoom: None,
@@ -220,6 +223,13 @@ impl Images {
             drag: None,
         });
         ui.open_dialog(DIALOG);
+    }
+    pub(crate) fn annotate(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
+        self.open(ui, path.clone(), None);
+        if let Some(view) = &mut self.viewer {
+            view.marks.active = true;
+            view.marks.source = Some(path);
+        }
     }
     pub fn dialog(&mut self, ui: &mut Ui<'_>, l: Lang) {
         let Some(view) = self.viewer.as_mut() else {
@@ -229,6 +239,9 @@ impl Images {
         let (w, h) = ((w - 72.).max(300.), (h - 94.).max(220.));
         view.picture.poll(ui);
         crate::preferences::panel(ui, DIALOG, w, h, |ui| view.draw(ui, l, w - 2., h - 2.));
+        if let Some((bytes, body)) = view.marks.result.take() {
+            self.result = Some((view.marks.source.take(), bytes, body));
+        }
         if !ui.is_dialog_open(DIALOG) {
             self.viewer = None;
         }
@@ -236,6 +249,7 @@ impl Images {
 }
 
 struct Viewer {
+    marks: marks::Editor,
     title: String,
     picture: Picture,
     zoom: Option<f32>,
@@ -245,7 +259,7 @@ struct Viewer {
 impl Viewer {
     fn draw(&mut self, ui: &mut Ui<'_>, l: Lang, width: f32, height: f32) {
         let t = ui.theme();
-        let (w, h) = (width, height - 89.);
+        let (w, h) = (width, height - if self.marks.active { 145. } else { 89. });
         let ready = if let Picture::Ready(b) = &self.picture {
             Some(b.clone())
         } else {
@@ -265,6 +279,9 @@ impl Viewer {
             .children(|ui| {
                 ui.text(&self.title).font_semibold().w_fill().truncate();
                 if ready.is_some() {
+                    if icon(ui, I::Edit, l.t("desk_annotate")) {
+                        self.marks.active = !self.marks.active;
+                    }
                     ui.text(format!("{iw} × {ih}")).text_size(12).muted();
                     if icon(ui, I::Minus, l.t("zoom_out")) {
                         next = Some(scale / 1.25);
@@ -296,7 +313,7 @@ impl Viewer {
             .overflow_hidden()
             .bg(crate::chrome::panel_fill(t))
             .children(|ui| {
-                let Some(b) = ready else {
+                let Some(b) = &ready else {
                     let key = if matches!(self.picture, Picture::Failed) {
                         "image_missing"
                     } else {
@@ -314,9 +331,19 @@ impl Viewer {
                     .top((h - dh) / 2. + self.pan.1)
                     .size(dw, dh)
                     .children(|ui| {
-                        ui.image(&b).size(dw, dh).alt(&self.title);
+                        ui.image(self.marks.image(b)).size(dw, dh).alt(&self.title);
                     });
                 let area = ui.canvas(w, h).paint(|_| {});
+                if self.marks.active {
+                    self.marks.stroke(
+                        ui,
+                        &area,
+                        ((w - dw) / 2. + self.pan.0, (h - dh) / 2. + self.pan.1),
+                        scale,
+                        b,
+                    );
+                    return;
+                }
                 let pointer = ui.pointer();
                 let mut focus = (0., 0.);
                 if area.hovered() || area.pressed() {
@@ -361,6 +388,12 @@ impl Viewer {
                     ui.request_repaint();
                 }
             });
+        if self.marks.active
+            && let Some(base) = &ready
+        {
+            self.marks.controls(ui, l, base);
+            return;
+        }
         ui.row().w_fill().h(36).center().children(|ui| {
             ui.text(l.t("image_controls")).muted().text_size(12);
         });

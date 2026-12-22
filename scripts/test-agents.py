@@ -33,6 +33,23 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("content-length", "0")))
+        if b"fork-new" in raw and "messages" in self.path and "count_tokens" not in self.path:
+            self.server.fork_checked = True
+            if b"fork-discard" in raw or b"fork-keep" not in raw:
+                self.server.failures.append("Claude fork included the wrong conversation prefix")
+        if b"private parent note" in raw or (b"review layout" in raw and b"check names" in raw):
+            self.server.failures.append("Parallel assignments shared private context")
+        if b"first-studio" in raw and b"queue-studio" not in raw:
+            time.sleep(0.9)
+        diagnostic = b"Reply with OK only. Do not use tools." in raw
+        if diagnostic:
+            if self.path.startswith("/temporary/"):
+                self.server.profile += 1
+                if self.headers.get("x-api-key") != "isolated-profile-fixture":
+                    self.server.failures.append("temporary profile credential mismatch")
+            self.server.diagnostic = True
+            if any(part in raw for part in [b"fixture-guidance", b"fixture-skill", b"deckiyo_present"]):
+                self.server.failures.append("diagnostic received project context")
         if b"fixture-guidance" in raw and b"fixture-skill" in raw:
             self.server.guidance = True
         if b"deckiyo_present" in raw:
@@ -67,8 +84,20 @@ class Model(BaseHTTPRequestHandler):
             usage = dict(input_tokens=12, output_tokens=4, total_tokens=16)
             sse("response.completed", response=dict(id=rid, status="completed",
                                                     object="response", output=[item], usage=usage))
+        elif self.path.startswith("/gateway/chat/completions"):
+            if (not diagnostic or self.headers.get("Authorization") != "Bearer gateway-credential-fixture"
+                    or json.loads(raw).get("model") != "test-model"):
+                self.server.failures.append("gateway profile credential or model mismatch")
+            self.server.gateway = True
+            for delta, stop in [({"role": "assistant", "content": "local-ok"}, None), ({}, "stop")]:
+                event = dict(id=mid, object="chat.completion.chunk", created=1, model="test-model",
+                             choices=[dict(index=0, delta=delta, finish_reason=stop)])
+                events.append(f"data: {json.dumps(event)}\n\n")
+            events.append("data: [DONE]\n\n")
         elif "messages" in self.path:
             request = json.loads(raw)
+            if diagnostic and request.get("stream") and request.get("max_tokens") != 8192:
+                self.server.failures.append(("diagnostic output limit", request.get("max_tokens")))
             if self.server.jcode and request.get("stream"):
                 names = {tool["name"] for tool in request.get("tools", [])}
                 if b"local-test-" in raw:
@@ -76,6 +105,8 @@ class Model(BaseHTTPRequestHandler):
                     if (request.get("model") != "claude-opus-4-6" or
                             request.get("output_config", {}).get("effort") != "high"):
                         self.server.failures.append("model or effort mismatch")
+                elif diagnostic:
+                    permission = "chat"
                 elif b"temporary-only" in raw:
                     permission = "edit" if "chat" in self.server.checked else "chat"
                 else:
@@ -86,7 +117,8 @@ class Model(BaseHTTPRequestHandler):
                          "edit": "write" in names and names <= edit, "full": "bash" in names}
                 if not valid[permission]:
                     self.server.failures.append((permission, sorted(names)))
-                self.server.checked.add(permission)
+                if not diagnostic:
+                    self.server.checked.add(permission)
             message = dict(type="message", id=mid, role="assistant", content=[],
                            model=request.get("model", "claude-sonnet-4-5"),
                            stop_reason=None, stop_sequence=None,
@@ -143,7 +175,8 @@ def run(executable, agent, cli, home, url):
         (home / name).mkdir()
         env[name] = str(home / name)
     env.update(DECKIYO_ISOLATED="1", TEST_AGENT=agent, TEST_AGENT_EXE=str(cli),
-               TEST_WORKSPACE=str(project), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+               TEST_WORKSPACE=str(project), TEST_PYTHON=sys.executable,
+               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                DISABLE_AUTOUPDATER="1", ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY="offline-test",
                DISABLE_TELEMETRY="1", JCODE_NO_UPDATE="1", JCODE_NO_TELEMETRY="1",
                JCODE_DISABLE_TELEMETRY="1", JCODE_NO_BROWSER="1", NO_PROXY="127.0.0.1,localhost",
@@ -151,7 +184,7 @@ def run(executable, agent, cli, home, url):
     (home / "CODEX_HOME/config.toml").write_text(
         'model = "gpt-5.4"\nmodel_provider = "local_mock"\n[model_providers.local_mock]\n'
         f'name = "local_mock"\nbase_url = "{url}/v1"\nwire_api = "responses"\n'
-        'supports_websockets = false\n', encoding="utf-8")
+        'env_key = "ANTHROPIC_API_KEY"\nsupports_websockets = false\n', encoding="utf-8")
     (home / "CLAUDE_CONFIG_DIR/.claude.json").write_text('{"hasCompletedOnboarding":true}')
     (home / "JCODE_HOME/config.toml").write_text(
         '[provider]\ndefault_provider = "claude"\ndefault_model = "claude-sonnet-4-5"\n')
@@ -160,12 +193,39 @@ def run(executable, agent, cli, home, url):
         env["DECKIYO_TEST_MCP"] = mcp
         env["ENABLE_TOOL_SEARCH"] = "false"
         (project / "demo.txt").write_text("delivery")
-    proc = subprocess.run([executable, "--exact", "agents::tests::cli_loopback",
-                           "--ignored", "--nocapture"], cwd=project, env=env,
-                          capture_output=True, timeout=90)
-    print(proc.stdout.decode(errors="replace"))
-    if proc.returncode or b"1 passed" not in proc.stdout:
-        raise RuntimeError(proc.stderr.decode(errors="replace"))
+    rewind_test = {
+        "codex": "rewind::codex::tests::codex_rewind_loopback",
+        "jcode": "rewind::jcode::tests::isolated_daemon",
+        "claude": "agents::claude::tests::claude_fork_loopback",
+    }[agent]
+    tests = ["agents::tests::cli_loopback", rewind_test,
+             "agents::controls::probe::tests::diagnostic_loopback"]
+    if agent == "codex":
+        tests.append("studio::tests::runtime_controls")
+        if peer := os.environ.get("DECKIYO_TEST_CLAUDE_PEER"):
+            env["DECKIYO_TEST_CLAUDE_PEER"] = str(Path(peer).resolve(strict=True))
+            tests.append("studio::tests::parallel_team")
+    if agent == "jcode":
+        tests.append("rewind::tests::acp_new_session_only_receives_retained_text")
+    for test in tests:
+        if agent == "jcode" and test.endswith("diagnostic_loopback"):
+            config_dir = home / "JCODE_HOME/config/jcode"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / "studio.env").write_text("STUDIO_KEY=isolated-profile-fixture\n")
+            with (home / "JCODE_HOME/config.toml").open("a", encoding="utf-8") as config:
+                config.write('\n[providers.studio]\ntype = "anthropic-compatible"\n'
+                             f'base_url = "{url}/temporary"\nauth = "header"\nauth_header = "x-api-key"\n'
+                             'api_key_env = "STUDIO_KEY"\nenv_file = "studio.env"\n'
+                             'default_model = "claude-opus-4-6"\nmodels = [{id = "claude-opus-4-6"}]\n')
+                config.write('\n[providers.gateway]\ntype = "openai-compatible"\n'
+                             f'base_url = "{url}/gateway"\nauth = "bearer"\n'
+                             'api_key = "gateway-credential-fixture"\ndefault_model = "test-model"\n'
+                             'models = [{id = "test-model", context_window = 16384}]\n')
+        proc = subprocess.run([executable, "--exact", test, "--ignored", "--nocapture"],
+                              cwd=project, env=env, capture_output=True, timeout=90)
+        print(proc.stdout.decode(errors="replace"))
+        if proc.returncode or b"1 passed" not in proc.stdout:
+            raise RuntimeError(proc.stderr.decode(errors="replace"))
 
 
 def main():
@@ -178,9 +238,13 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
             server.jcode = agent == "jcode"
             server.checked, server.failures = set(), []
+            server.fork_checked = False
             server.streams = 0
             server.present = False
             server.guidance = False
+            server.diagnostic = False
+            server.profile = 0
+            server.gateway = False
             server.deliver = bool(os.environ.get("DECKIYO_TEST_MCP"))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
@@ -188,13 +252,20 @@ def main():
                 if os.environ.get("DECKIYO_TEST_MCP"):
                     print("MCP tool advertised", server.present)
                 if server.jcode:
+                    if server.profile != 2 or not server.gateway:
+                        raise RuntimeError("A diagnostic did not reach the configured profile")
+                    print("Jcode profile routing verified for both message protocols")
                     print("Jcode tool profiles", sorted(server.checked))
                     expected = {"read", "chat", "edit"} | ({"full"} if server.deliver else set())
                     if server.failures or server.checked != expected:
                         raise RuntimeError(f"Jcode profile checks failed {server.failures}")
+                if agent == "claude" and not server.fork_checked:
+                    raise RuntimeError("Claude did not send the forked message")
                 if not server.guidance:
                     raise RuntimeError("Missing instructions or skill")
-                if server.streams < 6:
+                if not server.diagnostic or server.failures:
+                    raise RuntimeError(f"Model diagnostic failed {server.failures}")
+                if server.streams < 7:
                     raise RuntimeError("Missing loopback streams")
             finally:
                 server.shutdown()

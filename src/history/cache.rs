@@ -6,7 +6,7 @@ use std::{collections::HashSet, time::SystemTime};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Revision(SystemTime, u64);
 impl Revision {
-    fn from(m: &fs::Metadata) -> Option<Self> {
+    pub(crate) fn from(m: &fs::Metadata) -> Option<Self> {
         m.is_file().then_some(Self(m.modified().ok()?, m.len()))
     }
 }
@@ -150,32 +150,39 @@ impl Deck {
         thread::spawn(move || {
             let batch = scan_changes(&dir, known.clone(), hidden.clone()).map(|mut batch| {
                 for (agent, root) in roots {
-                    crate::agents::history::visit(&root, agent, 4, &mut |id, path, meta| {
-                        let key = agent.key(id);
-                        if hidden.contains(&key)
-                            || (!imported.contains(&agent) && !owned.contains(&key))
-                        {
-                            return;
-                        }
-                        let Some(revision) = Revision::from(meta) else {
-                            return;
-                        };
-                        if known.get(&key) == Some(&revision) {
-                            batch.retained.insert(key);
-                        } else if !imported.contains(&agent) {
-                            batch.owned.insert(key, (revision, path.into()));
-                        } else if let Some(mut chat) =
-                            crate::agents::history::parse(agent, id, path, meta, false)
-                        {
-                            chat.live.revision = Some(revision);
-                            chat.live.transcript = Some(path.into());
-                            chat.live.needs_details =
-                                chat.turns.iter().any(|t| !t.tools.is_empty());
-                            batch.changed.push(chat);
-                        } else if known.contains_key(&key) {
-                            batch.retained.insert(key);
-                        }
-                    });
+                    crate::agents::history::visit_indexed(
+                        &root,
+                        agent,
+                        4,
+                        &mut |id, path, meta, index| {
+                            let key = agent.key(id);
+                            if hidden.contains(&key)
+                                || (!imported.contains(&agent) && !owned.contains(&key))
+                            {
+                                return;
+                            }
+                            let Some(revision) = Revision::from(meta) else {
+                                return;
+                            };
+                            if known.get(&key) == Some(&revision) {
+                                batch.retained.insert(key);
+                            } else if !imported.contains(&agent) {
+                                batch.owned.insert(key, (revision, path.into()));
+                            } else if let Some(mut chat) = crate::agents::history::parse_indexed(
+                                agent, id, path, meta, false, index,
+                            ) {
+                                chat.live.revision = Some(revision);
+                                chat.live.transcript = Some(path.into());
+                                chat.live.needs_details = chat
+                                    .turns
+                                    .iter()
+                                    .any(|t| !t.tools.is_empty() || !t.runtime_splits.is_empty());
+                                batch.changed.push(chat);
+                            } else if known.contains_key(&key) {
+                                batch.retained.insert(key);
+                            }
+                        },
+                    );
                 }
                 batch
             });
@@ -241,6 +248,7 @@ impl Deck {
                         });
                         if !batch.changed.is_empty() || batch.retained.is_empty() || removed {
                             self.merge_scan(batch.changed, &batch.retained);
+                            self.attach_saved(false);
                         }
                     } else {
                         self.notice = self.data.lang.t("history_read_failed").into();
@@ -260,7 +268,7 @@ impl Deck {
                         if let Ok(Some(mut full)) = result {
                             remove_withdrawn(&mut full, &self.data.withdrawn);
                             for (turn, data) in chat.turns.iter_mut().zip(full.turns) {
-                                if turn.prompt != data.prompt
+                                if !same_prompt(chat.agent, turn, &data)
                                     || (chat.agent.native()
                                         && turn.answer.trim() != data.answer.trim())
                                 {
@@ -292,6 +300,11 @@ impl Deck {
                                     turn.activity = data.activity;
                                 } else {
                                     turn.activity.supplement(data.activity, &turn.answer);
+                                }
+                                if turn.trace.plan.is_empty() {
+                                    for tool in &turn.activity.tools {
+                                        turn.trace.observe(tool);
+                                    }
                                 }
                                 if turn.tools.is_empty() {
                                     turn.tools = data.tools;
@@ -591,6 +604,91 @@ mod tests {
             "demo output"
         );
     }
+    #[test]
+    fn imported_image_turn_reconciles_picker_links_and_hydrates_matching_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session_image.json");
+        let id = "session_image";
+        let agent = Agent::Jcode;
+        let data = serde_json::json!({"id":id, "working_dir":root.path().join("other"), "messages":[
+            {"role":"user","content":[{"type":"image","source":{"data":"private"}},
+                {"type":"text","text":"check\n@\"spec.txt\""}]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"x","name":"read","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"extracted"}]},
+            {"role":"assistant","content":"answer"},
+            {"role":"user","content":"follow-up"}
+        ]});
+        fs::write(&path, data.to_string()).unwrap();
+        let meta = path.metadata().unwrap();
+        let mut imported = crate::agents::history::parse(agent, id, &path, &meta, false).unwrap();
+        imported.live.revision = Revision::from(&meta);
+        imported.live.needs_details = true;
+        imported.live.transcript = Some(path);
+        let mut app = Deck::new();
+        let prompt = "check\n[Attached image: image.png]\n@\"spec.txt\"";
+        let local = Turn {
+            prompt: prompt.into(),
+            answer: "answer".into(),
+            attachments: serde_json::from_str(r#"[{"label":"image.png"},{"label":"spec.txt"}]"#)
+                .unwrap(),
+            delivered: vec!["report.md".into()],
+            duration_ms: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(log_prompt(agent, &local), "check\n@\"spec.txt\"\n🖼");
+        app.data.chats.push(Chat {
+            agent,
+            live: Default::default(),
+            stamp: 0,
+            title: "original".into(),
+            provider: "route".into(),
+            cwd: root.path().into(),
+            session: Some(agent.key(id)),
+            external: false,
+            local_pin: true,
+            turns: vec![local],
+        });
+        app.merge_history(vec![imported]);
+        app.switch(Some(0));
+        drain(&mut app);
+        let chat = &app.data.chats[0];
+        assert_eq!(chat.cwd, root.path());
+        assert_eq!(chat.provider, "route");
+        assert_eq!(chat.title, "original");
+        assert!(chat.local_pin && !chat.external);
+        assert_eq!(chat.turns.len(), 2);
+        let turn = &chat.turns[0];
+        assert_eq!(turn.prompt, prompt);
+        assert_eq!(turn.attachments.len(), 2);
+        assert_eq!(turn.delivered, [PathBuf::from("report.md")]);
+        assert_eq!(turn.activity.tools[0].output, "extracted");
+        assert_eq!(turn.duration_ms, Some(500));
+        assert_eq!(crate::attachments::user_text(turn), "check");
+    }
+
+    #[test]
+    fn image_only_native_turn_is_preserved_in_summary_and_details() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("12345678.json");
+        let data = serde_json::json!({
+            "metadata":{"id":"12345678","workspace":root.path()},
+            "messages":[
+                {"role":"user","content":[{"type":"text","text":"<image path=external.png>"},
+                    {"type":"image_url"},{"type":"text","text":"</image>"}]},
+                {"role":"assistant","content":[{"type":"text","text":"a drawing"}]}
+            ]
+        });
+        fs::write(&path, data.to_string()).unwrap();
+        for chat in [
+            parse(&path).unwrap(),
+            brief(&path, &path.metadata().unwrap()).unwrap(),
+        ] {
+            assert_eq!(chat.turns.len(), 1);
+            assert_eq!(chat.turns[0].prompt, "🖼");
+            assert_eq!(chat.turns[0].answer, "a drawing");
+        }
+    }
+
     #[test]
     fn old_native_details_can_be_evicted_and_reopened() {
         let root = tempfile::tempdir().unwrap();

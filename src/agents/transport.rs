@@ -18,6 +18,9 @@ pub(super) trait Protocol {
     fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String>;
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String>;
     fn reply(&mut self, ch: &mut Channel<'_>, request: &V, answers: &[V]) -> Result<(), String>;
+    fn steer(&mut self, _: &mut Channel<'_>, _: String) -> bool {
+        false
+    }
     fn cancel(&self) -> Option<V>;
 }
 
@@ -64,9 +67,107 @@ pub(super) fn tool(c: &Context<'_>, id: &str, name: &str, input: &V, output: &V,
         ..Default::default()
     }))
 }
+// The protocol loop must stay responsive even if the CLI stops reading stdin.
+// One writer preserves line ordering; the protocol loop owns the process and
+// never blocks on a pipe or waits for the writer to exit.
+enum Input {
+    Pipe {
+        tx: mpsc::SyncSender<Vec<u8>>,
+        written: Receiver<bool>,
+        shutdown: Sender<Option<Vec<u8>>>,
+        queued: std::collections::VecDeque<Instant>,
+    },
+    #[cfg(test)]
+    Capture(Box<dyn Write>),
+}
+
+impl Input {
+    fn pipe(mut stdin: impl Write + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(32);
+        let (ack, written) = mpsc::channel();
+        let (shutdown, done) = mpsc::channel::<Option<Vec<u8>>>();
+        thread::spawn(move || {
+            // Shutdown takes priority over unsent requests. Finish the current
+            // line, then write only the protocol's cancellation frame, if any.
+            let last = loop {
+                let frame = rx.recv();
+                if let Ok(last) = done.try_recv() {
+                    break last;
+                }
+                let Ok(frame) = frame else { return };
+                let ok = stdin.write_all(&frame).and_then(|_| stdin.flush()).is_ok();
+                let _ = ack.send(ok);
+                if !ok {
+                    return;
+                }
+            };
+            if let Some(bytes) = last {
+                let _ = stdin.write_all(&bytes).and_then(|_| stdin.flush());
+            }
+        });
+        Self::Pipe {
+            tx,
+            written,
+            shutdown,
+            queued: Default::default(),
+        }
+    }
+
+    fn finish(self, cancel: Option<V>) {
+        match self {
+            Self::Pipe { tx, shutdown, .. } => {
+                let bytes = cancel
+                    .and_then(|v| serde_json::to_vec(&v).ok())
+                    .map(|mut b| {
+                        b.push(b'\n');
+                        b
+                    });
+                let _ = shutdown.send(bytes);
+                drop(tx);
+            }
+            #[cfg(test)]
+            Self::Capture(_) => {}
+        }
+    }
+
+    fn queue(&mut self, buf: Vec<u8>, l: Lang) -> Result<(), String> {
+        match self {
+            Self::Pipe { tx, queued, .. } => {
+                tx.try_send(buf)
+                    .map_err(|_| l.t("agent_pipe_failed").to_string())?;
+                queued.push_back(Instant::now());
+                Ok(())
+            }
+            #[cfg(test)]
+            Self::Capture(out) => out.write_all(&buf).map_err(|e| e.to_string()),
+        }
+    }
+
+    fn check(&mut self, timeout: Duration, l: Lang) -> Result<(), String> {
+        match self {
+            Self::Pipe {
+                written, queued, ..
+            } => {
+                while let Some(start) = queued.front() {
+                    match written.try_recv() {
+                        Ok(true) => {
+                            queued.pop_front();
+                        }
+                        Err(mpsc::TryRecvError::Empty) if start.elapsed() < timeout => break,
+                        _ => return Err(l.t("agent_pipe_failed").into()),
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(test)]
+            Self::Capture(_) => Ok(()),
+        }
+    }
+}
+
 pub(super) struct Channel<'a> {
     pub cx: Context<'a>,
-    stdin: Box<dyn Write>,
+    stdin: Input,
     pub ready: bool,
     pub done: bool,
     requests: Vec<(Form, V)>,
@@ -76,10 +177,7 @@ impl Channel<'_> {
     pub fn send(&mut self, v: V) -> Result<(), String> {
         let mut buf = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
         buf.push(b'\n');
-        self.stdin
-            .write_all(&buf)
-            .and_then(|_| self.stdin.flush())
-            .map_err(|e| e.to_string())
+        self.stdin.queue(buf, self.cx.lang())
     }
     pub fn rpc(&mut self, id: u32, method: &str, params: V) -> Result<(), String> {
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
@@ -152,7 +250,7 @@ impl Channel<'_> {
         cx.emit(Event::Child(process.child.id()));
         let mut ch = Channel {
             cx,
-            stdin: Box::new(process.child.stdin.take().unwrap()),
+            stdin: Input::pipe(process.child.stdin.take().unwrap()),
             ready: false,
             done: false,
             requests: vec![],
@@ -186,20 +284,30 @@ impl Channel<'_> {
             let _ = errors.send(tail);
         });
         let result = (|| {
-            protocol.start(&mut ch)?;
+            let timeout = ch.cx.launch.profile.limits.timeout();
             let started = Instant::now();
+            protocol.start(&mut ch)?;
             while !ch.done {
                 if ch.cx.stop.load(Ordering::Acquire) {
-                    if let Some(cancel) = protocol.cancel() {
-                        let _ = ch.send(cancel);
-                    }
                     return Ok(true);
                 }
-                if !ch.ready && started.elapsed() > Duration::from_secs(60) {
-                    return Err(ch.cx.lang().t("agent_timeout").into());
+                if ch.cx.launch.profile.compact && started.elapsed() > Duration::from_secs(180) {
+                    return Err(ch.cx.lang().t("desk_unconfirmed").into());
                 }
+                if !ch.ready && started.elapsed() > Duration::from_secs(timeout) {
+                    return Err(ch
+                        .cx
+                        .lang()
+                        .t("agent_timeout")
+                        .replace("{seconds}", &timeout.to_string()));
+                }
+                ch.stdin.check(Duration::from_secs(timeout), ch.cx.lang())?;
                 while let Ok(reply) = ch.cx.input.try_recv() {
-                    if let Reply::Answers { id, body } = reply
+                    if let Reply::Steer(text) = reply {
+                        if !ch.ready || !ch.requests.is_empty() || !protocol.steer(&mut ch, text) {
+                            ch.cx.emit(crate::studio::Signal::Steered(false).event());
+                        }
+                    } else if let Reply::Answers { id, body } = reply
                         && let Some(index) = ch.requests.iter().position(|(f, _)| f.id == id)
                     {
                         let (_, v) = ch.requests.remove(index);
@@ -220,13 +328,20 @@ impl Channel<'_> {
                             continue;
                         };
                         if !v["error"].is_null()
-                            && v["id"] == 90
-                            && ch.cx.launch.agent == Agent::Codex
+                            && v["id"].is_number()
+                            && v["method"].is_null()
+                            && !(ch.cx.launch.agent == Agent::Codex
+                                && matches!(v["id"].as_u64(), Some(61..=63)))
                         {
-                            continue;
-                        }
-                        if !v["error"].is_null() && v["id"].is_number() && v["method"].is_null() {
-                            return Err(format!("{} {}", ch.error(), s(&v["error"], "message")));
+                            let message = s(&v["error"], "message");
+                            if message.is_empty() {
+                                return Err(ch.error());
+                            }
+                            return Err(format!(
+                                "{}\n{}",
+                                ch.cx.lang().t("agent_request_failed"),
+                                message
+                            ));
                         }
                         protocol.read(&mut ch, &v)?;
                     }
@@ -241,7 +356,12 @@ impl Channel<'_> {
             }
             Ok(false)
         })();
-        drop(ch);
+        let cancel = if matches!(result, Ok(true)) {
+            protocol.cancel()
+        } else {
+            None
+        };
+        ch.stdin.finish(cancel);
         for _ in 0..20 {
             if matches!(process.child.try_wait(), Ok(Some(_))) {
                 return result;
@@ -307,6 +427,7 @@ mod tests {
         let out = Capture::default();
         let mut ch = Channel {
             cx: Context {
+                capture: None,
                 tx: &tx,
                 input: &input,
                 req: &req,
@@ -314,7 +435,7 @@ mod tests {
                 launch: &launch,
                 wake: None,
             },
-            stdin: Box::new(out.clone()),
+            stdin: Input::Capture(Box::new(out.clone())),
             ready: false,
             done: false,
             requests: vec![],
@@ -322,6 +443,50 @@ mod tests {
         };
         f(&mut ch, out, rx)
     }
+    #[test]
+    fn jcode_passes_model_and_selected_provider_together() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[providers.Team]\nbase_url='https://example.invalid/v1'\napi_key='fixture'\n",
+        )
+        .unwrap();
+        exchange(Agent::Jcode, Mode::Read, |ch, _, _| {
+            for (provider, flag, value) in [
+                ("opencode", "--provider", "opencode"),
+                ("profile:Team", "--provider-profile", "Team"),
+            ] {
+                let req = Request {
+                    provider: provider.into(),
+                    model: "example-model".into(),
+                    exe: "dummy".into(),
+                    cwd: ".".into(),
+                    lang: Lang::En,
+                    prompt: "test".into(),
+                    mode: Mode::Read,
+                    effort: None,
+                    session: None,
+                    temporary: false,
+                    extra_dirs: vec![],
+                };
+                let cx = Context {
+                    capture: None,
+                    req: &req,
+                    tx: ch.cx.tx,
+                    stop: ch.cx.stop,
+                    input: ch.cx.input,
+                    wake: None,
+                    launch: ch.cx.launch,
+                };
+                let mut cmd = std::process::Command::new("dummy");
+                cmd.env("JCODE_HOME", home.path());
+                cx.extra(&mut cmd).unwrap();
+                let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+                assert!(args.ends_with(&[flag, value, "--model", "example-model"]));
+            }
+        });
+    }
+
     #[test]
     fn codex_requires_explicit_approval_and_avoids_duplicate_text() {
         let request = json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"command":"echo ok"}});
@@ -444,6 +609,7 @@ mod tests {
             };
             let mut ch = Channel {
                 cx: Context {
+                    capture: None,
                     launch: &launch,
                     req: &req,
                     tx: ch.cx.tx,
@@ -451,7 +617,7 @@ mod tests {
                     input: ch.cx.input,
                     wake: None,
                 },
-                stdin: Box::new(out.clone()),
+                stdin: Input::Capture(Box::new(out.clone())),
                 ready: false,
                 done: false,
                 requests: vec![],
@@ -469,6 +635,15 @@ mod tests {
             assert_eq!(out.last()["params"]["value"], "review");
             client.read(&mut ch, &json!({"id":6,"result":{}})).unwrap();
             assert_eq!(out.last()["params"]["value"], "beta");
+            assert_eq!(
+                client
+                    .read(&mut ch, &json!({"id":3,"result":{"configOptions":options}}))
+                    .unwrap_err(),
+                Lang::En.t("agent_model_mismatch")
+            );
+            assert!(!ch.ready);
+            let mut options = options;
+            options[1]["currentValue"] = json!("beta");
             client
                 .read(&mut ch, &json!({"id":3,"result":{"configOptions":options}}))
                 .unwrap();
@@ -476,6 +651,28 @@ mod tests {
             client.read(&mut ch, &json!({"id":5,"result":{}})).unwrap();
             assert_eq!(out.last()["method"], "session/prompt");
         });
+    }
+
+    #[test]
+    fn jcode_notices_are_scoped_to_the_live_session_and_not_appended_to_text() {
+        exchange(Agent::Jcode, Mode::Read, |ch, out, rx| {
+            let mut client = acp::Acp::default();
+            client.start(ch).unwrap();
+            assert!(out.last()["params"]["clientCapabilities"]["session"]["notices"].is_object());
+            client
+                .read(ch, &json!({"id":2,"result":{"sessionId":"one"}}))
+                .unwrap();
+            for session in ["other", "one"] {
+                client.read(ch,&json!({"method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"notice","title":"Background task","description":"Background task started abc123 · Build"}}})).unwrap();
+            }
+            let events: Vec<_> = rx
+                .try_iter()
+                .filter(|e| matches!(e, Event::Tool(_) | Event::Text(_)))
+                .collect();
+            assert!(
+                matches!(events.as_slice(),[Event::Tool(t)] if t.background_id()==Some("abc123"))
+            );
+        })
     }
 
     #[test]
@@ -500,5 +697,129 @@ mod tests {
             assert_eq!(out.last()["result"]["outcome"]["outcome"], "cancelled");
             assert_eq!(client.cancel().unwrap()["method"], "session/cancel")
         })
+    }
+    // Deliberately do not read stdin. A synchronous write of a multi-MiB
+    // request would block the same thread that has to stop this process.
+    #[test]
+    fn non_reading_child() {
+        if std::env::var_os("DECKIYO_PIPE_FIXTURE").is_some() {
+            std::thread::sleep(Duration::from_secs(8));
+        }
+    }
+
+    #[test]
+    fn full_stdin_pipe_does_not_block_cancel_or_handshake_timeout() {
+        struct SendLarge;
+        impl Protocol for SendLarge {
+            fn configure(&self, _: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
+                cmd.env("DECKIYO_PIPE_FIXTURE", "1")
+                    .args(["--exact", "agents::transport::tests::non_reading_child"]);
+                Ok(())
+            }
+            fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String> {
+                ch.send(json!({"payload":"x".repeat(2*1024*1024)}))
+            }
+            fn read(&mut self, _: &mut Channel<'_>, _: &V) -> Result<(), String> {
+                Ok(())
+            }
+            fn reply(&mut self, _: &mut Channel<'_>, _: &V, _: &[V]) -> Result<(), String> {
+                unreachable!()
+            }
+            fn cancel(&self) -> Option<V> {
+                Some(json!({"cancel":true}))
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        for cancel in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let (_, input) = mpsc::channel();
+            let mut launch = Deck::new().agent_launch(Agent::Acp, vec![]);
+            launch.profile.limits =
+                serde_json::from_value(json!({"handshake":if cancel {30} else {1}})).unwrap();
+            let req = Request {
+                exe: std::env::current_exe().unwrap(),
+                cwd: tmp.path().into(),
+                lang: Lang::En,
+                prompt: String::new(),
+                model: String::new(),
+                mode: Mode::Read,
+                effort: None,
+                provider: String::new(),
+                session: None,
+                temporary: false,
+                extra_dirs: vec![],
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let watchdog = thread::spawn(move || {
+                assert!(matches!(
+                    rx.recv_timeout(Duration::from_secs(4)),
+                    Ok(Event::Child(_))
+                ));
+                if cancel {
+                    thread::sleep(Duration::from_millis(160));
+                    flag.store(true, Ordering::Release);
+                }
+            });
+            let started = Instant::now();
+            let result = Channel::run(
+                Context {
+                    capture: None,
+                    req: &req,
+                    launch: &launch,
+                    tx: &tx,
+                    stop: &stop,
+                    input: &input,
+                    wake: None,
+                },
+                SendLarge,
+            );
+            watchdog.join().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            if cancel {
+                assert_eq!(result, Ok(true));
+            } else {
+                assert_eq!(
+                    result,
+                    Err(Lang::En.t("agent_timeout").replace("{seconds}", "1"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_takes_priority_when_a_blocked_pipe_wakes() {
+        struct Slow {
+            tx: Sender<Vec<u8>>,
+            resume: Receiver<()>,
+        }
+        impl Write for Slow {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.tx.send(bytes.to_vec()).unwrap();
+                if bytes == b"first" {
+                    self.resume.recv_timeout(Duration::from_secs(3)).unwrap();
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (tx, observed) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let mut pipe = Input::pipe(Slow { tx, resume });
+        pipe.queue(b"first".to_vec(), Lang::En).unwrap();
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(3)).unwrap(),
+            b"first"
+        );
+        pipe.queue(b"queued".to_vec(), Lang::En).unwrap();
+        pipe.finish(Some(json!({"cancel":true})));
+        release.send(()).unwrap();
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(3)).unwrap(),
+            b"{\"cancel\":true}\n"
+        );
+        assert!(observed.recv_timeout(Duration::from_secs(3)).is_err());
     }
 }

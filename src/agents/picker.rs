@@ -9,12 +9,61 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+// Keep the full native hit target, focus and tooltip while aligning every
+// label to the same leading edge, independent of ID length.
+fn model_row(ui: &mut Ui<'_>, name: &str, icon: I, tip: &str, source: &str) -> bool {
+    let t = ui.theme();
+    ui.row().w_fill().children(|ui| {
+        let r = ui
+            .button("")
+            .small()
+            .ghost()
+            .w_fill()
+            .aria_label(name)
+            .tooltip(tip)
+            .response();
+        ui.row()
+            .absolute()
+            .inset(0)
+            .px(8)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                ui.icon(icon).size(15).text_color(if icon == I::Check {
+                    t.ring
+                } else {
+                    t.muted_foreground
+                });
+                ui.text(name).text_size(13).w_fill().truncate();
+                if !source.is_empty() {
+                    ui.row().w(105).justify_end().children(|ui| {
+                        ui.text(source).text_size(11).muted().truncate();
+                    });
+                }
+            });
+        r.clicked()
+    })
+}
 #[derive(Default, Debug)]
 struct Catalog {
     selected: String,
     models: Vec<String>,
+    sources: credentials::Sources,
     levels: Vec<Effort>,
     current: Option<Effort>,
+}
+
+fn model_tip(model: &str, source: &credentials::Source, l: Lang) -> String {
+    let mut tip = format!("{model}\n{}", source.provider);
+    if !source.auth.is_empty() {
+        tip.push_str(" · ");
+        tip.push_str(if source.auth == "api key" {
+            l.t("route_auth_api")
+        } else {
+            source.auth
+        });
+    }
+    tip
 }
 
 fn valid_model(s: &str) -> bool {
@@ -27,8 +76,8 @@ impl Catalog {
         if !valid_model(selected) {
             return None;
         }
-        let mut models = vec![selected.to_owned()];
-        let mut seen = std::collections::HashSet::from([selected]);
+        let mut models = vec![];
+        let mut seen = std::collections::HashSet::new();
         for item in report["models"].as_array()? {
             if let Some(name) = item.as_str().map(str::trim)
                 && valid_model(name)
@@ -51,6 +100,7 @@ impl Catalog {
             .filter(|e| levels.contains(e));
         Some(Self {
             selected: selected.into(),
+            sources: Default::default(),
             models,
             levels,
             current,
@@ -66,10 +116,124 @@ struct Query {
     cwd: PathBuf,
     temporary: bool,
     provider: String,
+    selected_provider: String,
+    legacy_selection: bool,
     model: String,
+    configured: Vec<String>,
+}
+
+fn wait_success(child: &mut std::process::Child, limit: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+fn agy_signed_in() -> bool {
+    // Mirror Jcode's explicit override and PATH lookup. Never resolve a
+    // relative executable against the open project or capture account data.
+    let path = match env::var_os("JCODE_ANTIGRAVITY_CLI") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let exe = format!("agy{}", env::consts::EXE_SUFFIX);
+            let Some(path) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(&exe))
+                .find(|path| path.is_file())
+            else {
+                return false;
+            };
+            path
+        }
+    };
+    if !super::ui::valid(&path) {
+        return false;
+    }
+    crate::engine::command(&path)
+        .args(["login", "--status"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok_and(|mut child| wait_success(&mut child, Duration::from_secs(5)))
 }
 
 impl Query {
+    fn merge_presets(&self, catalog: &mut Catalog, authorized: bool) {
+        if !authorized {
+            *catalog = Catalog::default();
+            return;
+        }
+        if !self.provider.is_empty() {
+            // CLI catalogs on custom endpoints are often the stock list.
+            // Never advertise those IDs, even when the user left the list empty.
+            catalog.models.clone_from(&self.configured);
+            if self.configured.is_empty() {
+                catalog.selected.clear();
+                catalog.levels.clear();
+                catalog.current = None;
+            }
+            return;
+        }
+        if self.configured.is_empty() {
+            return;
+        }
+        let mut models = self.configured.clone();
+        for model in std::mem::take(&mut catalog.models) {
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        catalog.models = models;
+    }
+
+    fn merge_jcode(
+        &self,
+        catalog: &mut Catalog,
+        sources: &mut credentials::Sources,
+        unavailable: &std::collections::HashSet<String>,
+    ) {
+        if self.configured.is_empty() || self.provider.is_empty() {
+            return;
+        }
+        // Preserve Jcode's route identity. A saved ID alone is never
+        // evidence of a valid login for a provider or a named profile.
+        let (provider, auth) =
+            if let Some(template) = sources.values().flatten().find(|s| s.id == self.provider) {
+                (template.provider.clone(), template.auth)
+            } else if let Some(name) = self.provider.strip_prefix("profile:") {
+                // A profile may report a transport alias instead of its name.
+                // fetch() has already checked the original profile's credentials.
+                (name.to_owned(), "api key")
+            } else {
+                return;
+            };
+        for id in &self.configured {
+            if credentials::zen_client_only(&self.provider, id) || unavailable.contains(id) {
+                continue;
+            }
+            let entry = sources.entry(id.clone()).or_default();
+            if !entry.iter().any(|s| s.id == self.provider) {
+                entry.push(credentials::Source {
+                    id: self.provider.clone(),
+                    provider: provider.clone(),
+                    auth,
+                });
+            }
+            if !catalog.models.contains(id) {
+                catalog.models.push(id.clone());
+            }
+        }
+    }
+
     fn protocol_catalog(&self) -> Option<Catalog> {
         let mut cmd = crate::engine::command(&self.path);
         let requests = match self.agent {
@@ -80,6 +244,7 @@ impl Query {
                     json!({"method":"initialized"}),
                     json!({"id":2,"method":"model/list","params":{"limit":100}}),
                     json!({"id":3,"method":"config/read","params":{}}),
+                    json!({"id":4,"method":"account/read","params":{"refreshToken":false}}),
                 ]
             }
             Agent::Claude => {
@@ -124,6 +289,7 @@ impl Query {
             std::thread::spawn(move || {
                 let mut rows = None;
                 let mut config = None;
+                let mut account = None;
                 for line in BufReader::new(output.take(8 * 1024 * 1024))
                     .lines()
                     .map_while(Result::ok)
@@ -132,7 +298,12 @@ impl Query {
                         continue;
                     };
                     if v["response"]["request_id"] == "list" {
-                        let _ = tx.send((v["response"]["response"]["models"].take(), Value::Null));
+                        let body = &mut v["response"]["response"];
+                        let _ = tx.send((
+                            body["models"].take(),
+                            Value::Null,
+                            credentials::claude(&body["account"]),
+                        ));
                         break;
                     }
                     if v["id"] == 2 {
@@ -141,17 +312,25 @@ impl Query {
                     if v["id"] == 3 {
                         config = Some(v["result"]["config"].take())
                     }
-                    if rows.is_some() && config.is_some() {
-                        let _ = tx.send((
-                            rows.take().unwrap_or_default(),
-                            config.take().unwrap_or_default(),
-                        ));
+                    if v["id"] == 4 {
+                        account = Some(v["result"]["account"].take());
+                    }
+                    if let (Some(models), Some(cfg), Some(acct)) =
+                        (&mut rows, &mut config, &account)
+                    {
+                        let ready = credentials::codex(cfg, acct);
+                        let _=tx.send((models.take(),json!({"model":cfg["model"],"model_reasoning_effort":cfg["model_reasoning_effort"]}),ready));
                         break;
                     }
                 }
             });
-            let (rows, config) = rx.recv_timeout(Duration::from_secs(15)).ok()?;
-            self.decode(rows.as_array()?, &config)
+            let (rows, config, ready) = rx.recv_timeout(Duration::from_secs(15)).ok()?;
+            let authorized = if self.provider.is_empty() {
+                ready
+            } else {
+                credentials::has_env(&self.key)
+            };
+            self.decode(rows.as_array()?, &config, authorized)
         };
         let result = run();
         let _ = process.interrupt();
@@ -159,7 +338,7 @@ impl Query {
         result
     }
 
-    fn decode(&self, rows: &[Value], config: &Value) -> Option<Catalog> {
+    fn decode(&self, rows: &[Value], config: &Value, authorized: bool) -> Option<Catalog> {
         let claude = self.agent == Agent::Claude;
         let name = |r: &Value| {
             if claude {
@@ -176,7 +355,13 @@ impl Query {
                     .to_owned()
             }
         };
-        let models = rows.iter().map(name).collect::<Vec<_>>();
+        let available =
+            |r: &Value| r["hidden"] != true && r["available"] != false && r["disabled"] != true;
+        let models = rows
+            .iter()
+            .filter(|r| available(r))
+            .map(name)
+            .collect::<Vec<_>>();
         let configured = config["model"].as_str().unwrap_or_default();
         let selected = if !self.model.is_empty() {
             self.model.clone()
@@ -212,30 +397,141 @@ impl Query {
                     .or_else(|| r["defaultReasoningEffort"].as_str());
             }
         }
-        Catalog::parse(
+        let mut catalog = Catalog::parse(
             json!({"selected_model":selected,"models":models,"available_efforts":levels,"reasoning_effort":current}),
-        )
+        )?;
+        self.merge_presets(&mut catalog, authorized);
+        if !self.configured.is_empty() {
+            let denied: std::collections::HashSet<_> = rows
+                .iter()
+                .filter(|r| !available(r))
+                .flat_map(|r| [name(r), r["value"].as_str().unwrap_or_default().to_owned()])
+                .collect();
+            catalog.models.retain(|id| !denied.contains(id));
+            if denied.contains(&catalog.selected) {
+                catalog.selected.clear();
+                catalog.current = None;
+                catalog.levels.clear();
+            }
+        }
+        Some(catalog)
     }
 
     fn fetch(&self) -> Option<Catalog> {
         if self.agent != Agent::Jcode {
-            return self.protocol_catalog();
+            return self.protocol_catalog().or_else(|| {
+                if !self.provider.is_empty()
+                    && !self.configured.is_empty()
+                    && credentials::has_env(&self.key)
+                    && super::ui::valid(&self.path)
+                {
+                    Some(Catalog {
+                        selected: self.model.clone(),
+                        models: self.configured.clone(),
+                        ..Default::default()
+                    })
+                } else {
+                    None
+                }
+            });
         }
+        // Temporary commands use a projected profile; check authorization
+        // against the source profile, never files created in a project.
+        let home = history::home(Agent::Jcode);
+        let auth = self.jcode_json(&["auth", "status", "--json"], &self.provider, "")?;
+        let credentials = credentials::Jcode::new(&auth, home.as_deref(), agy_signed_in);
+        let args = ["model", "list", "--json"];
+        // Do not inject the selected model into the default provider's routes.
+        let base_model = if self.legacy_selection
+            || (!self.selected_provider.is_empty() && self.selected_provider != self.provider)
+        {
+            ""
+        } else {
+            &self.model
+        };
+        let mut report = self.jcode_json(&args, &self.provider, base_model)?;
+        let unavailable = report["routes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| {
+                r["available"] != true && credentials.route_id(r).as_deref() == Some(&self.provider)
+            })
+            .filter_map(|r| r["model"].as_str().map(str::to_owned))
+            .collect::<std::collections::HashSet<_>>();
+        let mut sources = credentials.filter(&mut report);
+        let mut catalog = Catalog::parse(report)?;
+        if !self.provider.is_empty() {
+            if !credentials.authorized(&self.provider) {
+                return Some(Catalog::default());
+            }
+            sources.retain(|_, routes| {
+                routes.retain(|r| r.id == self.provider);
+                !routes.is_empty()
+            });
+            catalog.models.retain(|id| sources.contains_key(id));
+        }
+        if let Some(ids) = credentials.models.get(&self.provider) {
+            let mut named = self.clone();
+            for id in ids {
+                if !named.configured.contains(id) {
+                    named.configured.push(id.clone())
+                }
+            }
+            named.merge_jcode(&mut catalog, &mut sources, &unavailable);
+        } else {
+            self.merge_jcode(&mut catalog, &mut sources, &unavailable);
+        }
+        // An explicit --provider narrows Jcode's entire catalog. Query only
+        // the effort metadata on that route, retaining the other providers.
+        let selected_provider = if self.legacy_selection {
+            match sources.get(&self.model).map(Vec::as_slice) {
+                Some([only]) => &only.id,
+                _ => {
+                    catalog.levels.clear();
+                    catalog.current = None;
+                    catalog.sources = sources;
+                    return Some(catalog);
+                }
+            }
+        } else {
+            &self.selected_provider
+        };
+        if credentials::zen_client_only(selected_provider, &self.model) {
+            catalog.levels.clear();
+            catalog.current = None;
+        } else if !selected_provider.is_empty() && base_model.is_empty() && !self.model.is_empty() {
+            catalog.levels.clear();
+            catalog.current = None;
+            if let Some(detail) = self
+                .jcode_json(&args, selected_provider, &self.model)
+                .and_then(Catalog::parse)
+                && detail.selected == self.model
+            {
+                catalog.levels = detail.levels;
+                catalog.current = detail.current;
+            }
+        }
+        catalog.sources = sources;
+        Some(catalog)
+    }
+
+    fn jcode_json(&self, args: &[&str], provider: &str, model: &str) -> Option<Value> {
         let mut cmd = crate::engine::command(&self.path);
-        cmd.args(["model", "list", "--json"]).current_dir(&self.cwd);
-        jcode::provider(&mut cmd, &self.provider);
-        if !self.model.is_empty() {
-            if !valid_model(&self.model) {
+        cmd.args(args).current_dir(&self.cwd);
+        // Catalog requests must not mutate a running session's private home.
+        let private = self.temporary.then(tempfile::tempdir).transpose().ok()?;
+        jcode::configure(
+            &mut cmd,
+            provider,
+            private.as_ref().map(tempfile::TempDir::path),
+        )
+        .ok()?;
+        if !model.is_empty() {
+            if !valid_model(model) {
                 return None;
             }
-            cmd.arg("--model").arg(&self.model);
-        }
-        if self.temporary {
-            let home = self.cwd.join(".jcode-private");
-            if home.is_symlink() {
-                return None;
-            }
-            cmd.env("JCODE_HOME", home).env("JCODE_NO_TELEMETRY", "1");
+            cmd.arg("--model").arg(model);
         }
         let mut child = cmd
             .stdin(Stdio::null())
@@ -247,23 +543,12 @@ impl Query {
         let reader = std::thread::spawn(move || {
             let mut bytes = vec![];
             stdout.take(8 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
-            Catalog::parse(serde_json::from_slice(&bytes).ok()?)
+            serde_json::from_slice(&bytes).ok()
         });
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => return reader.join().ok()?,
-                Ok(Some(_)) => return None,
-                Ok(None) if start.elapsed() < Duration::from_secs(20) => {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
+        if !wait_success(&mut child, Duration::from_secs(20)) {
+            return None;
         }
+        reader.join().ok()?
     }
 }
 
@@ -283,25 +568,52 @@ impl Deck {
             self.agents.picker = Default::default();
             return;
         }
+        let preset = self
+            .data
+            .agents
+            .profiles
+            .get(&agent)
+            .and_then(controls::Profile::active);
+        if preset.is_some_and(|p| !p.valid("config", agent)) {
+            self.agents.picker = Default::default();
+            return;
+        }
+        let mut configured = preset.map(controls::Entry::model_ids).unwrap_or_default();
+        if configured.is_empty()
+            && let Some(model) = self.data.agents.models.get(&agent)
+            && crate::routes::valid_model_id(model)
+        {
+            configured.push(model.clone());
+        }
         if agent == Agent::Acp {
             let model = self.agent_model();
-            let catalog = self.selected.map(|i| {
-                let caps = &self.data.chats[i].live.acp;
-                let levels = if model.is_empty() || model == caps.model {
-                    caps.levels
-                        .iter()
-                        .filter_map(|s| Effort::agent_parse(s))
-                        .collect()
-                } else {
-                    vec![]
-                };
-                Catalog {
-                    selected: caps.model.clone(),
-                    models: vec![],
-                    levels,
-                    current: Effort::agent_parse(&caps.effort),
-                }
-            });
+            let catalog = self
+                .selected
+                .map(|i| {
+                    let caps = &self.data.chats[i].live.acp;
+                    let levels = if model.is_empty() || model == caps.model {
+                        caps.levels
+                            .iter()
+                            .filter_map(|s| Effort::agent_parse(s))
+                            .collect()
+                    } else {
+                        vec![]
+                    };
+                    Catalog {
+                        selected: caps.model.clone(),
+                        models: caps.models.clone(),
+                        sources: Default::default(),
+                        levels,
+                        current: Effort::agent_parse(&caps.effort),
+                    }
+                })
+                .or_else(|| {
+                    (!configured.is_empty()).then(|| Catalog {
+                        selected: model.into(),
+                        models: configured,
+                        ..Default::default()
+                    })
+                });
             let picker = &mut self.agents.picker;
             picker.pending = None;
             picker.query = None;
@@ -310,25 +622,20 @@ impl Deck {
         }
         let query = Query {
             agent,
-            key: self
-                .data
-                .agents
-                .profiles
-                .get(&agent)
-                .and_then(controls::Profile::active)
-                .map(|p| p.extra.clone())
-                .unwrap_or_default(),
+            key: preset.map(|p| p.extra.clone()).unwrap_or_default(),
+            configured,
             path: self.agent_path(agent).into(),
             cwd: self.data.cwd.clone(),
             temporary: self.workspaces.temporary(&self.data.cwd),
-            provider: self
-                .data
-                .agents
-                .profiles
-                .get(&agent)
-                .and_then(controls::Profile::active)
-                .map(|p| p.value.clone())
-                .unwrap_or_default(),
+            provider: preset.map(|p| p.value.clone()).unwrap_or_default(),
+            selected_provider: self.jcode_selected_provider().into(),
+            legacy_selection: agent == Agent::Jcode
+                && !self.data.model.is_empty()
+                && self.jcode_selected_provider().is_empty()
+                && self
+                    .selected
+                    .and_then(|i| self.data.chats[i].session.as_ref())
+                    .is_some_and(|id| self.data.agents.session_models.contains_key(id)),
             model: self.agent_model().into(),
         };
         let picker = &mut self.agents.picker;
@@ -365,7 +672,29 @@ impl Deck {
         }
         self.model()
     }
+    fn jcode_session_options(&self) -> Option<&Capabilities> {
+        let chat = &self.data.chats[self.selected?];
+        let caps = &chat.live.acp;
+        (chat.agent == Agent::Jcode
+            && caps.reported_options
+            && !caps.model.is_empty()
+            && caps.model == self.picker_name())
+        .then_some(caps)
+    }
+
     pub(crate) fn picker_levels(&self) -> (Vec<Effort>, Option<Effort>) {
+        if self.jcode_client_only() {
+            return (vec![], None);
+        }
+        if let Some(caps) = self.jcode_session_options() {
+            let levels: Vec<_> = caps
+                .levels
+                .iter()
+                .filter_map(|v| Effort::agent_parse(v))
+                .collect();
+            let current = Effort::agent_parse(&caps.effort).filter(|v| levels.contains(v));
+            return (levels, current);
+        }
         self.agents
             .picker
             .catalog
@@ -373,20 +702,112 @@ impl Deck {
             .map(|c| (c.levels.clone(), c.current))
             .unwrap_or_default()
     }
-    pub(crate) fn picker_status(&self) -> &'static str {
-        self.data.lang.t(if self.agent() == Agent::Acp {
+    pub(crate) fn picker_status(&self) -> String {
+        if self.jcode_client_only() {
+            return self.data.lang.t("jc_zen_client_only").into();
+        }
+        let picker = &self.agents.picker;
+        let session = self.jcode_session_options();
+        let key = if self.agent() == Agent::Acp && self.selected.is_none() {
             "acp_list"
-        } else if self.agents.picker.pending.is_some() {
+        } else if session.is_none() && picker.pending.is_some() {
             "jc_loading"
-        } else if self.agents.picker.catalog.is_none() {
+        } else if session.is_none() && picker.catalog.is_none() {
             "jc_failed"
         } else {
             "jc_no_effort"
+        };
+        self.data
+            .lang
+            .t(key)
+            .replace("{agent}", self.agent().name())
+    }
+    fn jcode_selected_provider(&self) -> &str {
+        if self.agent() != Agent::Jcode {
+            return "";
+        }
+        self.selected.map_or(&self.agents.draft_provider, |i| {
+            &self.data.chats[i].provider
         })
     }
-    pub(super) fn choose_agent_model(&mut self, model: String) {
-        if !valid_model(&model) || model == self.agent_model() {
+
+    fn jcode_client_only(&self) -> bool {
+        if self.agent() != Agent::Jcode {
+            return false;
+        }
+        let mut provider = self.jcode_selected_provider();
+        if provider.is_empty() {
+            provider = self
+                .data
+                .agents
+                .profiles
+                .get(&Agent::Jcode)
+                .and_then(controls::Profile::active)
+                .map_or("", |p| p.value.as_str());
+        }
+        credentials::zen_client_only(provider, self.agent_model())
+    }
+
+    pub(crate) fn jcode_send_provider(&self) -> Result<String, &'static str> {
+        if self.jcode_client_only() {
+            return Err("jc_zen_client_only");
+        }
+        let selected = self.jcode_selected_provider();
+        if !selected.is_empty() {
+            if selected.starts_with('-')
+                || selected.contains(char::is_control)
+                || selected
+                    .strip_prefix("profile:")
+                    .is_some_and(|s| s.is_empty() || s.starts_with('-'))
+            {
+                return Err("jc_choose_route");
+            }
+            return Ok(selected.to_owned());
+        }
+        // Before route-aware selection, only the explicitly chosen model was
+        // stored. Never guess between accounts, or move a CLI default chat.
+        let Some(session) = self
+            .selected
+            .and_then(|i| self.data.chats[i].session.as_ref())
+        else {
+            return Ok(String::new());
+        };
+        if !self.data.agents.session_models.contains_key(session) || self.data.model.is_empty() {
+            return Ok(String::new());
+        }
+        let picker = &self.agents.picker;
+        if picker.pending.is_some() {
+            return Err("jc_loading");
+        }
+        if picker.query.as_ref().is_some_and(|q| {
+            q.agent == Agent::Jcode && q.model == self.data.model && q.cwd == self.data.cwd
+        }) && let Some(routes) = picker
+            .catalog
+            .as_ref()
+            .and_then(|c| c.sources.get(&self.data.model))
+            && let [route] = routes.as_slice()
+        {
+            return Ok(route.id.clone());
+        }
+        Err("jc_choose_route")
+    }
+
+    pub(super) fn choose_agent_model(&mut self, model: String, provider: String) {
+        if !valid_model(&model)
+            || (model == self.agent_model() && provider == self.jcode_selected_provider())
+        {
             return;
+        }
+        if self.agent() == Agent::Jcode {
+            if let Some(i) = self.selected {
+                let chat = &mut self.data.chats[i];
+                if chat.provider != provider {
+                    chat.live.acp = Default::default();
+                }
+                chat.provider = provider;
+            } else {
+                self.agents.draft_provider = provider;
+            }
         }
         self.data.model = model.clone();
         if let Some(i) = self.selected
@@ -394,6 +815,12 @@ impl Deck {
             && !self.workspaces.temporary(&self.data.chats[i].cwd)
         {
             self.data.agents.session_models.insert(id.clone(), model);
+            if self.data.chats[i].agent == Agent::Jcode {
+                self.data
+                    .agents
+                    .session_providers
+                    .insert(id.clone(), self.data.chats[i].provider.clone());
+            }
         }
         self.set_effort(None);
     }
@@ -401,6 +828,7 @@ impl Deck {
         let l = self.data.lang;
         let agent = self.agent();
         let current = self.picker_name().to_string();
+        let current_provider = self.jcode_selected_provider().to_owned();
         let mut choice = None;
         let original = if let Some(i) = self.selected {
             self.data.chats[i].turns.last().map_or("", |t| &t.model)
@@ -408,12 +836,26 @@ impl Deck {
             self.agent_default_model()
         }
         .to_string();
-        let picker = &mut self.agents.picker;
         ui.popover(trigger)
             .side(Side::Top)
             .align(Align::End)
-            .w(320)
+            .w(if agent == Agent::Jcode { 380 } else { 320 })
             .children(|ui| {
+                let checks = self.model_checks(agent);
+                let active = self
+                    .data
+                    .agents
+                    .profiles
+                    .get(&agent)
+                    .and_then(controls::Profile::active);
+                let jcode_route = active.map_or("", |p| p.value.as_str());
+                let manual =
+                    matches!(agent, Agent::Codex | Agent::Claude) && !jcode_route.is_empty();
+                let hidden = |id: &str| {
+                    (agent != Agent::Jcode || !jcode_route.is_empty())
+                        && checks.get(id) == Some(&"mb_unavailable")
+                };
+                let picker = &mut self.agents.picker;
                 ui.column().w_fill().gap(5).children(|ui| {
                     ui.row().w_fill().gap(4).children(|ui| {
                         ui.text_input(&mut picker.filter)
@@ -434,82 +876,140 @@ impl Deck {
                             picker.query = None;
                         }
                     });
-                    if !original.is_empty()
-                        && original != current
-                        && picker.filter.is_empty()
-                        && ui
-                            .button(l.t(if self.selected.is_some() {
-                                "original_model"
-                            } else {
-                                "default_model"
-                            }))
-                            .small()
-                            .ghost()
-                            .icon(I::RotateCcw)
-                            .tooltip(&original)
-                            .w_fill()
-                            .clicked()
-                    {
-                        choice = Some(original.clone());
-                    }
-                    let query = picker.filter.trim().to_lowercase();
                     let names = picker
                         .catalog
                         .as_ref()
-                        .map(|c| &c.models)
-                        .filter(|m| !m.is_empty())
-                        .or_else(|| self.agents.models.get(&agent));
+                        .map_or(&[][..], |c| c.models.as_slice());
+                    if agent != Agent::Jcode
+                        && !original.is_empty()
+                        && names.contains(&original)
+                        && !hidden(&original)
+                        && original != current
+                        && picker.filter.is_empty()
+                        && model_row(
+                            ui,
+                            l.t(if self.selected.is_some() {
+                                "original_model"
+                            } else {
+                                "default_model"
+                            }),
+                            I::RotateCcw,
+                            &original,
+                            "",
+                        )
+                    {
+                        choice = Some((original.clone(), String::new()));
+                    }
+                    if names.iter().any(|m| hidden(m)) {
+                        ui.text(l.t("mb_unavailable_hint"))
+                            .text_size(12)
+                            .muted()
+                            .w_fill();
+                    }
+                    let query = picker.filter.trim().to_lowercase();
                     let mut matches = names
-                        .into_iter()
-                        .flatten()
-                        .filter(|m| m.to_lowercase().contains(&query));
+                        .iter()
+                        .filter(|m| !hidden(m) && m.to_lowercase().contains(&query))
+                        .peekable();
+                    if matches.peek().is_none() {
+                        let key = if picker.pending.is_some() {
+                            "jc_loading"
+                        } else if manual && active.is_some_and(|p| !credentials::has_env(&p.extra))
+                        {
+                            "multi_no_key"
+                        } else if manual && checks.is_empty() {
+                            "mb_manual_empty"
+                        } else if !names.is_empty() && names.iter().all(|m| hidden(m)) {
+                            return;
+                        } else if agent == Agent::Acp && picker.catalog.is_none() {
+                            "acp_list"
+                        } else if picker.catalog.is_none() {
+                            "jc_failed"
+                        } else if names.is_empty() {
+                            "no_authorized_models"
+                        } else {
+                            "no_match"
+                        };
+                        ui.text(l.t(key)).text_size(12).muted().w_fill();
+                        return;
+                    }
                     ui.scroll().max_h(248).w_fill().children(|ui| {
                         ui.column().w_fill().gap(2).children(|ui| {
                             for m in matches.by_ref().take(100 + picker.extra_rows) {
-                                if ui
-                                    .button(crate::short(m, 32))
-                                    .tooltip(m)
-                                    .icon(if m == &current { I::Check } else { I::Cube })
-                                    .small()
-                                    .ghost()
-                                    .w_fill()
-                                    .clicked()
+                                if let Some(routes) =
+                                    picker.catalog.as_ref().and_then(|c| c.sources.get(m))
                                 {
-                                    choice = Some(m.clone());
+                                    for route in routes {
+                                        let selected = m == &current
+                                            && (route.id == current_provider
+                                                || (current_provider.is_empty()
+                                                    && routes.len() == 1));
+                                        let status =
+                                            checks.get(m).filter(|_| route.id == jcode_route);
+                                        let label = status.map_or_else(
+                                            || route.provider.clone(),
+                                            |key| format!("{} · {}", route.provider, l.t(key)),
+                                        );
+                                        if model_row(
+                                            ui,
+                                            m,
+                                            if selected { I::Check } else { I::Cube },
+                                            &model_tip(m, route, l),
+                                            &label,
+                                        ) {
+                                            choice = Some((m.clone(), route.id.clone()));
+                                        }
+                                    }
+                                } else if model_row(
+                                    ui,
+                                    m,
+                                    if m == &current { I::Check } else { I::Cube },
+                                    m,
+                                    checks.get(m).map_or_else(|| l.t("mb_cli"), |key| l.t(key)),
+                                ) {
+                                    choice = Some((m.clone(), String::new()));
                                 }
                             }
                             if matches.next().is_some()
-                                && ui.button(l.t("more")).small().ghost().w_fill().clicked()
+                                && model_row(ui, l.t("more"), I::ChevronDown, l.t("more"), "")
                             {
                                 picker.extra_rows += 100;
                             }
                         });
                     });
-                    if valid_model(picker.filter.trim())
-                        && !names.is_some_and(|v| v.iter().any(|m| m == picker.filter.trim()))
-                        && ui
-                            .button(format!(
-                                "{}  {}",
-                                l.t("jc_use"),
-                                crate::short(picker.filter.trim(), 22)
-                            ))
-                            .small()
-                            .ghost()
-                            .w_fill()
-                            .clicked()
-                    {
-                        choice = Some(picker.filter.trim().to_owned());
-                    }
                     if choice.is_some() {
                         ui.close_popover();
                     }
                 });
             });
-        if let Some(model) = choice {
-            self.choose_agent_model(model);
+        if let Some((model, provider)) = choice {
+            self.choose_agent_model(model, provider);
             ui.request_repaint();
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn check_private_profile(exe: &Path, cwd: &Path) {
+    let query = Query {
+        agent: Agent::Jcode,
+        path: exe.into(),
+        cwd: cwd.into(),
+        temporary: true,
+        provider: "profile:studio".into(),
+        model: "claude-opus-4-6".into(),
+        configured: vec!["claude-opus-4-6".into()],
+        ..Default::default()
+    };
+    let catalog = query.fetch().expect("temporary named profile catalog");
+    assert!(catalog.models.iter().any(|id| id == "claude-opus-4-6"));
+    assert!(
+        catalog
+            .sources
+            .values()
+            .flatten()
+            .all(|source| source.id == "profile:studio")
+    );
 }
 
 #[cfg(test)]
@@ -544,8 +1044,105 @@ mod tests {
             "selected_model":"demo-alpha",
             "available_efforts":["none","minimal","low","medium","high","xhigh","max","swarm","high"],
             "reasoning_effort":"medium",
-            "models":["demo-alpha","demo-beta","demo-gamma","-invalid"]
+            "models":["demo-alpha","demo-alpha","demo-beta","demo-gamma","-invalid"]
         })).unwrap()
+    }
+
+    #[test]
+    fn an_empty_custom_endpoint_never_inherits_the_public_catalog() {
+        let q = Query {
+            provider: "https://provider.invalid".into(),
+            ..Default::default()
+        };
+        let mut c = sample();
+        q.merge_presets(&mut c, true);
+        assert!(c.models.is_empty() && c.selected.is_empty() && c.levels.is_empty());
+        let mut c = sample();
+        q.merge_presets(&mut c, false);
+        assert!(c.models.is_empty() && c.selected.is_empty() && c.levels.is_empty());
+    }
+
+    #[test]
+    fn presets_are_scoped_to_the_authenticated_endpoint() {
+        let mut q = Query {
+            provider: "https://example.invalid/v1".into(),
+            configured: vec!["mine".into(), "demo-beta".into()],
+            ..Default::default()
+        };
+        let mut c = sample();
+        q.merge_presets(&mut c, false);
+        assert!(c.models.is_empty());
+        let mut c = sample();
+        q.merge_presets(&mut c, true);
+        assert_eq!(c.models, ["mine", "demo-beta"]);
+        q.provider.clear();
+        let mut c = sample();
+        q.merge_presets(&mut c, true);
+        assert_eq!(c.models, ["mine", "demo-beta", "demo-alpha", "demo-gamma"]);
+    }
+    #[test]
+    fn an_explicitly_disabled_model_cannot_be_added_back_by_a_preset() {
+        let q = Query {
+            agent: Agent::Claude,
+            configured: vec![
+                "hidden".into(),
+                "disabled".into(),
+                "offline".into(),
+                "valid".into(),
+            ],
+            model: "valid".into(),
+            ..Default::default()
+        };
+        let c = q
+            .decode(
+                &[
+                    json!({"value":"hidden","resolvedModel":"resolved-hidden","hidden":true}),
+                    json!({"value":"disabled","disabled":true}),
+                    json!({"value":"offline","available":false}),
+                    json!({"value":"valid"}),
+                ],
+                &Value::Null,
+                true,
+            )
+            .unwrap();
+        assert_eq!(c.models, ["valid"]);
+    }
+    #[test]
+    fn jcode_presets_require_a_matching_route_and_keep_zen_filtering() {
+        let mut q = Query {
+            agent: Agent::Jcode,
+            provider: "opencode".into(),
+            configured: vec!["new".into(), "zen-free".into(), "big-pickle".into()],
+            ..Default::default()
+        };
+        let mut c = sample();
+        let mut sources = credentials::Sources::new();
+        q.merge_jcode(&mut c, &mut sources, &Default::default());
+        assert!(!c.models.contains(&"new".to_owned()));
+        sources.insert(
+            "demo-alpha".into(),
+            vec![credentials::Source {
+                id: "opencode".into(),
+                provider: "Zen".into(),
+                auth: "api key",
+            }],
+        );
+        q.merge_jcode(&mut c, &mut sources, &Default::default());
+        assert_eq!(c.models, ["demo-alpha", "demo-beta", "demo-gamma", "new"]);
+        assert_eq!(sources["new"][0].id, "opencode");
+        q.provider = "other".into();
+        q.merge_jcode(&mut c, &mut sources, &Default::default());
+        assert_eq!(sources["new"].len(), 1);
+    }
+    #[test]
+    fn an_empty_filtered_catalog_does_not_add_back_the_selected_model() {
+        let mut report = json!({"selected_model":"old","models":["old","other"],"routes":[
+            {"model":"old","provider":"test","available":true,"method":"api key"}
+        ]});
+        credentials::Jcode::default().filter(&mut report);
+        let c = Catalog::parse(report).unwrap();
+        assert_eq!(c.selected, "old");
+        assert!(c.models.is_empty());
     }
 
     #[test]
@@ -566,17 +1163,116 @@ mod tests {
         app.data.chats.push(serde_json::from_value(serde_json::json!({"title":"demo","agent":"jcode","cwd":app.data.cwd,"session":Agent::Jcode.key("abc"),"turns":[]})).unwrap());
         app.switch(Some(0));
         app.set_effort(Some(Effort::Max));
-        app.choose_agent_model("demo-beta".into());
+        app.choose_agent_model("demo-beta".into(), "opencode".into());
         assert_eq!(app.effort, None);
         app.set_effort(Some(Effort::Xhigh));
         app.mode_override = Some(Mode::Yolo);
         app.switch(None);
         app.switch(Some(0));
         assert_eq!(app.agent_model(), "demo-beta");
+        assert_eq!(app.jcode_send_provider().unwrap(), "opencode");
         assert_eq!(app.effort, Some(Effort::Xhigh));
         assert_eq!(app.mode(), Mode::Read);
     }
 
+    #[test]
+    fn saved_zen_free_model_requires_reselection_without_changing_the_draft() {
+        let mut app = Deck::new();
+        app.data.chats.push(serde_json::from_value(json!({"agent":"jcode","title":"demo","cwd":"demo","provider":"opencode","turns":[],"session":Agent::Jcode.key("test")})).unwrap());
+        app.switch(Some(0));
+        app.data.model = "demo-free".into();
+        app.draft = "unsent".into();
+        assert_eq!(app.jcode_send_provider(), Err("jc_zen_client_only"));
+        assert_eq!(app.picker_levels(), (vec![], None));
+        assert_eq!(app.agent_model(), "demo-free");
+        assert_eq!(app.draft, "unsent");
+        app.choose_agent_model("demo-free".into(), "other".into());
+        assert_eq!(app.jcode_send_provider().unwrap(), "other");
+        app.choose_agent_model("demo".into(), "opencode".into());
+        assert_eq!(app.jcode_send_provider().unwrap(), "opencode");
+    }
+
+    #[test]
+    fn legacy_jcode_selection_requires_one_authenticated_route() {
+        let mut app = Deck::new();
+        let session = Agent::Jcode.key("legacy");
+        app.data.chats.push(
+            serde_json::from_value(
+                json!({"agent":"jcode","cwd":"demo","title":"test","session":session,"turns":[]}),
+            )
+            .unwrap(),
+        );
+        app.data
+            .agents
+            .session_models
+            .insert(session.clone(), "demo-alpha".into());
+        app.switch(Some(0));
+        assert_eq!(app.jcode_send_provider(), Err("jc_choose_route"));
+        let mut catalog = sample();
+        let source = |id: &str| credentials::Source {
+            id: id.into(),
+            provider: id.into(),
+            auth: "api key",
+        };
+        catalog
+            .sources
+            .insert("demo-alpha".into(), vec![source("opencode")]);
+        app.agents.picker.query = Some(Query {
+            agent: Agent::Jcode,
+            cwd: app.data.cwd.clone(),
+            legacy_selection: true,
+            model: "demo-alpha".into(),
+            ..Default::default()
+        });
+        app.agents.picker.catalog = Some(catalog);
+        assert_eq!(app.jcode_send_provider().unwrap(), "opencode");
+        app.agents
+            .picker
+            .catalog
+            .as_mut()
+            .unwrap()
+            .sources
+            .get_mut("demo-alpha")
+            .unwrap()
+            .push(source("antigravity"));
+        assert_eq!(app.jcode_send_provider(), Err("jc_choose_route"));
+        app.choose_agent_model("demo-alpha".into(), "antigravity".into());
+        assert_eq!(app.jcode_send_provider().unwrap(), "antigravity");
+        app.switch(None);
+        assert!(app.jcode_send_provider().unwrap().is_empty());
+        app.data.chats[0].provider.clear();
+        app.switch(Some(0));
+        assert_eq!(app.jcode_send_provider().unwrap(), "antigravity");
+        app.choose_agent_model("demo-alpha".into(), "opencode".into());
+        assert_eq!(app.jcode_send_provider().unwrap(), "opencode");
+    }
+
+    #[test]
+    fn session_effort_takes_priority_for_the_matching_model_only() {
+        let mut app = Deck::new();
+        app.data.chats.push(
+            serde_json::from_value(
+                json!({"agent":"jcode","title":"example","turns":[],"cwd":"demo"}),
+            )
+            .unwrap(),
+        );
+        app.switch(Some(0));
+        app.agents.picker.catalog = Some(sample());
+        let caps = &mut app.data.chats[0].live.acp;
+        caps.reported_options = true;
+        caps.model = "demo-alpha".into();
+        caps.levels = vec!["high".into(), "max".into()];
+        caps.effort = "high".into();
+        assert_eq!(
+            app.picker_levels(),
+            (vec![Effort::High, Effort::Max], Some(Effort::High))
+        );
+        app.data.chats[0].live.acp.levels.clear();
+        assert_eq!(app.picker_levels(), (vec![], None));
+        assert!(app.picker_status().contains("Jcode"));
+        app.data.model = "demo-beta".into();
+        assert!(app.jcode_session_options().is_none());
+    }
     #[test]
     fn jcode_composer() {
         let mut app = Deck::new();
@@ -591,7 +1287,29 @@ mod tests {
             cwd: app.data.cwd.clone(),
             ..Default::default()
         });
-        app.agents.picker.catalog = Some(sample());
+        let mut catalog = sample();
+        catalog.models.push("demo-long-model-3.5-preview".into());
+        let mut report = json!({"models":catalog.models,"routes":[
+            {"provider":"Demo Cloud","method":"api key","available":true,"model":"demo-alpha"},
+            {"provider":"Demo Cloud","method":"api key","available":true,"model":"demo-beta"},
+            {"provider":"Local","method":"oauth","available":true,"model":"demo-beta"},
+            {"provider":"Local","method":"oauth","available":true,"model":"demo-gamma"},
+            {"provider":"Demo Cloud","method":"api key","available":true,"model":"demo-long-model-3.5-preview"}
+        ]});
+        catalog.sources = credentials::Jcode::new(
+            &json!({"providers":[
+                {"id":"demo-cloud","status":"available","credential_source":"environment variable"},
+                {"id":"local","status":"available","credential_source":"oauth"}
+            ]}),
+            None,
+            || false,
+        )
+        .filter(&mut report);
+        assert_eq!(
+            model_tip("demo-beta", &catalog.sources["demo-beta"][0], Lang::Zh),
+            "demo-beta\nDemo Cloud · API 密钥"
+        );
+        app.agents.picker.catalog = Some(catalog);
         ctx.frame(&mut canvas, &mut app);
         click_named(&mut ctx, &mut canvas, &mut app, "demo-alpha  中");
         ctx.frame(&mut canvas, &mut app);
@@ -603,5 +1321,9 @@ mod tests {
         preview(&canvas, "jc-menu");
         click_named(&mut ctx, &mut canvas, &mut app, "demo-beta");
         assert_eq!(app.data.model, "demo-beta");
+        assert!(matches!(
+            app.jcode_send_provider().unwrap().as_str(),
+            "demo-cloud" | "local"
+        ));
     }
 }

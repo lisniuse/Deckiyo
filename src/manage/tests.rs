@@ -688,3 +688,154 @@ fn schedule_results_use_only_the_requested_public_turn() {
         delivery::KEEP
     );
 }
+
+#[test]
+fn schedule_backend_menu_is_independent_of_the_chat() {
+    use crate::agents::Agent;
+    use crate::tests::click;
+    use cpui::accesskit::Role;
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.data.cwd = std::env::current_dir().unwrap();
+    app.data.dark = true;
+    app.version = "0.10.6".into();
+    app.center.fixture = true;
+    app.center.current = TASKS;
+    app.center.exe = app.data.exe.clone();
+    app.center.root = app.data.cwd.clone();
+    app.hub.page = TASKS;
+    let mut theme = chrome::chosen(&app.data, true).skin();
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    let select = |ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, agent: Agent| {
+        for _ in 0..3 {
+            ctx.frame(canvas, app);
+        }
+        click_control(ctx, canvas, app, "schedule_backend");
+        for _ in 0..3 {
+            ctx.frame(canvas, app);
+        }
+        if agent == Agent::Claude {
+            preview(canvas, "schedule-backends");
+        }
+        let rect = ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find_map(|(_, n)| {
+                (n.role() == Role::MenuItem && n.label() == Some(agent.name()))
+                    .then(|| n.bounds())
+                    .flatten()
+            })
+            .expect("missing backend option");
+        click(
+            ctx,
+            canvas,
+            app,
+            ((rect.x0 + rect.x1) / 2.) as f32,
+            ((rect.y0 + rect.y1) / 2.) as f32,
+        );
+        for _ in 0..3 {
+            ctx.frame(canvas, app);
+        }
+        assert_eq!(app.agents.scheduler.backend, agent);
+        assert_eq!(app.agent(), Agent::CodeWhale);
+    };
+    let task = json!({"name":"Review changelog","prompt":"Check release notes","status":"active","cwds":[app.data.cwd],"rrule":"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=30","auto_approve":true});
+    app.center.edit = Some(editor::Editor::new(TASKS, task.clone()));
+    select(&mut ctx, &mut canvas, &mut app, Agent::Claude);
+    assert!(app.agents.scheduler.copy);
+    preview(&canvas, "schedule-copy");
+    select(&mut ctx, &mut canvas, &mut app, Agent::Jcode);
+    assert!(app.data.agents.routines.is_empty());
+    app.center.fixture = false;
+    select(&mut ctx, &mut canvas, &mut app, Agent::CodeWhale);
+    let op = app
+        .center
+        .edit
+        .as_ref()
+        .unwrap()
+        .build(TASKS, &app.data.cwd)
+        .unwrap();
+    assert_eq!(op.data["status"], "paused");
+    assert_eq!(op.data["rrule"], task["rrule"]);
+    assert_eq!(op.data["cwds"], task["cwds"]);
+    assert_eq!(op.data["prompt"], task["prompt"]);
+    assert!(op.data["auto_approve"].is_null());
+    assert_eq!(op.verb, "task_add");
+}
+
+#[test]
+fn backend_switcher_and_visible_sidebar_agree() {
+    use crate::agents::Agent;
+    use cpui::accesskit::Role;
+    let mut app = Deck::new();
+    app.data.lang = Lang::Zh;
+    app.data.dark = true;
+    app.version = "0.10.6".into();
+    app.center.feed = vec![delivery::Entry::new(
+        &json!({"id":"demo","name":"Hidden schedule","status":"paused"}),
+        &V::Null,
+    )];
+    for (i, a) in [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::Claude,
+        Agent::Jcode,
+        Agent::CodeWhale,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let title = [
+            "整理构建日志",
+            "Hidden Codex",
+            "回顾提交记录",
+            "Hidden Jcode",
+            "Hidden CodeWhale",
+        ][i];
+        app.data.chats.push(serde_json::from_value(json!({"agent":a,"cwd":"demo/Deckiyo","session":a.key(&format!("fixture-{i}")),"turns":[],"title":title,"local_pin":i<2})).unwrap());
+    }
+    app.switch(Some(0));
+    let mut theme = chrome::chosen(&app.data, true).skin();
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+    for _ in 0..5 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    let nodes = ctx.accessibility().nodes;
+    assert!(
+        !nodes
+            .iter()
+            .any(|(_, n)| n.label().is_some_and(|label| label.starts_with("Hidden")))
+    );
+    let rect = nodes
+        .into_iter()
+        .filter_map(|(_, n)| {
+            (n.label() == Some("Claude Code") && n.role() == Role::Button)
+                .then(|| n.bounds())
+                .flatten()
+        })
+        .find(|r| r.x0 > 250.)
+        .expect("composer picker");
+    crate::tests::click(
+        &mut ctx,
+        &mut canvas,
+        &mut app,
+        ((rect.x0 + rect.x1) / 2.) as f32,
+        ((rect.y0 + rect.y1) / 2.) as f32,
+    );
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(
+        ctx.accessibility()
+            .nodes
+            .into_iter()
+            .any(|(_, n)| n.role() == Role::MenuItemCheckBox
+                && n.label().is_some_and(|s| s.starts_with("Claude Code")))
+    );
+    preview(&canvas, "backend-menu-dark");
+}

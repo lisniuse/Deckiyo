@@ -1,5 +1,6 @@
 mod advanced;
 mod custom_models;
+pub(crate) use custom_models::{parse as parse_model_ids, valid_model_id};
 mod probe;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,7 @@ struct Provider {
     models: Vec<String>,
     manual: custom_models::ModelList,
     stored: bool,
+    authenticated: bool,
     keyless: bool,
     api_key: bool,
     custom: bool,
@@ -234,6 +236,27 @@ fn valid_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
+// CodeWhale can report a stored key but explicitly mark it as not sent
+// for the selected endpoint. Keep settings and the chat picker distinct.
+fn auth_state(report: &str, id: &str) -> Option<(bool, bool)> {
+    report.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        if fields.next()? != id {
+            return None;
+        }
+        let stored = fields.by_ref().take(3).any(|s| s == "yes");
+        let route = line.split_whitespace().nth(4).unwrap_or_default();
+        let ready = match route {
+            "missing" | "not-sent" | "needs-repair" => false,
+            "owned-oauth-configured"
+            | "external-consent-configured"
+            | "external-consent"
+            | "Codewhale-owned" => true,
+            _ => stored,
+        };
+        Some((stored, ready))
+    })
+}
 fn catalog(exe: &Path) -> Result<Catalog, String> {
     let read = |a: &[&str]| output(exe, None, a);
     let active = read(&["config", "get", "provider"])?;
@@ -311,6 +334,8 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
             }
             if let Some(p) = items.iter_mut().find(|p| same(p)) {
                 p.advanced = advanced::Advanced::read(entry);
+                p.authenticated = !param("api_key").trim().is_empty()
+                    || crate::agents::credentials::has_env(param("api_key_env"));
                 for model in p.advanced.models() {
                     if !p.models.contains(model) {
                         p.models.push(model.clone());
@@ -345,10 +370,11 @@ fn catalog(exe: &Path) -> Result<Catalog, String> {
                 p.model.clone_from(&model);
             }
         }
-        p.stored = auth.lines().any(|line| {
-            let mut fields = line.split_whitespace();
-            fields.next() == Some(&p.id) && fields.take(3).any(|v| v == "yes")
-        });
+        if let Some((stored, authenticated)) = auth_state(&auth, &p.id) {
+            p.stored = stored;
+            p.authenticated = authenticated;
+        }
+        p.authenticated &= !p.advanced.keyless();
         if !p.model.is_empty() && !p.models.contains(&p.model) {
             p.models.insert(0, p.model.clone());
         }
@@ -712,7 +738,7 @@ impl Deck {
                 }
             }
             if refresh {
-                if r.form.id == r.active || r.pending_activation {
+                if (r.form.id == r.active || r.pending_activation) && self.agent().native() {
                     self.data.model.clear();
                 }
                 self.hub = Default::default();
@@ -1413,6 +1439,24 @@ fn route_roundtrip() {
 }
 
 impl Routes {
+    #[cfg(test)]
+    pub(crate) fn authenticated_fixture(&mut self, id: &str) {
+        self.active = id.into();
+        self.items.push(Provider {
+            id: id.into(),
+            authenticated: true,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn authenticated(&self, provider: &str) -> bool {
+        let id = if provider.is_empty() {
+            self.active.as_str()
+        } else {
+            provider
+        };
+        self.items.iter().any(|p| p.id == id && p.authenticated)
+    }
     pub fn options<'a>(
         &'a self,
         id: &str,

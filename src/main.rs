@@ -3,6 +3,7 @@ mod activity;
 mod agents;
 mod app_update;
 mod attachments;
+mod background;
 mod chrome;
 mod code;
 mod conversation;
@@ -24,10 +25,12 @@ mod outline;
 mod permissions;
 mod preferences;
 mod questions;
+mod rewind;
 mod routes;
 mod search;
 mod startup;
 mod state;
+mod studio;
 mod tray;
 mod updates;
 mod workspaces;
@@ -119,7 +122,8 @@ fn open_folder(d: &std::path::Path) -> std::io::Result<()> {
 impl Deck {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         self.prefs.reopen();
-        self.agents.editor = None;
+        self.agents.editors.clear();
+        self.prefs.backend = self.agent();
         self.edit_exe = self.data.exe.to_string_lossy().into_owned();
 
         ui.open_dialog("prefs");
@@ -217,67 +221,16 @@ impl Deck {
                     }
                 }
                 ui.row().h(10);
-                self.history_tree(ui);
+                ui.key(("agent-history", self.agent().short()), |ui| {
+                    self.history_tree(ui)
+                });
                 line(ui);
-                ui.row().w_fill().pt(9).pr(8).gap(6).children(|ui| {
+                ui.row().w_fill().pt(9).gap(6).children(|ui| {
                     if icon(ui, I::Gear, l.t("settings")) {
                         self.action(ui, "prefs");
                     }
-                    if !self.agent().native() {
-                        if ui
-                            .button(self.agent().name())
-                            .ghost()
-                            .small()
-                            .icon_end(I::ChevronDown)
-                            .w_fill()
-                            .tooltip(l.t("agents"))
-                            .clicked()
-                        {
-                            self.agent_settings(ui, self.agent())
-                        }
-                        return;
-                    }
-                    let status = ui
-                        .row()
-                        .w_fill()
-                        .h(32)
-                        .gap(7)
-                        .children_with_response(|ui| {
-                            ui.text("CodeWhale").font_medium().text_size(13);
-                            if !self.version.is_empty() {
-                                ui.text(format!("v{}", self.version))
-                                    .text_size(12)
-                                    .muted()
-                                    .w_fill()
-                                    .truncate();
-                            } else {
-                                ui.spacer();
-                            }
-                            ui.row()
-                                .size(8, 8)
-                                .rounded(4)
-                                .bg(if self.probing.is_some() {
-                                    t.warning
-                                } else if self.version.is_empty() {
-                                    t.danger
-                                } else {
-                                    t.success
-                                });
-                        })
-                        .1;
-                    ui.tooltip(
-                        &status,
-                        l.t(if self.probing.is_some() {
-                            "checking"
-                        } else if self.version.is_empty() {
-                            "unavailable"
-                        } else {
-                            "ready"
-                        }),
-                    );
-                    if hit(ui, status) {
-                        self.engine_settings(ui);
-                    }
+                    ui.row().size(1, 16).bg(t.border);
+                    self.sidebar_agent_picker(ui, width);
                 });
             });
     }
@@ -419,6 +372,7 @@ impl Deck {
                     ui.spacer();
                 }
                 self.task_alerts(ui);
+                self.studio_header(ui);
                 self.jobs_button(ui);
                 let open = folder_actions::workspace_button(ui, l);
                 ui.dropdown_menu(&open)
@@ -500,10 +454,14 @@ impl Deck {
         });
         self.attachment_preview(ui);
         self.images.dialog(ui, self.data.lang);
+        self.marked_attachment();
         self.directory_dialog(ui);
         self.search_dialog(ui);
         self.permission_dialogs(ui);
+        self.origin_dialog(ui);
         self.history_dialogs(ui);
+        self.rewind_dialog(ui);
+        self.desk_dialog(ui);
     }
 }
 impl App for Deck {
@@ -575,6 +533,10 @@ impl App for Deck {
         }
         let modal = [
             "scheduled-approval",
+            "rewind",
+            "rewind-review",
+            "studio",
+            "chat-origin",
             "close-pilotdeck",
             "rename-chat",
             "attachment-preview",
@@ -602,6 +564,12 @@ impl App for Deck {
             .iter()
             .any(|k| ui.is_dialog_open(*k))
         {
+            if ui.shortcut_pressed(Shortcut::command('f'))
+                && self.selected.is_some()
+                && self.hub.page.is_empty()
+            {
+                self.open_desk(ui, studio::Page::Find);
+            }
             for (ch, key) in [
                 ('n', "new"),
                 ('k', "find"),
@@ -654,11 +622,11 @@ impl App for Deck {
                         .bg(bg)
                         .items_center()
                         .children(|ui| {
-                            if !self.agent().native()
-                                && matches!(
-                                    self.hub.page,
-                                    "skills" | "mcp" | "schedules" | "config"
-                                )
+                            if (self.hub.page == "schedules"
+                                && !self.agents.scheduler.backend.native())
+                                || (!self.agent().native()
+                                    && !self.hub.engine_config()
+                                    && matches!(self.hub.page, "skills" | "mcp" | "config"))
                             {
                                 self.multi_view(ui)
                             } else if manage::page(self.hub.page) {

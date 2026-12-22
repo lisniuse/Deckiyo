@@ -15,7 +15,7 @@ pub(super) fn apply_provider(
     match agent {
         Agent::Codex => {
             if let Some(p) = active {
-                if env::var_os(&p.extra).is_none() {
+                if !credentials::has_env(&p.extra) {
                     return Err(lang.t("multi_no_key").into());
                 }
                 cmd.args(["-c","model_provider=\"deckiyo_custom\"","-c",&format!("model_providers.deckiyo_custom={{ name = \"Deckiyo\", base_url = {}, wire_api = \"responses\", env_key = {} }}",json!(p.value),json!(p.extra))]);
@@ -23,9 +23,13 @@ pub(super) fn apply_provider(
         }
         Agent::Claude => {
             if let Some(p) = active {
-                let key =
-                    env::var_os(&p.extra).ok_or_else(|| lang.t("multi_no_key").to_string())?;
-                cmd.env_remove("ANTHROPIC_AUTH_TOKEN")
+                let key = env::var_os(&p.extra)
+                    .filter(|v| !v.to_string_lossy().trim().is_empty())
+                    .ok_or_else(|| lang.t("multi_no_key").to_string())?;
+                cmd.env_remove("CLAUDE_CODE_USE_BEDROCK")
+                    .env_remove("CLAUDE_CODE_USE_VERTEX")
+                    .env_remove("CLAUDE_CODE_USE_FOUNDRY")
+                    .env_remove("ANTHROPIC_AUTH_TOKEN")
                     .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
                     .env("ANTHROPIC_BASE_URL", &p.value)
                     .env("ANTHROPIC_API_KEY", key);
@@ -203,12 +207,16 @@ impl Context<'_> {
         }
         let active = provider.filter(|p| !p.value.is_empty());
         let guide = profile.guidance();
-        if guide.len() > 24000 {
+        if guide.len() > controls::GUIDANCE_LIMIT {
             return Err(self.lang().t("multi_long").into());
         }
         apply_provider(cmd, agent, active, self.lang())?;
+        profile.limits.apply(cmd, agent, active.is_some());
         match agent {
             Agent::Codex => {
+                if profile.diagnostic {
+                    cmd.args(["-c", "mcp_servers={}", "-c", "features.shell_tool=false"]);
+                }
                 if self.req.temporary {
                     cmd.args(["-c", "history.persistence=\"none\""]);
                 }
@@ -222,6 +230,9 @@ impl Context<'_> {
                 }
             }
             Agent::Claude => {
+                if profile.diagnostic {
+                    cmd.args(["--tools", "", "--strict-mcp-config"]);
+                }
                 if !guide.is_empty() {
                     cmd.arg("--append-system-prompt").arg(guide);
                 }
@@ -243,15 +254,22 @@ impl Context<'_> {
                 }
             }
             Agent::Jcode => {
-                jcode::provider(cmd, active.map_or("", |p| p.value.as_str()));
-                if self.req.temporary {
-                    let isolated = self.req.cwd.join(".jcode-private");
-                    if isolated.is_symlink() {
-                        return Err(self.lang().t("multi_invalid").into());
-                    }
-                    std::fs::create_dir_all(&isolated).map_err(|e| e.to_string())?;
-                    cmd.env("JCODE_HOME", &isolated)
-                        .env("JCODE_NO_TELEMETRY", "1");
+                let route = if self.req.provider.is_empty() {
+                    active.map_or("", |p| p.value.as_str())
+                } else {
+                    &self.req.provider
+                };
+                if credentials::zen_client_only(route, &self.req.model) {
+                    return Err(self.lang().t("jc_zen_client_only").into());
+                }
+                let isolated = self
+                    .req
+                    .temporary
+                    .then(|| self.req.cwd.join(".jcode-private"));
+                jcode::configure(cmd, route, isolated.as_deref())
+                    .map_err(|key| self.lang().t(key).to_owned())?;
+                if !self.req.model.is_empty() {
+                    cmd.arg("--model").arg(&self.req.model);
                 }
             }
             _ => {}

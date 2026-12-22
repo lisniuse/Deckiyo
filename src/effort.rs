@@ -111,33 +111,40 @@ impl Deck {
             .side(Side::Top)
             .align(Align::Center)
             .children(|ui| {
-                if ui
-                    .menu_item(l.t(if self.selected.is_some() {
-                        "original_model"
-                    } else {
-                        "default_model"
-                    }))
-                    .icon(if self.data.model.is_empty() {
-                        I::Check
-                    } else {
-                        I::Cube
-                    })
-                    .clicked()
-                {
-                    self.data.model.clear();
-                }
-                for id in self.routes.options(&provider, &self.models) {
+                if self.routes.authenticated(&provider) {
                     if ui
-                        .menu_item(id)
-                        .icon(if self.data.model == *id {
+                        .menu_item(l.t(if self.selected.is_some() {
+                            "original_model"
+                        } else {
+                            "default_model"
+                        }))
+                        .icon(if self.data.model.is_empty() {
                             I::Check
                         } else {
                             I::Cube
                         })
                         .clicked()
                     {
-                        self.data.model = id.clone();
+                        self.data.model.clear();
                     }
+                    for id in self.routes.options(&provider, &self.models) {
+                        if ui
+                            .menu_item(id)
+                            .icon(if self.data.model == *id {
+                                I::Check
+                            } else {
+                                I::Cube
+                            })
+                            .clicked()
+                        {
+                            self.data.model = id.clone();
+                        }
+                    }
+                } else {
+                    ui.text(l.t("no_authorized_models"))
+                        .text_size(12)
+                        .muted()
+                        .w(224);
                 }
                 ui.menu_separator();
                 if ui

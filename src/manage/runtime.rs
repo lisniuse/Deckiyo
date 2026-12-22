@@ -29,6 +29,7 @@ pub enum Event {
 }
 #[derive(Clone)]
 pub struct Api {
+    pub(crate) can_steer: bool,
     pub(super) profile: Option<PathBuf>,
     reload: std::sync::Arc<std::sync::Mutex<Option<mpsc::Sender<bool>>>>,
     pub(crate) root: PathBuf,
@@ -119,7 +120,8 @@ impl Server {
                 .http_status_as_error(false)
                 .timeout_global(Some(Duration::from_secs(35)))
                 .build();
-            let api = Api {
+            let mut api = Api {
+                can_steer: false,
                 profile,
                 reload: Default::default(),
                 root: workspace,
@@ -127,6 +129,9 @@ impl Server {
                 auth: format!("Bearer {token}"),
                 agent: ureq::Agent::new_with_config(config),
             };
+            api.can_steer = api
+                .request("GET", "runtime/info", &V::Null, Lang::En)
+                .is_ok_and(|info| info["capabilities"]["turn_steer"] == true);
             let _ = ready.set(Some(api.clone()));
             if tx.send(Event::Ready(api)).is_err() {
                 return;

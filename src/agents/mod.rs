@@ -1,5 +1,6 @@
 //! Desktop/backend boundary. Only CodeWhale owns the shared scheduler.
 mod acp;
+pub(crate) mod credentials;
 pub(crate) use acp::Capabilities;
 pub(crate) mod bridge;
 mod claude;
@@ -7,8 +8,13 @@ mod codex;
 mod controls;
 pub(crate) mod history;
 mod jcode;
+mod limits;
+mod origin;
 mod picker;
+pub(crate) use origin::{Pending, ProviderBinding};
+mod releases;
 mod routine;
+pub(crate) use routine::ScheduleDraft;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -31,7 +37,9 @@ use std::{
 };
 use transport::{Channel, Protocol};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Agent {
     #[default]
@@ -51,6 +59,9 @@ pub struct Settings {
     pub paths: BTreeMap<Agent, PathBuf>,
     pub models: BTreeMap<Agent, String>,
     pub session_models: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_origins: BTreeMap<String, ProviderBinding>,
+    pub session_providers: BTreeMap<String, String>,
     pub disabled: std::collections::BTreeSet<Agent>,
     pub args: Vec<String>,
 }
@@ -58,13 +69,17 @@ pub struct Settings {
 #[derive(Default)]
 pub struct Manager {
     pub draft: Option<Agent>,
+    pub draft_provider: String,
+    pub(crate) pending_origin: Option<Pending>,
+    pub(crate) show_origin: bool,
+    destinations: origin::Destinations,
     picker: picker::Picker,
     pub panel: controls::Panel,
     pub scheduler: routine::Scheduler,
     pub stop_confirm: Option<u64>,
-    pub models: BTreeMap<Agent, Vec<String>>,
     detected: BTreeMap<Agent, PathBuf>,
-    pub editor: Option<ui::Editor>,
+    pub editors: BTreeMap<Agent, ui::Editor>,
+    configs: BTreeMap<Agent, controls::Panel>,
 }
 
 impl Agent {
@@ -256,7 +271,10 @@ impl Deck {
         if self.selected.is_some() {
             self.switch(None)
         }
+        let previous = self.agent();
         self.agents.draft = Some(a);
+        self.restore_backend_draft(previous);
+        self.agents.draft_provider.clear();
         self.data.model.clear();
         self.effort = None;
         self.mode_override = None;
@@ -272,12 +290,23 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 pub struct Context<'a> {
+    pub capture: Option<&'a std::cell::RefCell<crate::rewind::files::Capture>>,
     pub req: &'a Request,
     pub launch: &'a Launch,
     pub tx: &'a Sender<Event>,
     pub stop: &'a AtomicBool,
     pub input: &'a Receiver<Reply>,
     pub wake: Option<&'a cpui::Waker>,
+}
+pub(crate) fn acp_prefix(exe: &Path, args: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(exe.as_os_str().as_encoded_bytes());
+    for arg in args {
+        digest.update([0]);
+        digest.update(arg.as_bytes())
+    }
+    format!("{}{:x}:", Agent::Acp.key(""), digest.finalize())
 }
 impl Context<'_> {
     fn lang(&self) -> Lang {
@@ -288,14 +317,7 @@ impl Context<'_> {
     }
     fn prefix(&self) -> String {
         if self.launch.agent == Agent::Acp {
-            use sha2::{Digest, Sha256};
-            let mut digest = Sha256::new();
-            digest.update(self.req.exe.as_os_str().as_encoded_bytes());
-            for arg in &self.launch.args {
-                digest.update([0]);
-                digest.update(arg.as_bytes())
-            }
-            format!("{}{:x}:", self.launch.agent.key(""), digest.finalize())
+            acp_prefix(&self.req.exe, &self.launch.args)
         } else {
             self.launch.agent.key("")
         }
@@ -316,6 +338,9 @@ impl Context<'_> {
             .ok_or_else(|| self.lang().t("agent_invalid_session").into())
     }
     fn emit(&self, event: Event) {
+        if let (Some(capture), Event::Tool(tool)) = (self.capture, &event) {
+            capture.borrow_mut().observe(tool);
+        }
         let _ = self.tx.send(event);
         if let Some(w) = self.wake {
             w.wake()

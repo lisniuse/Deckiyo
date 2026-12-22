@@ -1,0 +1,762 @@
+use super::*;
+use super::{review::git, tools::Report};
+#[derive(Default)]
+pub(super) struct Team {
+    pub trees: Vec<Tree>,
+    folder: PathBuf,
+    branch: String,
+    assign: BTreeMap<Agent, String>,
+    ask: String,
+    pub(super) confirm: Option<(PathBuf, String, bool)>,
+    parent: Option<u64>,
+}
+pub(super) struct Tree {
+    path: PathBuf,
+    branch: String,
+    head: String,
+    changes: Option<usize>,
+}
+fn trees(root: &Path) -> Result<Vec<Tree>, &'static str> {
+    let data = git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut list: Vec<Tree> = vec![];
+    for line in data.split(|b| *b == 0) {
+        let s = std::str::from_utf8(line).map_err(|_| "desk_git_error")?;
+        if let Some(path) = s.strip_prefix("worktree ") {
+            list.push(Tree {
+                path: path.into(),
+                branch: String::new(),
+                head: String::new(),
+                changes: None,
+            });
+        } else if let Some(t) = list.last_mut() {
+            if let Some(name) = s.strip_prefix("branch refs/heads/") {
+                t.branch = name.into();
+            }
+            if let Some(id) = s.strip_prefix("HEAD ") {
+                t.head = id.into();
+            }
+        }
+    }
+    Ok(list)
+}
+fn tree_status(root: &Path) -> Result<Vec<Tree>, &'static str> {
+    let mut list = trees(root)?;
+    for tree in &mut list {
+        if tree.path.is_dir() && tree.path.join(".git").exists() {
+            tree.changes = git(
+                &tree.path,
+                &["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+            )
+            .ok()
+            .map(|raw| {
+                raw.split(|b| *b == 0)
+                    .filter(|row| !row.is_empty())
+                    .scan(false, |skip, row| {
+                        let count = !*skip;
+                        *skip = count && row.iter().take(2).any(|b| matches!(b, b'R' | b'C'));
+                        Some(usize::from(count))
+                    })
+                    .sum()
+            });
+        }
+    }
+    Ok(list)
+}
+fn safe_branch(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 62
+        && s.chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+}
+fn create(root: &Path, base: &Path, name: &str) -> Result<PathBuf, &'static str> {
+    if !safe_branch(name) || !base.is_absolute() || !tools::plain_dir(base) {
+        return Err("desk_branch_error");
+    }
+    let parent = base.join("worktrees");
+    if !parent.exists() {
+        fs::create_dir(&parent).map_err(|_| "desk_git_error")?;
+    }
+    if !tools::plain_dir(&parent)
+        || parent
+            .canonicalize()
+            .map_err(|_| "desk_git_error")?
+            .starts_with(root.canonicalize().map_err(|_| "desk_git_error")?)
+    {
+        return Err("desk_git_error");
+    }
+    let path = parent.join(format!("{}-{name}", history::now()));
+    if path.try_exists().unwrap_or(true) {
+        return Err("desk_git_error");
+    }
+    git(
+        root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &format!("deckiyo/{name}"),
+            "--",
+            path.to_str().ok_or("desk_git_error")?,
+            "HEAD",
+        ],
+    )?;
+    Ok(path)
+}
+fn change(
+    cwd: &Path,
+    profile: &Path,
+    path: &Path,
+    head: &str,
+    remove: bool,
+) -> Result<Vec<Tree>, &'static str> {
+    let current = trees(cwd)?;
+    let mismatch = "desk_tree_changed";
+    let tree = current
+        .iter()
+        .find(|t| t.path == path && t.head == head)
+        .ok_or(mismatch)?;
+    if !tree.branch.starts_with("deckiyo/")
+        || !safe_branch(&tree.branch[8..])
+        || !tools::plain_dir(path)
+        || path.parent() != Some(profile.join("worktrees").as_path())
+        || !tools::plain_dir(&profile.join("worktrees"))
+        || !head.bytes().all(|b| b.is_ascii_hexdigit())
+        || head.len() < 40
+        || path == cwd
+        || !git(path, &["status", "--porcelain", "--ignored"])?.is_empty()
+    {
+        return Err(mismatch);
+    }
+    if remove {
+        git(cwd, &["merge-base", "--is-ancestor", head, "HEAD"]).map_err(|_| mismatch)?;
+        git(
+            cwd,
+            &["worktree", "remove", "--", path.to_str().ok_or(mismatch)?],
+        )?;
+    } else {
+        if !git(cwd, &["status", "--porcelain"])?.is_empty() {
+            return Err(mismatch);
+        }
+        git(cwd, &["merge", "--ff-only", "--no-edit", head])?;
+    }
+    tree_status(cwd)
+}
+fn stamp(c: &Chat) -> String {
+    c.turns
+        .first()
+        .map(|t| {
+            if t.trace.tag.is_empty() {
+                history::fingerprint(&format!(
+                    "{}|{}|{}",
+                    c.agent.name(),
+                    c.cwd.display(),
+                    t.prompt
+                ))
+            } else {
+                t.trace.tag.clone()
+            }
+        })
+        .unwrap_or_default()
+}
+fn linked(c: &Chat, parent: &Link) -> bool {
+    c.agent == parent.agent
+        && match &parent.id {
+            Some(id) => c.session.as_ref() == Some(id),
+            None => stamp(c) == parent.stamp,
+        }
+}
+fn parent(c: &Chat) -> Option<&Link> {
+    c.turns.first()?.trace.parent.as_ref()
+}
+impl Deck {
+    pub(super) fn list_trees(&mut self) {
+        self.studio.team.trees.clear();
+        self.background(false, |cwd, l| {
+            tree_status(&cwd)
+                .map(Report::Trees)
+                .map_err(|k| l.t(k).into())
+        });
+    }
+    pub(super) fn tree_view(&mut self, ui: &mut Ui<'_>) {
+        let l = self.data.lang;
+        if self.workspaces.temporary(&self.data.cwd) {
+            ui.text(l.t("desk_no_temp")).muted();
+            return;
+        }
+        let Some(profile) = self.file.clone() else {
+            return;
+        };
+        let busy = self.studio.working();
+        let mut open = None;
+        let mut create_now = false;
+        let mut refresh = false;
+        let team = &mut self.studio.team;
+        ui.text(l.t("desk_tree_hint")).muted().w_fill();
+        ui.row().w_fill().gap(8).children(|ui| {
+            ui.text_input(&mut team.branch)
+                .w_fill()
+                .placeholder(l.t("desk_branch"))
+                .response();
+            create_now = ui
+                .button(l.t("desk_add_tree"))
+                .primary()
+                .disabled(busy || !safe_branch(team.branch.trim()))
+                .clicked();
+            refresh = icon(ui, I::Refresh, l.t("desk_refresh"));
+        });
+        let mut change_now = None;
+        if let Some((path, _, remove)) = &team.confirm {
+            let color = ui.theme().warning;
+            ui.text(format!(
+                "{}\n{}",
+                l.t(if *remove {
+                    "desk_remove_warn"
+                } else {
+                    "desk_merge_warn"
+                }),
+                path.display()
+            ))
+            .w_fill()
+            .text_color(color);
+            ui.row().gap(6).children(|ui| {
+                if ui.button(l.t("cancel")).ghost().clicked() {
+                    team.confirm = None;
+                }
+                if ui
+                    .button(l.t("desk_confirm"))
+                    .danger()
+                    .disabled(busy)
+                    .clicked()
+                {
+                    change_now = team.confirm.take();
+                }
+            });
+        }
+        for tree in &team.trees {
+            let here = history::identity(&tree.path) == history::identity(&self.data.cwd);
+            let t = ui.theme();
+            parts::card(ui, |ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.icon(I::SplitView).size(16).text_color(t.ring);
+                    ui.text(if tree.branch.is_empty() {
+                        l.t("desk_detached")
+                    } else {
+                        &tree.branch
+                    })
+                    .font_semibold()
+                    .w_fill()
+                    .truncate();
+                    if here {
+                        parts::badge(ui, I::Check, t.ring, l.t("desk_current"));
+                    }
+                    ui.text(state::short(&tree.head, 9))
+                        .mono()
+                        .muted()
+                        .text_size(12);
+                });
+                ui.text(tree.path.to_string_lossy())
+                    .w_fill()
+                    .selectable()
+                    .muted()
+                    .text_size(13);
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    match tree.changes {
+                        Some(0) => parts::badge(ui, I::Check, parts::good(t), l.t("desk_clean")),
+                        Some(n) => parts::badge(
+                            ui,
+                            I::Edit,
+                            t.ring,
+                            &l.t("desk_changes").replace("{n}", &n.to_string()),
+                        ),
+                        None => parts::badge(ui, I::Info, t.muted_foreground, l.t("desk_unknown")),
+                    }
+                    ui.spacer();
+                    if !here
+                        && tree.path.parent() == Some(profile.join("worktrees").as_path())
+                        && tree.branch.starts_with("deckiyo/")
+                    {
+                        for (key, remove) in [("desk_ff", false), ("desk_remove_tree", true)] {
+                            if ui
+                                .button(l.t(key))
+                                .small()
+                                .outline()
+                                .disabled(busy)
+                                .clicked()
+                            {
+                                team.confirm = Some((tree.path.clone(), tree.head.clone(), remove));
+                            }
+                        }
+                    }
+                    if ui
+                        .button(l.t("desk_open"))
+                        .small()
+                        .outline()
+                        .disabled(here || busy)
+                        .clicked()
+                    {
+                        open = Some(tree.path.clone());
+                    }
+                });
+            });
+        }
+        if let Some(path) = open {
+            self.start_at(path);
+            ui.close_dialog(ID);
+        } else if let Some((path, head, remove)) = change_now {
+            if self.data.chats.iter().any(|c| {
+                c.live.run.is_some() && (c.cwd.starts_with(&path) || path.starts_with(&c.cwd))
+            }) {
+                self.studio.note = l.t("rewind_files_busy").into();
+                return;
+            }
+            self.background(true, move |cwd, l| {
+                change(&cwd, &profile, &path, &head, remove)
+                    .map(Report::Trees)
+                    .map_err(|k| l.t(k).into())
+            });
+        } else if create_now {
+            let name = team.branch.trim().to_owned();
+            self.background(true, move |cwd, l| {
+                create(&cwd, &profile, &name)
+                    .map(Report::Created)
+                    .map_err(|k| l.t(k).into())
+            });
+        } else if refresh {
+            self.list_trees();
+        }
+    }
+    pub(crate) fn branch_dialog(&mut self, pos: usize, ui: &mut Ui<'_>) {
+        self.open_desk(ui, Page::Team);
+        self.studio.selecting = Some(pos);
+    }
+    fn anchor(&mut self, i: usize, pos: usize, team: bool) -> Link {
+        let c = &mut self.data.chats[i];
+        if c.turns[0].trace.tag.is_empty() {
+            c.turns[0].trace.tag = format!("{}-{}", history::now(), c.live.id);
+        }
+        Link {
+            agent: c.agent,
+            id: c.session.clone(),
+            turn: pos,
+            stamp: stamp(c),
+            team,
+        }
+    }
+    pub(super) fn branch_chat(
+        &mut self,
+        i: usize,
+        pos: usize,
+        question: String,
+    ) -> Result<(), String> {
+        let l = self.data.lang;
+        let source = &self.data.chats[i];
+        let Some(selected) = source.turns.get(pos) else {
+            return Err(l.t("desk_choose").into());
+        };
+        let active = source.live.run.is_some() && pos + 1 == source.turns.len();
+        if !active && selected.answer.is_empty() {
+            return Err(l.t("desk_choose").into());
+        }
+        let mut turns = source.turns[..=pos].to_vec();
+        if active {
+            // Only the initial request is stable until the parent settles.
+            turns[pos] = Turn {
+                prompt: crate::attachments::user_text(selected).to_owned(),
+                model: selected.model.clone(),
+                completed_ms: Some(chrono::Utc::now().timestamp_millis()),
+                ..Default::default()
+            };
+        }
+        if crate::rewind::context(&turns).is_none() {
+            return Err(l.t("rewind_large").into());
+        }
+        for t in &mut turns {
+            t.trace.parent = None;
+            t.trace.tag.clear();
+            t.trace.inherited = true;
+            t.rewind_id = None;
+            t.continuation = None;
+            for file in &mut t.attachments {
+                *file = file
+                    .fork(&self.uploads)
+                    .map_err(|_| l.t("attachment_failed"))?;
+            }
+        }
+        turns[pos].continuation = Some(crate::rewind::Continuation::Context);
+        turns[0].trace.parent = Some(self.anchor(i, pos, false));
+        let c = &self.data.chats[i];
+        let mut child = Chat {
+            agent: c.agent,
+            title: format!("{} · {}", c.title, l.t("rewind_branch")),
+            external: false,
+            local_pin: false,
+            cwd: c.cwd.clone(),
+            session: None,
+            stamp: history::now(),
+            provider: c.provider.clone(),
+            turns,
+            live: Default::default(),
+        };
+        child.live.effort = self.effort;
+        child.live.origin = c.live.origin.clone();
+        child.live.draft = question;
+        let model = self.data.model.clone();
+        self.data.chats.push(child);
+        self.switch(Some(self.data.chats.len() - 1));
+        self.data.model = model;
+        self.search.invalidate();
+        self.save();
+        self.flush_drafts();
+        Ok(())
+    }
+    pub(super) fn dispatch_team(&mut self, i: usize, assign: BTreeMap<Agent, String>) {
+        let l = self.data.lang;
+        let root = self.data.chats[i].live.id;
+        let link = self.anchor(i, self.data.chats[i].turns.len() - 1, true);
+        let mut failed = vec![];
+        for (a, prompt) in assign {
+            if prompt.trim().is_empty() || !self.agent_available(a) {
+                continue;
+            }
+            let idx = self
+                .data
+                .chats
+                .iter()
+                .position(|c| c.live.id == root)
+                .unwrap();
+            if self.selected != Some(idx) {
+                self.switch(Some(idx));
+            }
+            self.switch(None);
+            self.select_agent(a);
+            let prior = self.take_draft();
+            self.mode_override = Some(Mode::Read);
+            self.draft = prompt;
+            self.send();
+            if self.current_run().is_some() {
+                self.data.chats[0].turns[0].trace.parent = Some(link.clone());
+                if !prior.0.is_empty() || !prior.1.is_empty() {
+                    self.new_drafts.insert((a, self.data.cwd.clone()), prior);
+                }
+                self.studio.team.assign.remove(&a);
+            } else {
+                failed.push(a.name());
+                (self.draft, self.files) = prior;
+            }
+        }
+        self.visit_chat(root, None);
+        if !failed.is_empty() {
+            self.notice = format!("{}  {}", l.t("desk_failure"), failed.join(", "));
+        }
+        self.save();
+        self.flush_drafts();
+    }
+    pub(super) fn team_view(&mut self, ui: &mut Ui<'_>) {
+        let Some(i) = self.selected else {
+            ui.text(self.data.lang.t("desk_choose")).muted();
+            return;
+        };
+        let l = self.data.lang;
+        let c = &self.data.chats[i];
+        if c.turns.is_empty() {
+            ui.text(l.t("desk_choose")).muted();
+            return;
+        }
+        let id = c.live.id;
+        let count = c
+            .turns
+            .len()
+            .saturating_sub(usize::from(c.live.run.is_some()));
+        let mut visit = None;
+        let mut collect = String::new();
+        let mut fork = false;
+        let mut launch = false;
+        let pos = self
+            .studio
+            .selecting
+            .unwrap_or_else(|| c.turns.len().saturating_sub(1));
+        if let Some(p) = parent(c)
+            && let Some(source) = self.data.chats.iter().find(|s| linked(s, p))
+            && ui
+                .button(format!("{} · {}", l.t("desk_parent"), source.title))
+                .icon(I::ArrowLeft)
+                .ghost()
+                .clicked()
+        {
+            visit = Some((source.live.id, p.turn));
+        }
+        let team = &mut self.studio.team;
+        if team.parent != Some(id) {
+            team.assign.clear();
+            team.ask.clear();
+            team.parent = Some(id);
+            team.folder = c.cwd.clone();
+        }
+        ui.text(l.t("desk_side")).font_semibold();
+        ui.text(l.t("rewind_portable"))
+            .text_size(12)
+            .muted()
+            .w_fill();
+        if let Some(turn) = c.turns.get(pos) {
+            if pos >= count {
+                ui.text(l.t("desk_side_running"))
+                    .text_size(12)
+                    .muted()
+                    .w_fill();
+            }
+            ui.text(format!(
+                "{} · {}",
+                pos + 1,
+                state::short(
+                    if pos >= count {
+                        &turn.prompt
+                    } else {
+                        &turn.answer
+                    },
+                    120
+                )
+            ))
+            .w_fill()
+            .truncate();
+            ui.textarea(&mut team.ask)
+                .multiline(2)
+                .placeholder(l.t("desk_question"))
+                .w_fill()
+                .response();
+            fork = ui
+                .button(l.t("desk_fork"))
+                .primary()
+                .disabled(pos < count && turn.answer.is_empty())
+                .clicked();
+        }
+        let children = self
+            .data
+            .chats
+            .iter()
+            .filter_map(|child| {
+                let p = parent(child)?;
+                linked(c, p).then_some((child, p))
+            })
+            .collect::<Vec<_>>();
+        if !children.is_empty() {
+            parts::heading(ui, l.t("desk_branches"), children.len());
+            parts::card(ui, |ui| {
+                let t = ui.theme();
+                ui.row().items_center().gap(8).w_fill().children(|ui| {
+                    ui.image(c.agent.icon(t.is_dark())).size(16, 16);
+                    ui.text(&c.title).font_semibold().truncate().w_fill();
+                });
+                for (child, p) in children {
+                    let status = if child.live.run.is_some() {
+                        crate::activity::Status::Running
+                    } else if child
+                        .turns
+                        .last()
+                        .is_some_and(|turn| !turn.error.is_empty())
+                    {
+                        crate::activity::Status::Failed
+                    } else if child
+                        .turns
+                        .last()
+                        .is_some_and(|turn| !turn.answer.is_empty())
+                    {
+                        crate::activity::Status::Success
+                    } else {
+                        crate::activity::Status::Unknown
+                    };
+                    let title = format!(
+                        "{} · {} · {}",
+                        child.agent.name(),
+                        child.title,
+                        l.t(parts::status_key(status))
+                    );
+                    ui.row()
+                        .pl(16)
+                        .w_fill()
+                        .gap(4)
+                        .items_center()
+                        .children(|ui| {
+                            ui.icon(I::SplitView)
+                                .size(13)
+                                .text_color(t.muted_foreground);
+                            if view::list_row(ui, &title, false, |ui| {
+                                ui.image(child.agent.icon(t.is_dark())).size(16, 16);
+                                ui.text(child.agent.name()).w(96).text_size(13).truncate();
+                                ui.text(&child.title).text_size(13).w_fill().truncate();
+                                if let Some(turn) = child.turns.last()
+                                    && !turn.trace.plan.is_empty()
+                                {
+                                    let plan = &turn.trace.plan;
+                                    let done = plan.iter().filter(|x| x.1 == 2).count();
+                                    ui.text(format!("{done}/{}", plan.len()))
+                                        .muted()
+                                        .text_size(12);
+                                }
+                                if child
+                                    .live
+                                    .run
+                                    .as_ref()
+                                    .is_some_and(|r| !r.questions.is_empty())
+                                {
+                                    parts::badge(ui, I::Clock, t.warning, l.t("desk_pending"));
+                                } else {
+                                    parts::status(ui, status, l);
+                                }
+                            }) {
+                                visit = Some((child.live.id, child.turns.len().saturating_sub(1)));
+                            }
+                        });
+                    if p.team
+                        && child.live.run.is_none()
+                        && let Some(t) = child.turns.last()
+                        && t.error.is_empty()
+                    {
+                        collect.push_str(&format!(
+                            "\n\n[{}]\n{}",
+                            child.agent.name(),
+                            state::short(&t.answer, 6000)
+                        ));
+                    }
+                }
+            });
+        }
+        let gather = !collect.is_empty() && ui.button(l.t("desk_collect")).outline().clicked();
+        line(ui);
+        if !self.workspaces.temporary(&c.cwd) {
+            ui.text(l.t("desk_dispatch")).font_semibold();
+            ui.text(l.t("desk_team_help"))
+                .muted()
+                .text_size(13)
+                .w_fill();
+            if !Agent::ALL
+                .into_iter()
+                .any(|a| a != Agent::Acp && self.agent_available(a))
+            {
+                ui.text(l.t("desk_missing_peer")).muted().w_fill();
+            }
+            for a in Agent::ALL {
+                if a == Agent::Acp || !self.agent_available(a) {
+                    continue;
+                }
+                parts::card(ui, |ui| {
+                    ui.row().items_center().w_fill().gap(9).children(|ui| {
+                        ui.image(a.icon(ui.theme().is_dark())).size(18, 18);
+                        ui.text(a.name()).font_medium().w(105);
+                        ui.text_input(self.studio.team.assign.entry(a).or_default())
+                            .placeholder(l.t("desk_task"))
+                            .w_fill()
+                            .response();
+                    });
+                });
+            }
+            launch = ui
+                .button(l.t("desk_launch"))
+                .primary()
+                .disabled(
+                    self.studio
+                        .team
+                        .assign
+                        .values()
+                        .all(|p| p.trim().is_empty())
+                        || self.studio.working()
+                        || self.rewind.applying(),
+                )
+                .clicked();
+        }
+        if let Some((id, n)) = visit {
+            self.visit_chat(id, Some(n));
+            ui.close_dialog(ID);
+        } else if gather {
+            self.append_draft(&format!("{}{}", l.t("desk_collect_prompt"), collect));
+            ui.close_dialog(ID);
+        } else if fork {
+            let question = self.studio.team.ask.clone();
+            match self.branch_chat(i, pos, question) {
+                Ok(()) => ui.close_dialog(ID),
+                Err(e) => self.studio.note = e,
+            }
+        } else if launch {
+            self.dispatch_team(i, self.studio.team.assign.clone());
+            ui.close_dialog(ID);
+        }
+    }
+}
+
+#[test]
+fn worktree_create_review_merge_clean_and_remove() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let base = temp.path().join("app");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&base).unwrap();
+    git(&root, &["init", "-q"]).unwrap();
+    git(&root, &["config", "--local", "core.autocrlf", "false"]).unwrap();
+    let commit = |cwd: &Path| {
+        git(cwd, &["add", "--", "demo.txt"]).unwrap();
+        git(
+            cwd,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "test: fixture",
+            ],
+        )
+        .unwrap();
+    };
+    fs::write(root.join("demo.txt"), "first\n").unwrap();
+    commit(&root);
+    assert!(create(&root, &base, "../unsafe").is_err());
+    let branch = create(&root, &base, "isolated").unwrap();
+    let get_head = || {
+        trees(&root)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.path == branch)
+            .unwrap()
+            .head
+    };
+    let old = get_head();
+    assert!(
+        tree_status(&root)
+            .unwrap()
+            .iter()
+            .all(|t| t.changes == Some(0))
+    );
+    fs::write(branch.join("demo.txt"), "second\n").unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("demo.txt")).unwrap(),
+        "first\n"
+    );
+    assert_eq!(
+        tree_status(&root)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.path == branch)
+            .unwrap()
+            .changes,
+        Some(1)
+    );
+    assert!(change(&root, &base, &branch, &old, true).is_err());
+    commit(&branch);
+    let head = get_head();
+    assert!(change(&root, &base, &branch, &old, false).is_err());
+    assert!(change(&root, &base, &branch, &head, true).is_err());
+    assert_eq!(
+        change(&root, &base, &branch, &head, false).unwrap().len(),
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("demo.txt")).unwrap(),
+        "second\n"
+    );
+    assert_eq!(change(&root, &base, &branch, &head, true).unwrap().len(), 1);
+    assert!(!branch.exists());
+    assert!(root.is_dir());
+}

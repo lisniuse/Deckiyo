@@ -1,6 +1,9 @@
 //! Jcode's ACP adapter gets its tools from the daemon, not session/set_mode.
 use super::*;
 use std::process::Command;
+
+mod private;
+pub(super) use private::configure;
 #[cfg(unix)]
 use std::{
     process::Stdio,

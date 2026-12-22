@@ -13,18 +13,50 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class Model(BaseHTTPRequestHandler):
     output_attempts = 0
+    rewind_attempts = 0
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         tools = {item["function"]["name"] for item in data.get("tools", [])}
         schedules = "--schedules" in sys.argv
         deliver = "--deliverables" in sys.argv
-        if not schedules and not deliver:
+        studio = "--studio" in sys.argv
+        if not schedules and not deliver and not studio:
             assert {"request_user_input", "pilotdeck_schedule", "pilotdeck_skill",
                     "pilotdeck_mcp", "pilotdeck_model"} <= tools, tools
         text = json.dumps(data["messages"])
         replies = [m for m in data["messages"] if m["role"] == "tool"]
-        if deliver:
+        rewind = "--rewind" in sys.argv
+        if studio:
+            if not data.get("stream"):
+                body = json.dumps(dict(id="fixture", object="chat.completion", created=int(time.time()),
+                                       model="deepseek-flash", choices=[dict(index=0, finish_reason="stop",
+                                       message=dict(role="assistant", content="Completed fixture work."))],
+                                       usage=dict(prompt_tokens=12, completion_tokens=3, total_tokens=15))).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if "first-studio" in text and "queue-studio" not in text:
+                time.sleep(0.9)
+            delta, finish = dict(content="studio-ok"), "stop"
+        elif rewind:
+            Model.rewind_attempts += 1
+            assert "rewind-keep" in text
+            if "rewind-write" not in text:
+                delta, finish = dict(content="retained"), "stop"
+            elif not replies:
+                assert "write" in tools
+                args = dict(path="rewind.txt", content="fixture")
+                call = dict(index=0, id="fixture-write", type="function",
+                            function=dict(name="write", arguments=json.dumps(args)))
+                delta, finish = dict(tool_calls=[call]), "tool_calls"
+            else:
+                assert "rewind.txt" in str(replies[-1])
+                delta, finish = dict(content="created"), "stop"
+        elif deliver:
             assert "present" in tools, sorted(tools)
             if replies:
                 assert "Presented 2 files" in str(replies[-1]), replies[-1]
@@ -91,7 +123,7 @@ class Model(BaseHTTPRequestHandler):
             assert "scheduled" in text and "edit" in tools
         else:
             assert "read" in tools and "edit" not in tools and "shell" not in tools
-        if deliver or schedules or "--output" in sys.argv or "--jobs" in sys.argv or "deny-question" in text:
+        if studio or rewind or deliver or schedules or "--output" in sys.argv or "--jobs" in sys.argv or "deny-question" in text:
             pass
         elif "resume-question" in text:
             delta, finish = dict(content="resumed"), "stop"
@@ -157,6 +189,10 @@ def main():
                     target = "manage::tests::native_present"
                 if "--output" in sys.argv:
                     target = "preferences::output::tests::native_output"
+                if "--studio" in sys.argv:
+                    target = "studio::tests::runtime_controls"
+                if "--rewind" in sys.argv:
+                    target = "rewind::whale::loopback::native_rewind"
                 if "--jobs" in sys.argv:
                     import socket
                     with socket.socket() as sock:
@@ -167,8 +203,16 @@ def main():
                 result = subprocess.run([exe, "--ignored", "--exact", target,
                                         "--nocapture"], env=env, cwd=root, capture_output=True)
                 print((result.stdout + result.stderr).decode("utf8", "replace"), flush=True)
+                if "--studio" in sys.argv and result.returncode:
+                    for file in (root / "state/tasks/runtime/turns").rglob("*.json"):
+                        t = json.loads(file.read_bytes())
+                        print("fixture turn", t.get("status"), t.get("error"))
+                if "--studio" in sys.argv and not result.returncode:
+                    assert b"1 passed" in result.stdout
                 if "--output" in sys.argv and not result.returncode:
                     assert Model.output_attempts == 4
+                if "--rewind" in sys.argv and not result.returncode:
+                    assert b"1 passed" in result.stdout and Model.rewind_attempts == 3
                 return result.returncode
             finally:
                 server.shutdown()

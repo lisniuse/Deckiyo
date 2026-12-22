@@ -43,7 +43,13 @@ impl Protocol for Claude {
                 _ => "plan",
             },
         ]);
-        if let Some(id) = c.session()? {
+        if let Some(fork) = &c.launch.profile.fork {
+            if c.req.temporary || c.req.session.is_some() || c.launch.profile.diagnostic {
+                return Err(c.lang().t("agent_invalid_session").into());
+            }
+            fork.configure(&c.req.cwd, cmd)
+                .map_err(|_| c.lang().t("agent_invalid_session"))?;
+        } else if let Some(id) = c.session()? {
             cmd.args(["--resume", id]);
         }
         if !c.req.model.is_empty() {
@@ -75,10 +81,42 @@ impl Protocol for Claude {
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let c = &ch.cx;
         let msg = &v["message"];
+        use crate::studio::Signal;
+        if let Some(id) = v["parent_tool_use_id"].as_str()
+            && v["type"] == "assistant"
+            && let Some(items) = msg["content"].as_array()
+        {
+            for part in items {
+                if let Some(text) = part["text"].as_str().or_else(|| part["name"].as_str()) {
+                    c.emit(Signal::Child(crate::short(id, 180), crate::short(text, 1500)).event());
+                }
+            }
+        }
         match s(v, "type") {
+            "system"
+                if matches!(
+                    s(v, "subtype"),
+                    "task_started" | "task_progress" | "task_notification"
+                ) =>
+            {
+                if let Some(task) = crate::background::claude(v) {
+                    c.emit(Event::Tool(task));
+                }
+            }
             "system" if s(v, "subtype") == "init" => {
-                ch.session(s(v, "session_id"))?;
-                if c.req.model.is_empty() && !s(v, "model").is_empty() {
+                let id = s(v, "session_id");
+                if let Some(fork) = &c.launch.profile.fork
+                    && !fork.accepts_session(id)
+                {
+                    return Err(c.lang().t("agent_invalid_session").into());
+                }
+                ch.session(id)?;
+                if let Some(rows) = v["mcp_servers"].as_array() {
+                    c.emit(Signal::servers(rows).event());
+                }
+                if (c.req.model.is_empty() || c.launch.profile.diagnostic)
+                    && !s(v, "model").is_empty()
+                {
                     c.emit(Event::ActualModel(s(v, "model").into()));
                 }
                 ch.ready = true
@@ -178,12 +216,44 @@ impl Protocol for Claude {
                     msg["usage"]["input_tokens"].as_u64(),
                     msg["usage"]["output_tokens"].as_u64(),
                 ) {
+                    let current = i
+                        .saturating_add(
+                            msg["usage"]["cache_read_input_tokens"]
+                                .as_u64()
+                                .unwrap_or(0),
+                        )
+                        .saturating_add(
+                            msg["usage"]["cache_creation_input_tokens"]
+                                .as_u64()
+                                .unwrap_or(0),
+                        )
+                        .saturating_add(o);
+                    c.emit(Signal::Window(Some(current), None, true).event());
                     self.input += i;
                     self.output += o;
                     c.emit(Event::Usage(self.input, self.output))
                 }
             }
+            "rate_limit_event" => c.emit(Signal::quota(&v["rate_limit_info"]).event()),
             "result" => {
+                if let Some(cost) = v["total_cost_usd"].as_f64() {
+                    c.emit(Signal::Cost(cost).event());
+                }
+                if let Some(models) = v["modelUsage"].as_object()
+                    && models.len() == 1
+                {
+                    c.emit(
+                        Signal::Window(
+                            None,
+                            models
+                                .values()
+                                .next()
+                                .and_then(|m| m["contextWindow"].as_u64()),
+                            true,
+                        )
+                        .event(),
+                    );
+                }
                 if v["is_error"] == true || s(v, "subtype") != "success" {
                     return Err(v["errors"][0]
                         .as_str()
@@ -232,5 +302,112 @@ impl Protocol for Claude {
         Some(
             json!({"type":"control_request","request_id":"interrupt","request":{"subtype":"interrupt"}}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rewind::claude::{Fork, prepare};
+    use std::sync::mpsc;
+
+    #[test]
+    #[ignore = "requires an isolated Claude CLI and scripts/test-agents.py loopback provider"]
+    fn claude_fork_loopback() {
+        assert_eq!(env::var("DECKIYO_ISOLATED").as_deref(), Ok("1"));
+        assert_eq!(env::var("TEST_AGENT").as_deref(), Ok("claude"));
+        assert_eq!(env::var("ANTHROPIC_API_KEY").as_deref(), Ok("offline-test"));
+        assert!(
+            env::var("ANTHROPIC_BASE_URL")
+                .unwrap()
+                .strip_prefix("http://127.0.0.1:")
+                .is_some_and(|s| s.parse::<u16>().is_ok())
+        );
+        let cwd = PathBuf::from(env::var_os("TEST_WORKSPACE").unwrap());
+        let home = history::home(Agent::Claude).unwrap();
+        assert!(cwd.join(".deckiyo-loopback").is_file());
+        assert_eq!(home.parent(), cwd.parent());
+        let exe = PathBuf::from(env::var_os("TEST_AGENT_EXE").unwrap());
+        let turn = |prompt: &str, session: Option<String>, fork: Option<Fork>| {
+            let launch = Launch {
+                agent: Agent::Claude,
+                images: vec![],
+                args: vec![],
+                acp_mode: None,
+                profile: controls::Profile {
+                    fork,
+                    ..Default::default()
+                },
+            };
+            let req = Request {
+                temporary: false,
+                extra_dirs: vec![],
+                lang: Lang::En,
+                exe: exe.clone(),
+                cwd: cwd.clone(),
+                model: String::new(),
+                mode: Mode::Read,
+                effort: None,
+                session,
+                provider: String::new(),
+                prompt: prompt.to_owned(),
+            };
+            let (tx, rx) = mpsc::channel();
+            let (_, input) = mpsc::channel();
+            let outcome = crate::agents::run(Context {
+                capture: None,
+                tx: &tx,
+                req: &req,
+                launch: &launch,
+                stop: &AtomicBool::new(false),
+                input: &input,
+                wake: None,
+            });
+            assert_eq!(outcome, Ok(false));
+            let mut reply = String::new();
+            let mut session = None;
+            for event in rx.try_iter() {
+                match event {
+                    Event::Session(id) => session = Some(id),
+                    Event::Text(text) => reply.push_str(&text),
+                    _ => {}
+                }
+            }
+            assert_eq!(reply.trim(), "local-ok");
+            session.unwrap()
+        };
+        let source = turn("fork-keep", None, None);
+        assert_eq!(source, turn("fork-discard", Some(source.clone()), None));
+        let expected = [
+            ("fork-keep".to_owned(), "local-ok".to_owned()),
+            ("fork-discard".to_owned(), "local-ok".to_owned()),
+        ];
+        let fork = prepare(&cwd, &source, &expected, 1).unwrap();
+        let branch = turn("fork-new", None, Some(fork));
+        assert_ne!(source, branch);
+        let raw = Agent::Claude.raw(&branch).unwrap();
+        let mut logs = Vec::new();
+        history::visit(
+            &home.join("projects"),
+            Agent::Claude,
+            1,
+            &mut |name, path, meta| {
+                if name == raw {
+                    let parsed = history::parse(Agent::Claude, name, path, meta, false).unwrap();
+                    logs.push(
+                        parsed
+                            .turns
+                            .into_iter()
+                            .map(|turn| turn.prompt)
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            },
+        );
+        assert_eq!(
+            logs,
+            vec![vec!["fork-keep".to_owned(), "fork-new".to_owned()]]
+        );
+        assert!(prepare(&cwd, &source, &expected, 1).is_ok());
     }
 }

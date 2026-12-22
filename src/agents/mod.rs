@@ -7,7 +7,7 @@ mod claude;
 mod codex;
 mod controls;
 pub(crate) mod history;
-mod jcode;
+pub(crate) mod jcode;
 mod limits;
 mod origin;
 mod picker;

@@ -14,6 +14,8 @@ pub struct Profile {
     pub(crate) fork: Option<crate::rewind::claude::Fork>,
     #[serde(skip)]
     pub(crate) compact: bool,
+    #[serde(skip)]
+    pub(crate) jcode_tasks: Vec<(String, crate::activity::Status)>,
     pub instructions: String,
     pub delivery: bool,
     pub skills: Vec<Entry>,

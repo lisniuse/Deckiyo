@@ -187,7 +187,16 @@ impl Context<'_> {
         self.servers().map(|e|json!({"name":format!("deckiyo_{}",e.name),"command":e.value,"args":e.args(),"env":[]})).collect()
     }
     pub(super) fn acp_prompt(&self) -> String {
-        let guide = self.launch.profile.guidance();
+        let mut guide = self.launch.profile.guidance();
+        if self.launch.agent == Agent::Jcode
+            && !self.launch.profile.diagnostic
+            && self.mode() != Mode::Yolo
+        {
+            if !guide.is_empty() {
+                guide.push('\n');
+            }
+            guide.push_str(&jcode::background::guidance(self));
+        }
         if guide.is_empty() {
             return self.req.prompt.clone();
         }

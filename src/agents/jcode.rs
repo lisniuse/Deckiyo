@@ -2,6 +2,7 @@
 use super::*;
 use std::process::Command;
 
+pub(crate) mod background;
 mod private;
 pub(super) use private::configure;
 #[cfg(unix)]

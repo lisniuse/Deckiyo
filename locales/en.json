@@ -1211,5 +1211,10 @@
   "desk_usage_chart": "Token usage by day",
   "desk_unreported": "No usage reported yet",
   "desk_retry_draft": "Continue in chat",
-  "desk_waiting": "Waiting"
+  "desk_waiting": "Waiting",
+  "jc_bg_guide": "Only use the tools offered for this turn. The native bg tool is unavailable. For list or status questions use this read-only snapshot of up to 32 recently reported tasks in this session (task ID to last known state, empty means none reported): {tasks}. Do not start, cancel or clean up background tasks. A runtime Sync wait notice is informational, not a new user request. If the user already has an answer, end the turn without calling tools.",
+  "jc_no_tools_guide": "Chat only. Do not use tools, including bg. A runtime Sync wait notice is informational. End the turn after answering the user.",
+  "jc_bg_restricted": "Jcode blocked the bg tool in {mode} mode. Task status is available in the activity inbox. No background tasks were changed by this call.",
+  "jc_bg_note": "Answer received. Jcode blocked an automatic background task check after the reply.",
+  "jc_bg_details": "View diagnostic"
 }

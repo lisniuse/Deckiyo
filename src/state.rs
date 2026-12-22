@@ -544,6 +544,9 @@ impl Deck {
                         });
                     }
                 }
+                if chat.agent == crate::agents::Agent::Jcode {
+                    crate::agents::jcode::background::restore(chat);
+                }
                 if let Some(last) = chat.turns.last_mut()
                     && last.error.is_empty()
                     && last.answer.is_empty()
@@ -1041,6 +1044,9 @@ impl Deck {
         }
         if api.is_some() || !agent.native() {
             chat.external = false;
+        }
+        if agent == crate::agents::Agent::Jcode && matches!(mode, Mode::Read | Mode::Edit) {
+            launch.profile.jcode_tasks = crate::agents::jcode::background::reported(&chat);
         }
         let job = Job::start(
             Request {

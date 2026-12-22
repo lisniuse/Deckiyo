@@ -33,6 +33,8 @@ const ID: &str = "studio";
 #[serde(default)]
 pub(crate) struct Trace {
     dismissed: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) jcode_bg_warning: String,
     pub(crate) inherited: bool,
     used: Option<u64>,
     limit: Option<u64>,
@@ -83,6 +85,7 @@ impl Trace {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Signal {
     Ready,
+    JcodeBackgroundWarning(String),
     Steered(bool),
     Plan(Vec<(String, u8)>),
     Window(Option<u64>, Option<u64>, bool),
@@ -223,6 +226,7 @@ impl Flow {
         let x = &mut t.trace;
         match signal {
             Signal::Ready => self.ready = true,
+            Signal::JcodeBackgroundWarning(warning) => x.jcode_bg_warning = warning,
             Signal::Steered(ok) => {
                 if let Some(text) = self.inject.take() {
                     if ok {

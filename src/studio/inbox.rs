@@ -555,7 +555,7 @@ impl Deck {
                     if failed(c)
                         && let Some(t) = c.turns.last()
                     {
-                        crate::conversation::turn_error(ui, t, l);
+                        crate::conversation::turn_error(ui, t, c.agent, l);
                     }
                     if let Some(q) = c.live.run.as_ref().and_then(|r| r.questions.first()) {
                         ui.text(q.status(l)).w_fill().text_size(13);

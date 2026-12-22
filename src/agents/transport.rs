@@ -21,6 +21,9 @@ pub(super) trait Protocol {
     fn steer(&mut self, _: &mut Channel<'_>, _: String) -> bool {
         false
     }
+    fn recover_rpc_error(&mut self, _: &Context<'_>, _: u64, _: &str) -> bool {
+        false
+    }
     fn cancel(&self) -> Option<V>;
 }
 
@@ -283,6 +286,7 @@ impl Channel<'_> {
             }
             let _ = errors.send(tail);
         });
+        let mut rpc_failure = None;
         let result = (|| {
             let timeout = ch.cx.launch.profile.limits.timeout();
             let started = Instant::now();
@@ -337,6 +341,12 @@ impl Channel<'_> {
                             if message.is_empty() {
                                 return Err(ch.error());
                             }
+                            if ch.ready
+                                && ch.cx.launch.agent == Agent::Jcode
+                                && let Some(id) = v["id"].as_u64()
+                            {
+                                rpc_failure = Some((id, message.to_owned()));
+                            }
                             return Err(format!(
                                 "{}\n{}",
                                 ch.cx.lang().t("agent_request_failed"),
@@ -364,12 +374,21 @@ impl Channel<'_> {
         ch.stdin.finish(cancel);
         for _ in 0..20 {
             if matches!(process.child.try_wait(), Ok(Some(_))) {
-                return result;
+                break;
             }
             thread::sleep(Duration::from_millis(25));
         }
-        let _ = process.interrupt();
-        let _ = process.child.wait();
+        if !matches!(process.child.try_wait(), Ok(Some(_))) {
+            let _ = process.interrupt();
+            let _ = process.child.wait();
+        }
+        // ACP can report a denied call before flushing the last messages.
+        // Close the channel first, then check for a verified runtime follow-up.
+        if let Some((id, message)) = rpc_failure
+            && protocol.recover_rpc_error(&ch.cx, id, &message)
+        {
+            return Ok(false);
+        }
         result
     }
 }
@@ -673,6 +692,65 @@ mod tests {
                 matches!(events.as_slice(),[Event::Tool(t)] if t.background_id()==Some("abc123"))
             );
         })
+    }
+
+    #[test]
+    fn jcode_recovers_only_the_automatic_list_after_an_answer() {
+        for (mode, answer, notice, action, soft) in [
+            (Mode::Read, true, true, "list", true),
+            (Mode::Edit, true, true, "list", true),
+            (Mode::Read, true, false, "list", false),
+            (Mode::Read, false, true, "list", false),
+            (Mode::Read, true, true, "cancel", false),
+            (Mode::Edit, true, true, "cleanup", false),
+            (Mode::Chat, true, true, "list", false),
+            (Mode::Yolo, true, true, "list", false),
+        ] {
+            exchange(Agent::Jcode, mode, |ch, out, rx| {
+                let mut client = acp::Acp::default();
+                client
+                    .read(ch, &json!({"id":2,"result":{"sessionId":"test:local"}}))
+                    .unwrap();
+                let prompt = out.last()["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                assert_eq!(prompt.contains("Sync wait"), mode != Mode::Yolo);
+                let mut update = |u: V| {
+                    client.read(ch,&json!({"method":"session/update","params":{"sessionId":"test:local","update":u}})).unwrap()
+                };
+                if answer {
+                    update(
+                        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Example."}}),
+                    );
+                }
+                if notice {
+                    update(
+                        json!({"sessionUpdate":"notice","title":"Runtime","description":"⏳ Sync wait flag injected: 95% of recent working time spent waiting on tools."}),
+                    );
+                }
+                update(
+                    json!({"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Managing background tasks","status":"pending"}),
+                );
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"call-1","rawInput":{"action":action}}),
+                );
+                assert!(!client.recover_rpc_error(&ch.cx, 4, "network error"));
+                assert!(!client.recover_rpc_error(&ch.cx, 2, "Tool 'bg' is not allowed"));
+                assert_eq!(
+                    client.recover_rpc_error(&ch.cx, 4, "Tool 'bg' is not allowed"),
+                    soft
+                );
+                let events = rx.try_iter().collect::<Vec<_>>();
+                assert_eq!(events.iter().any(|ev|matches!(ev,Event::Signal(sig) if matches!(**sig,crate::studio::Signal::JcodeBackgroundWarning(_)))),soft);
+                assert_eq!(
+                    events.iter().any(
+                        |ev| matches!(ev,Event::Tool(t) if t.id=="call-1"&&t.status==Status::Denied)
+                    ),
+                    mode != Mode::Yolo
+                );
+            })
+        }
     }
 
     #[test]

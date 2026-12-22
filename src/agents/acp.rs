@@ -97,6 +97,7 @@ pub(super) struct Acp {
     session: String,
     tools: BTreeMap<String, String>,
     model_option: Option<String>,
+    background: jcode::background::Monitor,
 }
 impl Acp {
     fn observe(&mut self, ch: &Channel<'_>, result: &V) {
@@ -183,6 +184,9 @@ impl Acp {
             .as_str()
     }
     fn update(&mut self, c: &Context<'_>, u: &V) {
+        if c.launch.agent == Agent::Jcode && c.mode() != Mode::Yolo {
+            self.background.observe(u);
+        }
         match s(u, "sessionUpdate") {
             "plan" => c.emit(crate::studio::Signal::plan(&u["entries"]).event()),
             "usage_update" => c.emit(
@@ -402,6 +406,12 @@ impl Protocol for Acp {
             None => json!({"outcome":"cancelled"}),
         };
         ch.result(v, json!({"outcome":outcome}))
+    }
+    fn recover_rpc_error(&mut self, c: &Context<'_>, id: u64, message: &str) -> bool {
+        id == 4
+            && c.launch.agent == Agent::Jcode
+            && c.mode() != Mode::Yolo
+            && self.background.handle(c, &self.session, message)
     }
     fn cancel(&self) -> Option<V> {
         (!self.session.is_empty()).then(||json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))

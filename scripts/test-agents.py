@@ -63,6 +63,11 @@ class Model(BaseHTTPRequestHandler):
         mid = f"msg_{time.time_ns()}"
         call = (self.server.deliver and self.server.streams == 0 and b"local-test-0" in raw)
         args = {"files": ["demo.txt"]}
+        bg_check = (self.server.jcode and b"bg-fixture-question" in raw and
+                    b"went to waiting on tools" in raw and b"bg-fixture-next" not in raw)
+        if bg_check:
+            call = True
+            args = {"action": "list", "intent": "Check for stale tasks"}
         if "responses" in self.path:
             rid = f"resp_{time.time_ns()}"
             item = dict(type="message", id=mid, role="assistant", status="completed",
@@ -130,7 +135,7 @@ class Model(BaseHTTPRequestHandler):
             sse("message_start", message=message)
             if call:
                 block = dict(type="tool_use", id="toolu_example",
-                             name="mcp__deckiyo_present__deckiyo_present", input={})
+                             name="bg" if bg_check else "mcp__deckiyo_present__deckiyo_present", input={})
                 delta = dict(type="input_json_delta", partial_json=json.dumps(args))
             else:
                 block = dict(type="text", text="")
@@ -207,6 +212,7 @@ def run(executable, agent, cli, home, url):
             tests.append("studio::tests::parallel_team")
     if agent == "jcode":
         tests.append("rewind::tests::acp_new_session_only_receives_retained_text")
+        tests.append("agents::jcode::background::sync_wait_loopback")
     for test in tests:
         if agent == "jcode" and test.endswith("diagnostic_loopback"):
             config_dir = home / "JCODE_HOME/config/jcode"

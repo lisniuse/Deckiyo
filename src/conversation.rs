@@ -95,7 +95,12 @@ fn failure_key(turn: &state::Turn) -> &'static str {
     "desk_error_generic"
 }
 
-pub(crate) fn turn_error(ui: &mut Ui<'_>, turn: &state::Turn, l: Lang) {
+pub(crate) fn turn_error(
+    ui: &mut Ui<'_>,
+    turn: &state::Turn,
+    agent: crate::agents::Agent,
+    l: Lang,
+) {
     let danger = ui.theme().danger;
     for key in [
         "cancelled",
@@ -118,14 +123,30 @@ pub(crate) fn turn_error(ui: &mut Ui<'_>, turn: &state::Turn, l: Lang) {
             return;
         }
     }
-    let summary = failure_key(turn);
-    ui.text(l.t(summary))
+    if agent == crate::agents::Agent::Jcode
+        && crate::agents::jcode::background::denied(&turn.error)
+        && turn.mode != crate::Mode::Yolo
+    {
+        ui.text(
+            l.t("jc_bg_restricted")
+                .replace("{mode}", turn.mode.label(l)),
+        )
         .text_color(danger)
         .selectable()
         .w_fill();
+    } else {
+        ui.text(l.t(failure_key(turn)))
+            .text_color(danger)
+            .selectable()
+            .w_fill();
+    }
+    diagnostic(ui, &turn.error, l.t("error_details"));
+}
+
+fn diagnostic(ui: &mut Ui<'_>, detail: &str, label: &str) {
     let show = ui.local_mut("error-detail", || false, |v| *v);
     if ui
-        .button(l.t("error_details"))
+        .button(label)
         .small()
         .ghost()
         .icon_end(if show {
@@ -139,11 +160,7 @@ pub(crate) fn turn_error(ui: &mut Ui<'_>, turn: &state::Turn, l: Lang) {
         ui.request_repaint();
     }
     if show {
-        ui.text(&turn.error)
-            .muted()
-            .text_size(12)
-            .selectable()
-            .w_fill();
+        ui.text(detail).muted().text_size(12).selectable().w_fill();
     }
 }
 
@@ -547,7 +564,27 @@ impl Deck {
                                             activity::compaction(ui, l);
                                         }
                                         if !turn.error.is_empty() {
-                                            turn_error(ui, turn, l);
+                                            turn_error(ui, turn, chat.agent, l);
+                                        } else if !running
+                                            && !turn.trace.jcode_bg_warning.is_empty()
+                                        {
+                                            ui.column().w_fill().gap(3).children(|ui| {
+                                                ui.row().w_fill().gap(6).items_center().children(
+                                                    |ui| {
+                                                        let tint = ui.theme().muted_foreground;
+                                                        ui.icon(I::Info).size(14).text_color(tint);
+                                                        ui.text(l.t("jc_bg_note"))
+                                                            .muted()
+                                                            .text_size(12)
+                                                            .w_fill();
+                                                    },
+                                                );
+                                                diagnostic(
+                                                    ui,
+                                                    &turn.trace.jcode_bg_warning,
+                                                    l.t("jc_bg_details"),
+                                                );
+                                            });
                                         }
                                         if !running {
                                             ui.row().w_fill().gap(6).children(|ui| {

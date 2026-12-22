@@ -15,6 +15,8 @@ pub(super) struct Tree {
     branch: String,
     head: String,
     changes: Option<usize>,
+    here: bool,
+    managed: bool,
 }
 fn trees(root: &Path) -> Result<Vec<Tree>, &'static str> {
     let data = git(root, &["worktree", "list", "--porcelain", "-z"])?;
@@ -27,6 +29,8 @@ fn trees(root: &Path) -> Result<Vec<Tree>, &'static str> {
                 branch: String::new(),
                 head: String::new(),
                 changes: None,
+                here: false,
+                managed: false,
             });
         } else if let Some(t) = list.last_mut() {
             if let Some(name) = s.strip_prefix("branch refs/heads/") {
@@ -39,9 +43,28 @@ fn trees(root: &Path) -> Result<Vec<Tree>, &'static str> {
     }
     Ok(list)
 }
-fn tree_status(root: &Path) -> Result<Vec<Tree>, &'static str> {
+// Git resolves temporary-directory aliases (including /var on macOS and
+// short Windows paths). Keep Git's original spelling when passing it back.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .ok()
+            .zip(b.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+}
+fn managed_dir(path: &Path, profile: &Path) -> bool {
+    let parent = profile.join("worktrees");
+    tools::plain_dir(path)
+        && tools::plain_dir(&parent)
+        && path
+            .parent()
+            .is_some_and(|p| tools::plain_dir(p) && same_dir(p, &parent))
+}
+fn tree_status(root: &Path, profile: &Path) -> Result<Vec<Tree>, &'static str> {
     let mut list = trees(root)?;
     for tree in &mut list {
+        tree.here = same_dir(&tree.path, root);
+        tree.managed = managed_dir(&tree.path, profile);
         if tree.path.is_dir() && tree.path.join(".git").exists() {
             tree.changes = git(
                 &tree.path,
@@ -114,16 +137,15 @@ fn change(
     let mismatch = "desk_tree_changed";
     let tree = current
         .iter()
-        .find(|t| t.path == path && t.head == head)
+        .find(|t| t.head == head && same_dir(&t.path, path))
         .ok_or(mismatch)?;
     if !tree.branch.starts_with("deckiyo/")
         || !safe_branch(&tree.branch[8..])
-        || !tools::plain_dir(path)
-        || path.parent() != Some(profile.join("worktrees").as_path())
-        || !tools::plain_dir(&profile.join("worktrees"))
+        || !managed_dir(path, profile)
+        || !managed_dir(&tree.path, profile)
         || !head.bytes().all(|b| b.is_ascii_hexdigit())
         || head.len() < 40
-        || path == cwd
+        || same_dir(path, cwd)
         || !git(path, &["status", "--porcelain", "--ignored"])?.is_empty()
     {
         return Err(mismatch);
@@ -140,7 +162,7 @@ fn change(
         }
         git(cwd, &["merge", "--ff-only", "--no-edit", head])?;
     }
-    tree_status(cwd)
+    tree_status(cwd, profile)
 }
 fn stamp(c: &Chat) -> String {
     c.turns
@@ -172,8 +194,11 @@ fn parent(c: &Chat) -> Option<&Link> {
 impl Deck {
     pub(super) fn list_trees(&mut self) {
         self.studio.team.trees.clear();
-        self.background(false, |cwd, l| {
-            tree_status(&cwd)
+        let Some(profile) = self.file.clone() else {
+            return;
+        };
+        self.background(false, move |cwd, l| {
+            tree_status(&cwd, &profile)
                 .map(Report::Trees)
                 .map_err(|k| l.t(k).into())
         });
@@ -234,7 +259,7 @@ impl Deck {
             });
         }
         for tree in &team.trees {
-            let here = history::identity(&tree.path) == history::identity(&self.data.cwd);
+            let here = tree.here;
             let t = ui.theme();
             parts::card(ui, |ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
@@ -272,10 +297,7 @@ impl Deck {
                         None => parts::badge(ui, I::Info, t.muted_foreground, l.t("desk_unknown")),
                     }
                     ui.spacer();
-                    if !here
-                        && tree.path.parent() == Some(profile.join("worktrees").as_path())
-                        && tree.branch.starts_with("deckiyo/")
-                    {
+                    if !here && tree.managed && tree.branch.starts_with("deckiyo/") {
                         for (key, remove) in [("desk_ff", false), ("desk_remove_tree", true)] {
                             if ui
                                 .button(l.t(key))
@@ -305,7 +327,14 @@ impl Deck {
             ui.close_dialog(ID);
         } else if let Some((path, head, remove)) = change_now {
             if self.data.chats.iter().any(|c| {
-                c.live.run.is_some() && (c.cwd.starts_with(&path) || path.starts_with(&c.cwd))
+                c.live.run.is_some()
+                    && (c.cwd.starts_with(&path)
+                        || path.starts_with(&c.cwd)
+                        || c.cwd
+                            .canonicalize()
+                            .ok()
+                            .zip(path.canonicalize().ok())
+                            .is_some_and(|(a, b)| a.starts_with(&b) || b.starts_with(&a)))
             }) {
                 self.studio.note = l.t("rewind_files_busy").into();
                 return;
@@ -687,7 +716,7 @@ impl Deck {
 fn worktree_create_review_merge_clean_and_remove() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
-    let base = temp.path().join("app");
+    let base = root.join("..").join("app");
     fs::create_dir(&root).unwrap();
     fs::create_dir(&base).unwrap();
     git(&root, &["init", "-q"]).unwrap();
@@ -718,13 +747,19 @@ fn worktree_create_review_merge_clean_and_remove() {
         trees(&root)
             .unwrap()
             .into_iter()
-            .find(|t| t.path == branch)
+            .find(|t| same_dir(&t.path, &branch))
             .unwrap()
             .head
     };
     let old = get_head();
+    let registered = tree_status(&root, &base).unwrap();
+    assert_eq!(registered.iter().filter(|t| t.here).count(), 1);
+    assert_eq!(registered.iter().filter(|t| t.managed).count(), 1);
+    let listed = &registered.iter().find(|t| t.managed).unwrap().path;
+    assert!(same_dir(listed, &branch));
+    assert!(!managed_dir(listed, &root));
     assert!(
-        tree_status(&root)
+        tree_status(&root, &base)
             .unwrap()
             .iter()
             .all(|t| t.changes == Some(0))
@@ -735,10 +770,10 @@ fn worktree_create_review_merge_clean_and_remove() {
         "first\n"
     );
     assert_eq!(
-        tree_status(&root)
+        tree_status(&root, &base)
             .unwrap()
             .into_iter()
-            .find(|t| t.path == branch)
+            .find(|t| same_dir(&t.path, &branch))
             .unwrap()
             .changes,
         Some(1)
@@ -756,7 +791,7 @@ fn worktree_create_review_merge_clean_and_remove() {
         fs::read_to_string(root.join("demo.txt")).unwrap(),
         "second\n"
     );
-    assert_eq!(change(&root, &base, &branch, &head, true).unwrap().len(), 1);
+    assert_eq!(change(&root, &base, listed, &head, true).unwrap().len(), 1);
     assert!(!branch.exists());
     assert!(root.is_dir());
 }

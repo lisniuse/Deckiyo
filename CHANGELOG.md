@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.6](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.6) — 2026-12-22
+
+- Choose CodeWhale, Codex CLI, Claude Code, Jcode or a custom ACP agent. Keep settings, permissions, history, drafts and model choices separate for each backend.
+- Manage approvals and interrupted conversations in the activity inbox. Search background tasks by workspace and conversation, inspect reported steps and jump to the source message.
+- Queue follow-ups, review usage and context, branch conversations, compare file changes, leave line comments and work in separate Git worktrees. Rewind options depend on the backend and available checkpoints.
+- Choose a backend for scheduled tasks. Local schedules for additional agents run while Deckiyo is open, including in the tray. CodeWhale retains its native scheduler.
+- Refresh English and Simplified Chinese guides, screenshots and agent icon notices.
+
 ## [0.2.5](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.5) — 2026-12-21
 
 - Show files delivered by the CodeWhale `present` tool below replies in live chats, history and scheduled reports. Open files with the system default app, open the containing folder or copy their paths.

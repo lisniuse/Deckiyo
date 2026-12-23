@@ -627,13 +627,18 @@ fn open_file_comment_and_stage_for_feedback() {
     }
     click_control(&mut ctx, &mut canvas, &mut a, "desk_title");
     click_control(&mut ctx, &mut canvas, &mut a, "desk_review");
-    for _ in 0..180 {
-        ctx.frame(&mut canvas, &mut a);
-        if !a.studio.working() {
-            break;
-        }
+    assert_eq!(a.studio.page, Page::Review);
+    // Git process startup on slower runners can outlast a fixed frame budget.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while a.studio.working() {
+        assert!(
+            Instant::now() < deadline,
+            "Git review did not finish within 45s"
+        );
         thread::sleep(Duration::from_millis(12));
+        a.poll_desk_worker();
     }
+    ctx.frame(&mut canvas, &mut a);
     assert_eq!(a.studio.reviews.files.len(), 1, "{}", a.studio.note);
     click_named(&mut ctx, &mut canvas, &mut a, "sample.rs");
     for _ in 0..4 {

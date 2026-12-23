@@ -60,6 +60,14 @@ struct Link {
     team: bool,
 }
 impl Trace {
+    pub(crate) fn child(&mut self, id: String, text: String) {
+        if !text.is_empty() && (self.children.len() < 64 || self.children.contains_key(&id)) {
+            let items = self.children.entry(id).or_default();
+            if items.len() < 64 && items.last() != Some(&text) {
+                items.push(text);
+            }
+        }
+    }
     pub(crate) fn empty(&self) -> bool {
         self == &Self::default()
     }
@@ -258,14 +266,7 @@ impl Flow {
                     x.quota = rows
                 }
             }
-            Signal::Child(id, text) => {
-                if x.children.len() < 64 {
-                    let items = x.children.entry(id).or_default();
-                    if items.len() < 64 && items.last() != Some(&text) {
-                        items.push(text);
-                    }
-                }
-            }
+            Signal::Child(id, text) => x.child(id, text),
         }
     }
     pub(crate) fn settle(&mut self, t: &mut Turn, stopped: bool, l: Lang, note: &mut String) {

@@ -61,7 +61,7 @@ impl Entry {
                     && !id.contains(char::is_whitespace)
                     && !id.contains(':')
             }
-            Agent::Acp => !self.model.is_empty(),
+            Agent::Acp | Agent::Antigravity | Agent::OpenCode => !self.model.is_empty(),
             Agent::CodeWhale => false,
         }
     }
@@ -149,6 +149,11 @@ impl Deck {
         {
             models.push(id.clone());
         }
+        if a.builtin_acp()
+            && let Some(probe) = checks
+        {
+            models.extend(probe.checked_models(index, private));
+        }
         models
             .into_iter()
             .map(|id| {
@@ -195,7 +200,7 @@ impl Deck {
                     .placeholder(l.t("multi_name"))
                     .aria_label(l.t("mb_name"))
                     .w_fill();
-                if a != Agent::Acp {
+                if !a.managed_acp() {
                     let label = if a == Agent::Jcode {
                         "multi_provider_id"
                     } else {
@@ -274,7 +279,7 @@ impl Deck {
         let title = match a {
             Agent::Codex => format!("{} · {}", l.t("mb_presets"), l.t("protocol_responses")),
             Agent::Claude => format!("{} · {}", l.t("mb_presets"), l.t("protocol_messages")),
-            Agent::Acp => l.t("mb_acp_presets").to_string(),
+            Agent::Acp | Agent::Antigravity | Agent::OpenCode => l.t("mb_acp_presets").to_string(),
             _ => l.t("mb_presets").to_string(),
         };
         let mut edit = None;
@@ -301,6 +306,7 @@ impl Deck {
         ui.text(l.t(match a {
             Agent::Jcode => "multi_jcode_provider",
             Agent::Acp => "multi_acp_provider",
+            Agent::Antigravity | Agent::OpenCode => "backend_own_providers",
             _ => "multi_provider_hint",
         }))
         .w_fill()
@@ -326,7 +332,7 @@ impl Deck {
         };
         panel.probe.poll();
         let busy = panel.probe.running();
-        if a != Agent::Acp && !profile.providers.is_empty() {
+        if a.features().model_probe && !profile.providers.is_empty() {
             ui.text(l.t("mb_manual_status"))
                 .w_fill()
                 .muted()
@@ -446,7 +452,20 @@ impl Deck {
                                 format!("{} · {label} · {}", l.t("route_model"), l.t(state))
                             };
                             ui.text(caption).text_size(13).w_fill().truncate();
-                            if a != Agent::Acp || index == 0 {
+                            if a.builtin_acp()
+                                && index == 0
+                                && ui
+                                    .button(l.t("mb_acp_test"))
+                                    .small()
+                                    .ghost()
+                                    .disabled(busy)
+                                    .clicked()
+                            {
+                                panel.note.clear();
+                                panel.confirm = None;
+                                panel.probe.handshake();
+                            }
+                            if a.features().model_probe || index == 0 {
                                 let key = if a == Agent::Acp {
                                     "mb_acp_test"
                                 } else {

@@ -1,6 +1,9 @@
 //! Desktop/backend boundary. Only CodeWhale owns the shared scheduler.
 mod acp;
+pub(crate) mod builtin_acp;
 pub(crate) mod credentials;
+mod features;
+mod native;
 pub(crate) use acp::Capabilities;
 pub(crate) mod bridge;
 mod claude;
@@ -47,6 +50,9 @@ pub enum Agent {
     Codex,
     Claude,
     Jcode,
+    Antigravity,
+    #[serde(rename = "opencode")]
+    OpenCode,
     Acp,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -83,11 +89,13 @@ pub struct Manager {
 }
 
 impl Agent {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::CodeWhale,
         Self::Codex,
         Self::Claude,
         Self::Jcode,
+        Self::Antigravity,
+        Self::OpenCode,
         Self::Acp,
     ];
     pub fn name(self) -> &'static str {
@@ -96,6 +104,8 @@ impl Agent {
             Self::Codex => "Codex CLI",
             Self::Claude => "Claude Code",
             Self::Jcode => "Jcode",
+            Self::Antigravity => "Antigravity CLI",
+            Self::OpenCode => "OpenCode",
             Self::Acp => "ACP",
         }
     }
@@ -105,8 +115,16 @@ impl Agent {
             Self::Codex => "CX",
             Self::Claude => "CC",
             Self::Jcode => "J",
+            Self::Antigravity => "AG",
+            Self::OpenCode => "OC",
             Self::Acp => "ACP",
         }
+    }
+    pub(crate) fn builtin_acp(self) -> bool {
+        matches!(self, Self::Antigravity | Self::OpenCode)
+    }
+    pub(crate) fn managed_acp(self) -> bool {
+        self == Self::Acp || self.builtin_acp()
     }
     pub fn native(self) -> bool {
         self == Self::CodeWhale
@@ -135,6 +153,8 @@ impl Agent {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Jcode => "jcode",
+            Self::Antigravity => "agy",
+            Self::OpenCode => "opencode",
             Self::Acp => return PathBuf::new(),
         };
         let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -145,7 +165,10 @@ impl Agent {
                 h.join(".local/bin"),
                 h.join(".cargo/bin"),
                 h.join(".jcode/bin"),
-            ])
+            ]);
+            if self.builtin_acp() {
+                dirs.push(h.join(format!(".{program}/bin")));
+            }
         }
         #[cfg(windows)]
         if let Some(local) = env::var_os("LOCALAPPDATA")
@@ -156,6 +179,9 @@ impl Agent {
                 local.join("jcode/bin"),
                 local.join("Microsoft/WinGet/Links"),
             ]);
+            if self.builtin_acp() {
+                dirs.push(local.join(program).join("bin"));
+            }
         }
         #[cfg(unix)]
         dirs.extend(["/usr/local/bin".into(), "/opt/homebrew/bin".into()]);
@@ -173,6 +199,15 @@ impl Agent {
                 };
                 let target = if arch == "arm64" { "aarch64" } else { "x86_64" };
                 let modules = dir.join("node_modules");
+                if self == Self::OpenCode {
+                    for file in [modules.join("@opencode/cli/bin/opencode.exe"),
+                        modules.join("opencode-ai/bin/opencode.exe"),
+                        modules.join("opencode-ai/node_modules").join(format!("opencode-windows-{arch}/bin/opencode.exe")),
+                        modules.join(format!("opencode-windows-{arch}/bin/opencode.exe")),
+                        modules.join("opencode-ai/node_modules/opencode-windows-x64-baseline/bin/opencode.exe")]{
+                        if file.is_file(){return file}
+                    }
+                }
                 if self == Self::Claude {
                     for candidate in [modules.join("@anthropic-ai/claude-code/bin/claude.exe"),modules.join(format!("@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-win32-{arch}/claude.exe"))]{
                         if candidate.is_file(){return candidate}
@@ -219,7 +254,7 @@ impl Deck {
             return self.data.chats[i].agent;
         }
         let picked = self.agents.draft.unwrap_or(self.data.agents.default);
-        if self.workspaces.temporary(&self.data.cwd) && picked == Agent::Acp {
+        if self.workspaces.temporary(&self.data.cwd) && !picked.features().temporary {
             Agent::CodeWhale
         } else {
             picked
@@ -351,7 +386,9 @@ pub fn run(cx: Context<'_>) -> Result<bool, String> {
     match cx.launch.agent {
         Agent::Claude => Channel::run(cx, claude::Claude::default()),
         Agent::Codex => Channel::run(cx, codex::Codex::default()),
-        Agent::Jcode | Agent::Acp => Channel::run(cx, acp::Acp::default()),
+        Agent::Jcode | Agent::Antigravity | Agent::OpenCode | Agent::Acp => {
+            Channel::run(cx, acp::Acp::default())
+        }
         Agent::CodeWhale => unreachable!(),
     }
 }

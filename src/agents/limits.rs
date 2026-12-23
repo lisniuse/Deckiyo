@@ -64,7 +64,7 @@ impl Limits {
                     self.backoff.map(NonZeroU32::get),
                 );
             }
-            Agent::Acp | Agent::CodeWhale => {}
+            Agent::Antigravity | Agent::OpenCode | Agent::Acp | Agent::CodeWhale => {}
         }
     }
 }
@@ -151,7 +151,7 @@ impl Form {
         };
         group(ui, l.t("output_group"), |ui| {
             match a {
-                Agent::Acp => {
+                Agent::Antigravity | Agent::OpenCode | Agent::Acp => {
                     ui.row().w_fill().py(10).children(|ui| {
                         ui.text(l.t("backend_acp_limits"))
                             .text_size(12)

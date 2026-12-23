@@ -677,6 +677,7 @@ impl Deck {
             }
             remove_withdrawn(chat, &self.data.withdrawn);
             !chat.turns.is_empty()
+                || chat.agent.builtin_acp() && chat.external && chat.live.needs_details
         });
         let id = self
             .selected

@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 // Only these fields identify a destination. Never persist tokens, full native
 // configuration files, or a hash of credentials in Deckiyo preferences.
 fn routing_fields(agent: Agent, route: &str, text: &str) -> Option<Vec<String>> {
+    if agent.builtin_acp() {
+        return native::document(text).map(|v| native::routing(&v));
+    }
     if agent == Agent::Claude {
         let document: serde_json::Value = serde_json::from_str(text).ok()?;
         return Some(
@@ -72,7 +75,7 @@ fn routing_fields(agent: Agent, route: &str, text: &str) -> Option<Vec<String>> 
 }
 
 #[derive(Default)]
-pub(super) struct Destinations(std::cell::RefCell<BTreeMap<Agent, Snapshot>>);
+pub(super) struct Destinations(std::cell::RefCell<BTreeMap<(Agent, PathBuf), Snapshot>>);
 struct Snapshot {
     path: PathBuf,
     revision: (u64, std::time::SystemTime),
@@ -87,7 +90,8 @@ impl Destinations {
         }
         let revision = (metadata.len(), metadata.modified().ok()?);
         // The scheduler draws a card per task. Avoid reparsing unchanged files.
-        if let Some(prev) = self.0.borrow().get(&a)
+        let key = (a, path.to_owned());
+        if let Some(prev) = self.0.borrow().get(&key)
             && prev.path == path
             && prev.revision == revision
             && prev.route == route
@@ -96,8 +100,11 @@ impl Destinations {
         }
         let fields = routing_fields(a, route, &std::fs::read_to_string(path).ok()?)?;
         let fingerprint = Sha256::digest(serde_json::to_vec(&fields).ok()?).into();
+        if self.0.borrow().len() > 128 {
+            self.0.borrow_mut().clear()
+        }
         self.0.borrow_mut().insert(
-            a,
+            key,
             Snapshot {
                 path: path.to_owned(),
                 revision,
@@ -130,6 +137,9 @@ impl Deck {
     }
 
     pub(crate) fn provider_for_request(&self, a: Agent, route: &str) -> ProviderBinding {
+        self.binding_at(a, route, &self.data.cwd)
+    }
+    pub(crate) fn binding_at(&self, a: Agent, route: &str, cwd: &Path) -> ProviderBinding {
         let entry = self
             .data
             .agents
@@ -162,6 +172,28 @@ impl Deck {
         // Test fixtures must never consult the developer's actual CLI profile.
         let local = !cfg!(test)
             || env::var_os("DECKIYO_ISOLATED").as_deref() == Some(std::ffi::OsStr::new("1"));
+        if local && a.builtin_acp() {
+            part(b"native-route-v1");
+            for path in native::paths(a, cwd) {
+                if let Some(tag) = self.agents.destinations.fingerprint(a, endpoint, &path) {
+                    part(path.as_os_str().as_encoded_bytes());
+                    part(&tag);
+                } else if path.exists() {
+                    part(b"unreadable");
+                    if let Ok(m) = std::fs::metadata(&path) {
+                        part(format!("{:?}:{}", m.modified(), m.len()).as_bytes());
+                    }
+                }
+            }
+            if a == Agent::OpenCode
+                && let Ok(content) = env::var("OPENCODE_CONFIG_CONTENT")
+                && let Some(fields) = routing_fields(a, "", &content)
+            {
+                for field in fields {
+                    part(field.as_bytes())
+                }
+            }
+        }
         if local
             && (endpoint.is_empty() || a == Agent::Jcode)
             && let Some(home) = history::home(a)
@@ -185,6 +217,21 @@ impl Deck {
                     "CLAUDE_CODE_USE_FOUNDRY",
                 ],
                 Agent::Codex => &["OPENAI_BASE_URL"],
+                Agent::OpenCode => &[
+                    "OPENCODE_CONFIG",
+                    "OPENCODE_CONFIG_DIR",
+                    "OPENCODE_DB",
+                    "XDG_DATA_HOME",
+                    "OPENAI_BASE_URL",
+                    "ANTHROPIC_BASE_URL",
+                ],
+                Agent::Antigravity => &[
+                    "AGY_ADC_AUTH",
+                    "AGY_LLM_GATEWAY_URL",
+                    "GOOGLE_CLOUD_PROJECT",
+                    "GOOGLE_CLOUD_LOCATION",
+                    "GOOGLE_GEMINI_BASE_URL",
+                ],
                 Agent::Jcode => &[
                     "JCODE_PROVIDER",
                     "JCODE_PROVIDER_PROFILE_NAME",
@@ -209,11 +256,12 @@ impl Deck {
     pub(crate) fn validate_provider_binding(
         &self,
         a: Agent,
+        cwd: &Path,
         expected: &ProviderBinding,
     ) -> Result<(), &'static str> {
         if a.native()
             || self.data.agents.disabled.contains(&a)
-            || &self.current_provider_binding(a) != expected
+            || &self.binding_at(a, "", cwd) != expected
         {
             return Err("origin_changed");
         }
@@ -270,10 +318,21 @@ impl Deck {
         c.live.origin = Some(target);
     }
 
+    pub(crate) fn provider_switch(&self, i: usize, model: &str) -> bool {
+        let c = &self.data.chats[i];
+        c.agent == Agent::OpenCode
+            && c.turns
+                .last()
+                .and_then(|t| t.model.split_once('/'))
+                .zip(model.split_once('/'))
+                .is_some_and(|((old, _), (new, _))| old != new)
+    }
     pub(crate) fn origin_needs_confirmation(&self, after: &ProviderBinding) -> Option<Pending> {
         let i = self.selected?;
         let c = &self.data.chats[i];
-        if c.session.is_none() && c.turns.is_empty() || self.chat_origin_matches(i, after) {
+        if c.session.is_none() && c.turns.is_empty()
+            || self.chat_origin_matches(i, after) && !self.provider_switch(i, self.agent_model())
+        {
             return None;
         }
         Some(Pending {
@@ -293,12 +352,27 @@ impl Deck {
             ui.open_dialog(ID);
         }
         let l = self.data.lang;
-        let from = target
+        let mut from = target
             .before
             .as_ref()
             .map(|p| self.provider_binding_label(p))
             .unwrap_or_else(|| l.t("origin_unknown").into());
         let mut to = self.provider_binding_label(&target.after);
+        if target.after.agent == Agent::OpenCode {
+            if let Some((name, _)) = target.model.split_once('/') {
+                to.push_str(&format!(" · {name}"));
+            }
+            if let Some((name, _)) = self
+                .data
+                .chats
+                .iter()
+                .find(|c| c.live.id == target.chat)
+                .and_then(|c| c.turns.last())
+                .and_then(|t| t.model.split_once('/'))
+            {
+                from.push_str(&format!(" · {name}"));
+            }
+        }
         if let Some(p) = self
             .data
             .agents
@@ -354,6 +428,21 @@ mod tests {
             ..Default::default()
         });
         c
+    }
+    #[test]
+    fn opencode_requires_a_new_confirmation_when_the_provider_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Deck::new();
+        let mut thread = chat(Agent::OpenCode, dir.path());
+        thread.turns[0].model = "one/small".into();
+        app.data.chats.push(thread);
+        app.switch(Some(0));
+        let origin = app.current_provider_binding(Agent::OpenCode);
+        app.remember_chat_origin(0, origin.clone());
+        app.data.model = "one/large".into();
+        assert!(app.origin_needs_confirmation(&origin).is_none());
+        app.data.model = "two/small".into();
+        assert!(app.origin_needs_confirmation(&origin).is_some());
     }
     #[test]
     fn new_drafts_and_files_are_scoped_to_agent_and_directory() {
@@ -422,7 +511,10 @@ mod tests {
         );
         let after = deck.current_provider_binding(a);
         assert_ne!(before, after);
-        assert!(deck.validate_provider_binding(a, &before).is_err());
+        assert!(
+            deck.validate_provider_binding(a, &deck.data.cwd, &before)
+                .is_err()
+        );
         deck.send();
         assert!(!deck.any_running());
         let confirmation = deck.agents.pending_origin.take().unwrap();

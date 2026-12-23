@@ -660,12 +660,12 @@ impl Deck {
                 .w_fill();
             if !Agent::ALL
                 .into_iter()
-                .any(|a| a != Agent::Acp && self.agent_available(a))
+                .any(|a| a.features().team && self.agent_available(a))
             {
                 ui.text(l.t("desk_missing_peer")).muted().w_fill();
             }
             for a in Agent::ALL {
-                if a == Agent::Acp || !self.agent_available(a) {
+                if !a.features().team || !self.agent_available(a) {
                     continue;
                 }
                 parts::card(ui, |ui| {

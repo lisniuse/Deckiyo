@@ -161,6 +161,41 @@ impl Workspaces {
         }
         Ok(path)
     }
+    // Store CLI records outside the project. Only a registered workspace
+    // can acquire a private store, and recovery uses the same ownership marker.
+    pub(crate) fn private_store(cwd: &Path) -> io::Result<PathBuf> {
+        for path in cwd.ancestors() {
+            let Some(parent) = path.parent() else {
+                continue;
+            };
+            if parent.file_name().and_then(|v| v.to_str()) != Some("workspace") {
+                continue;
+            }
+            let Some(root) = parent.parent() else {
+                continue;
+            };
+            let id = name(path);
+            if !hash(&id) {
+                continue;
+            }
+            let marker = root.join("temporary").join(&id);
+            if !plain(path, true)? || !plain(&marker, false)? || fs::read(marker)? != id.as_bytes()
+            {
+                break;
+            }
+            let stores = root.join("temporary-agents");
+            ensure(&stores)?;
+            let owned = stores.join(id);
+            ensure(&owned)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&owned, fs::Permissions::from_mode(0o700))?;
+            }
+            return Ok(owned);
+        }
+        Err(ErrorKind::InvalidInput.into())
+    }
     fn cleanup(&mut self) {
         if self.pending.is_empty() {
             return;
@@ -185,6 +220,23 @@ impl Workspaces {
                 || !fs::read(&marker).is_ok_and(|b| b == id.as_bytes())
             {
                 return true;
+            }
+            let stores = self.root.join("temporary-agents");
+            match plain(&stores, true) {
+                Ok(true) => {
+                    let owned = stores.join(id);
+                    match plain(&owned, true) {
+                        Ok(true) => {
+                            if fs::remove_dir_all(&owned).is_err() {
+                                return true;
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(_) => return true,
+                    }
+                }
+                Ok(false) => {}
+                Err(_) => return true,
             }
             match plain(&path, true) {
                 Ok(true) => {
@@ -317,7 +369,7 @@ impl Drop for Workspaces {
 impl Deck {
     pub fn fresh_workspace(&mut self, temporary: bool) {
         let next = self.agent();
-        if temporary && next == crate::agents::Agent::Acp {
+        if temporary && !next.features().temporary {
             self.notice = self.data.lang.t("multi_temp_acp").into();
             return;
         }
@@ -505,6 +557,9 @@ mod tests {
         let keep = spaces.create(false).unwrap();
         let remove = spaces.create(true).unwrap();
         let orphan = spaces.create(true).unwrap();
+        assert!(Workspaces::private_store(&keep).is_err());
+        let db = Workspaces::private_store(&remove).unwrap();
+        fs::write(db.join("opencode.db"), "test").unwrap();
         assert_ne!(keep, remove);
         assert_eq!(remove.parent().unwrap(), root.join("workspace"));
         fs::write(remove.join("note"), "test").unwrap();
@@ -514,16 +569,18 @@ mod tests {
             fs::write(store.join(format!("{id}.json")), doc.to_string()).unwrap();
         }
         drop(spaces);
-        assert!(keep.is_dir() && !remove.exists() && !orphan.exists());
+        assert!(keep.is_dir() && !remove.exists() && !orphan.exists() && !db.exists());
         assert!(!store.join(format!("{ID}.json")).exists());
         assert_eq!(fs::read_dir(&store).unwrap().count(), 2);
         let mut crashed = Workspaces::recover(root, Some(store.clone()));
         let stale = crashed.create(true).unwrap();
+        let db = Workspaces::private_store(&stale).unwrap();
+        fs::create_dir(db.join("antigravity-cli")).unwrap();
         crashed.pending.clear(); // Simulate process loss without running the guard.
         let marker = root.join("temporary").join(name(&keep));
         fs::write(marker, "invalid").unwrap();
         let recovered = Workspaces::recover(root, Some(store));
-        assert!(keep.is_dir() && !stale.exists() && !recovered.has_temporary());
+        assert!(keep.is_dir() && !stale.exists() && !recovered.has_temporary() && !db.exists());
     }
     #[test]
     fn temporary_chat_never_enters_persistent_history() {

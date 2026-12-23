@@ -96,12 +96,12 @@ impl Routine {
         }
     }
     fn fresh_chat(&self) -> bool {
-        self.agent == Agent::Acp && self.acp_fresh
+        self.agent.managed_acp() && self.acp_fresh
     }
 
     fn observe_turn(&mut self, chat: &Chat) -> bool {
         let before = (self.session.as_deref(), self.acp_fresh);
-        if self.agent == Agent::Acp
+        if self.agent.managed_acp()
             && let Some(load) = chat.live.acp.load_session
         {
             self.acp_fresh = !load;
@@ -322,7 +322,7 @@ impl Deck {
 
     fn local_binding(&self, task: &Routine) -> Result<(), &'static str> {
         let binding = task.binding.as_ref().ok_or("local_unbound")?;
-        self.validate_provider_binding(task.agent, binding)?;
+        self.validate_provider_binding(task.agent, &task.folder, binding)?;
         let preset = self
             .data
             .agents
@@ -346,7 +346,8 @@ impl Deck {
                 .position(&self.data.chats)
                 .ok_or("local_chat_changed")?;
             let chat = &self.data.chats[idx];
-            if !self.chat_origin_matches(idx, binding)
+            if self.provider_switch(idx, &task.model)
+                || !self.chat_origin_matches(idx, binding)
                 || (task.agent == Agent::Jcode
                     && !chat.provider.is_empty()
                     && preset.is_none_or(|p| p.value != chat.provider))
@@ -541,9 +542,11 @@ impl Deck {
             temporary: false,
             provider: plan.provider.clone(),
         };
+        let mut launch = self.agent_launch(agent, vec![]);
+        launch.profile.unattended = true;
         let job = Job::start(
             req,
-            self.agent_launch(agent, vec![]),
+            launch,
             None,
             None,
             self.desktop.waker.clone(),
@@ -608,7 +611,7 @@ impl Deck {
 
     fn rebind_local_task(&self, r: &mut Routine) {
         r.model = self.task_default_model(r.agent);
-        r.binding = Some(self.current_provider_binding(r.agent));
+        r.binding = Some(self.binding_at(r.agent, "", &r.folder));
         r.rebind = true;
     }
 
@@ -633,7 +636,7 @@ impl Deck {
                 .text_size(12)
                 .w_fill();
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                let current = self.current_provider_binding(a);
+                let current = self.binding_at(a, "", &r.folder);
                 let label = format!(
                     "{} · {}",
                     l.t("local_current_source"),
@@ -645,7 +648,7 @@ impl Deck {
                 }
             });
         }
-        let models = self
+        let mut models = self
             .data
             .agents
             .profiles
@@ -653,6 +656,16 @@ impl Deck {
             .and_then(controls::Profile::active)
             .map(controls::Entry::model_ids)
             .unwrap_or_default();
+        let discovered = a.builtin_acp() && models.is_empty();
+        if discovered {
+            models = self.discovered_models(a, &r.folder).to_vec();
+            if !models.is_empty() {
+                models.insert(0, String::new());
+                if !models.contains(&r.model) {
+                    models.push(r.model.clone())
+                }
+            }
+        }
         if matches!(binding_status, Ok(()) | Err("local_model_changed")) {
             if models.is_empty() {
                 ui.text_input(&mut r.model)
@@ -662,7 +675,16 @@ impl Deck {
             } else {
                 let choices = models
                     .iter()
-                    .map(|s| (s.as_str(), s.as_str()))
+                    .map(|s| {
+                        (
+                            s.as_str(),
+                            if s.is_empty() {
+                                l.t("auto")
+                            } else {
+                                s.as_str()
+                            },
+                        )
+                    })
                     .collect::<Vec<_>>();
                 let mut selected = r.model.as_str();
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -686,6 +708,11 @@ impl Deck {
             .text_size(13);
         if a == Agent::Jcode {
             ui.text(l.t("jc_read")).w_fill().text_size(13);
+        } else if a.builtin_acp() {
+            ui.text(l.t("backend_plan_task"))
+                .text_size(13)
+                .muted()
+                .w_fill();
         } else if a == Agent::Acp {
             ui.text(l.t("agent_managed_hint")).w_fill().text_size(13);
             ui.text(l.t("local_acp_scope"))
@@ -744,6 +771,16 @@ impl Deck {
                 .multiline(4)
                 .placeholder(l.t("agent_prompt"))
                 .w_fill();
+            if a.builtin_acp()
+                && Path::new(path.trim()).is_absolute()
+                && (idx == usize::MAX || changed_backend || Path::new(path.trim()) != r.folder)
+            {
+                if r.folder != Path::new(path.trim()) && idx != usize::MAX {
+                    r.rebind = true;
+                }
+                r.folder = PathBuf::from(path.trim());
+                r.binding = Some(self.binding_at(a, "", &r.folder));
+            }
             let old_model = r.model.clone();
             self.local_task_model_editor(ui, &mut r);
             if r.model != old_model && r.session.is_some() {

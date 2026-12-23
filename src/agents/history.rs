@@ -987,12 +987,12 @@ impl Turn {
                             offset,
                             status: tool.status,
                             ms: tool.ms,
-                            input: if agent == Agent::Acp {
+                            input: if agent.managed_acp() {
                                 excerpt(&tool.input)
                             } else {
                                 String::new()
                             },
-                            output: if task || agent == Agent::Acp {
+                            output: if task || agent.managed_acp() {
                                 excerpt(&tool.output)
                             } else {
                                 String::new()

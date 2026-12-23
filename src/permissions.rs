@@ -9,8 +9,7 @@ pub enum Scope {
 
 impl Mode {
     fn available_for(self, agent: Agent) -> bool {
-        agent != Agent::Acp
-            && (self != Mode::Chat || matches!(agent, Agent::CodeWhale | Agent::Jcode))
+        agent.features().permissions && (self != Mode::Chat || agent.features().chat_only)
     }
 
     fn symbol(self) -> I {
@@ -75,14 +74,18 @@ impl Deck {
         let l = self.data.lang;
         let jcode = backend == Agent::Jcode;
         let label = |mode: Mode| {
-            if mode == Mode::Read && backend == Agent::Claude {
+            if mode == Mode::Read && (backend == Agent::Claude || backend.builtin_acp()) {
                 l.t("agent_plan")
             } else {
                 mode.label(l)
             }
         };
         let hint = |mode: Mode| {
-            if jcode {
+            if mode == Mode::Read && backend.builtin_acp() {
+                l.t("builtin_plan")
+            } else if mode == Mode::Edit && backend == Agent::OpenCode {
+                l.t("opencode_build")
+            } else if jcode {
                 l.t(match mode {
                     Mode::Chat => "jc_chat",
                     Mode::Read => "jc_read",
@@ -93,7 +96,7 @@ impl Deck {
                 l.t(match mode {
                     Mode::Yolo => "agent_full",
                     Mode::Edit => "agent_edit_hint",
-                    _ if backend == Agent::Claude => "agent_plan",
+                    _ if (backend == Agent::Claude || backend.builtin_acp()) => "agent_plan",
                     _ => "mode_read",
                 })
             } else {

@@ -340,3 +340,23 @@ fn stateless_acp_runs_twice_and_keeps_both_results() {
         Some(1)
     );
 }
+
+#[test]
+fn scheduled_approval_policy_and_source_are_scoped_for_new_backends() {
+    for a in [Agent::Antigravity, Agent::OpenCode] {
+        let (_dir, mut deck, mut task) = fixture(a);
+        task.model = "one/small".into();
+        let mut chat = result_chat(&task);
+        chat.turns[0].model = "one/small".into();
+        task.session = chat.session.clone();
+        deck.data.chats.push(chat);
+        deck.remember_chat_origin(0, task.binding.clone().unwrap());
+        assert!(deck.plan_local_run(&task).is_ok());
+        if a == Agent::OpenCode {
+            deck.data.chats[0].turns[0].model = "other/large".into();
+            assert_eq!(deck.local_binding(&task), Err("local_chat_changed"));
+        }
+        deck.data.agents.paths.insert(a, PathBuf::from("other"));
+        assert_eq!(deck.local_binding(&task), Err("origin_changed"));
+    }
+}

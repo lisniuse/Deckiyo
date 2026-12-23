@@ -176,7 +176,7 @@ impl Deck {
                                     "rewind_large"
                                 }
                             }
-                            Method::Whale(_) => "rewind_native_branch",
+                            Method::Whale(_) | Method::OpenCode => "rewind_native_branch",
                             Method::Codex if r.preserve => "rewind_native_branch",
                             _ => "rewind_native",
                         };

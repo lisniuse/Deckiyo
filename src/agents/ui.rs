@@ -28,6 +28,8 @@ impl Agent {
             (Self::Codex, true) => mark!("codex-dark"),
             (Self::Jcode, false) => mark!("jcode"),
             (Self::Jcode, true) => mark!("jcode-dark"),
+            (Self::Antigravity, _) => mark!("antigravity"),
+            (Self::OpenCode, _) => mark!("opencode"),
             (Self::Acp, false) => mark!("acp"),
             (Self::Acp, true) => mark!("acp-dark"),
         }
@@ -58,6 +60,7 @@ pub struct Editor {
     model: String,
     args: String,
     releases: releases::Releases,
+    discovery: picker::ModelList,
     limits: limits::Form,
     stop_confirm: Option<(u64, std::time::Instant)>,
     discard: bool,
@@ -333,7 +336,7 @@ impl Deck {
                         ui,
                         &name,
                         current,
-                        a == Agent::Acp && self.workspaces.temporary(&self.data.cwd),
+                        !a.features().temporary && self.workspaces.temporary(&self.data.cwd),
                     ) {
                         if ready {
                             self.select_agent(a);
@@ -483,10 +486,21 @@ impl Deck {
             .unwrap_or_else(|| Editor::new(self, a))
     }
 
+    pub(super) fn test_models(&self, a: Agent) -> &[String] {
+        if let Some(e) = self.agents.editors.get(&a)
+            && !e.discovery.models().is_empty()
+        {
+            return e.discovery.models();
+        }
+        self.discovered_models(a, &self.data.cwd)
+    }
     pub(crate) fn backend_model_settings(&mut self, ui: &mut Ui<'_>, a: Agent) {
         let l = self.data.lang;
         let mut edit = self.editor_for(a);
         group(ui, l.t("backend_default_model"), |ui| {
+            if a.builtin_acp() {
+                edit.discovery.show(ui, self, a, &mut edit.model);
+            }
             ui.row()
                 .w_fill()
                 .gap(8)
@@ -616,6 +630,8 @@ impl Deck {
             Agent::Codex => "prefs-codex-file",
             Agent::Claude => "prefs-claude-file",
             Agent::Jcode => "prefs-jcode-file",
+            Agent::Antigravity => "prefs-agy-file",
+            Agent::OpenCode => "prefs-oc-file",
             Agent::Acp => "prefs-acp-file",
             Agent::CodeWhale => return,
         };
@@ -695,7 +711,7 @@ impl Deck {
             self.backend_processes(ui, a, &mut edit.stop_confirm);
         });
         group(ui, l.t("config"), |ui| {
-            if a != Agent::Acp {
+            if a.features().native_history {
                 let mut import = self.data.agents.import.contains(&a);
                 field(ui, l.t("multi_import"), "", |ui| {
                     if ui
@@ -893,6 +909,32 @@ mod tests {
         assert!(app.prefs.query.is_empty());
         assert!(visible(&mut ctx, Lang::Zh.t("default_permission")));
         assert!(visible(&mut ctx, Lang::Zh.t("manage")));
+        for (agent, tag) in [
+            (Agent::Antigravity, "prefs-antigravity"),
+            (Agent::OpenCode, "prefs-opencode"),
+        ] {
+            click_named(&mut ctx, &mut canvas, &mut app, &name(agent));
+            for _ in 0..3 {
+                ctx.frame(&mut canvas, &mut app);
+            }
+            assert_eq!(app.prefs.backend, agent);
+            assert!(visible(&mut ctx, Lang::Zh.t("default_permission")));
+            assert!(visible(&mut ctx, Lang::Zh.t("multi_import")));
+            assert!(!visible(&mut ctx, Lang::Zh.t("agent_args")));
+            preview(&canvas, tag);
+            click_control(&mut ctx, &mut canvas, &mut app, "manage");
+            assert!(visible(&mut ctx, Lang::Zh.t("mb_acp_test")));
+            assert!(visible(&mut ctx, Lang::Zh.t("backend_get_models")));
+            assert!(visible(&mut ctx, Lang::Zh.t("route_test")));
+            preview(
+                &canvas,
+                if agent == Agent::OpenCode {
+                    "oc-models"
+                } else {
+                    "agy-models"
+                },
+            );
+        }
         click_named(&mut ctx, &mut canvas, &mut app, &name(Agent::Acp));
         assert!(visible(&mut ctx, Lang::Zh.t("agent_args")));
         assert!(!visible(&mut ctx, Lang::Zh.t("multi_import")));

@@ -21,6 +21,7 @@ pub(crate) struct Capabilities {
     pub reported_options: bool,
     pub effort: String,
     mode_option: String,
+    model_option: Option<String>,
     effort_option: String,
 }
 fn listed(row: &V) -> bool {
@@ -44,7 +45,25 @@ fn values(option: &V) -> Vec<(String, String)> {
     items
 }
 impl Capabilities {
-    fn update(&mut self, result: &V) {
+    // "agy models" lists concrete variants. Some ACP sessions instead expose
+    // one model selector and a separate thought_level for those variants.
+    pub(super) fn resolve_model<'a>(
+        &self,
+        agent: Agent,
+        model: &'a str,
+    ) -> (&'a str, Option<crate::effort::Effort>) {
+        if agent == Agent::Antigravity
+            && !self.models.iter().any(|id| id == model)
+            && let Some((family, suffix)) = model.rsplit_once(['-', ':'])
+            && self.models.iter().any(|id| id == family)
+            && let Some(level) = crate::effort::Effort::agent_parse(suffix)
+        {
+            return (family, Some(level));
+        }
+        (model, None)
+    }
+
+    pub(super) fn update(&mut self, result: &V) {
         if let Some(modes) = result["modes"]["availableModes"].as_array() {
             self.current = s(&result["modes"], "currentModeId").into();
             self.modes = modes
@@ -74,6 +93,7 @@ impl Capabilities {
                         self.modes = values(opt);
                     }
                     "model" => {
+                        self.model_option = opt["id"].as_str().map(str::to_owned);
                         self.model = s(opt, "currentValue").into();
                         if opt["options"].is_array() {
                             self.models = values(opt).into_iter().map(|(id, _)| id).collect();
@@ -96,13 +116,15 @@ pub(super) struct Acp {
     caps: Capabilities,
     session: String,
     tools: BTreeMap<String, String>,
-    model_option: Option<String>,
+    requested_mode: Option<String>,
+    requested_model: String,
+    requested_effort: Option<crate::effort::Effort>,
     background: jcode::background::Monitor,
 }
 impl Acp {
     fn observe(&mut self, ch: &Channel<'_>, result: &V) {
         self.caps.update(result);
-        if ch.cx.launch.agent == Agent::Acp {
+        if ch.cx.launch.agent.managed_acp() {
             ch.cx.emit(Event::AcpOptions(Box::new(self.caps.clone())));
         } else if result["configOptions"].is_array() {
             // The connected Jcode session is authoritative for effort. Its
@@ -112,11 +134,15 @@ impl Acp {
         }
     }
     fn configure_model(&mut self, ch: &mut Channel<'_>) -> Result<(), String> {
-        let model = &ch.cx.req.model;
-        if model.is_empty() || *model == self.caps.model {
+        let (model, inferred) = self
+            .caps
+            .resolve_model(ch.cx.launch.agent, &ch.cx.req.model);
+        self.requested_model = model.into();
+        self.requested_effort = ch.cx.req.effort.or(inferred);
+        if model.is_empty() || model == self.caps.model {
             return self.configure_effort(ch, &V::Null);
         }
-        if let Some(id) = &self.model_option {
+        if let Some(id) = &self.caps.model_option {
             ch.rpc(
                 3,
                 "session/set_config_option",
@@ -132,10 +158,12 @@ impl Acp {
     }
     fn configure_effort(&mut self, ch: &mut Channel<'_>, result: &V) -> Result<(), String> {
         self.observe(ch, result);
-        if !self.caps.model.is_empty() && ch.cx.launch.agent == Agent::Jcode {
+        if !self.caps.model.is_empty()
+            && (ch.cx.launch.agent == Agent::Jcode || ch.cx.launch.agent.builtin_acp())
+        {
             ch.cx.emit(Event::ActualModel(self.caps.model.clone()));
         }
-        if let Some(level) = ch.cx.req.effort {
+        if let Some(level) = self.requested_effort {
             let value = self
                 .caps
                 .levels
@@ -160,6 +188,17 @@ impl Acp {
         self.prompt(ch)
     }
     fn prompt(&self, ch: &mut Channel<'_>) -> Result<(), String> {
+        if ch.cx.launch.agent.builtin_acp()
+            && self.requested_mode.as_deref() != Some(&self.caps.current)
+        {
+            return Err(ch.cx.lang().t("acp_changed").into());
+        }
+        if ch.cx.launch.agent.builtin_acp()
+            && !self.requested_model.is_empty()
+            && self.caps.model != self.requested_model
+        {
+            return Err(ch.cx.lang().t("agent_model_mismatch").into());
+        }
         let mut prompt = vec![];
         let instructions = ch.cx.acp_prompt();
         if !instructions.is_empty() {
@@ -187,12 +226,26 @@ impl Acp {
         if c.launch.agent == Agent::Jcode && c.mode() != Mode::Yolo {
             self.background.observe(u);
         }
+        if c.launch.agent.builtin_acp()
+            && let Some(active) = builtin_acp::compaction(u)
+        {
+            c.emit(Event::Compacting(active));
+            return;
+        }
         match s(u, "sessionUpdate") {
             "plan" => c.emit(crate::studio::Signal::plan(&u["entries"]).event()),
-            "usage_update" => c.emit(
-                crate::studio::Signal::Window(u["used"].as_u64(), u["size"].as_u64(), false)
-                    .event(),
-            ),
+            "usage_update" => {
+                c.emit(
+                    crate::studio::Signal::Window(u["used"].as_u64(), u["size"].as_u64(), false)
+                        .event(),
+                );
+                if let Some(cost) = u["cost"]["amount"]
+                    .as_f64()
+                    .filter(|_| u["cost"]["currency"] == "USD")
+                {
+                    c.emit(crate::studio::Signal::Cost(cost).event())
+                }
+            }
             "notice" => {
                 let title = s(u, "title");
                 let body = s(u, "description");
@@ -218,8 +271,9 @@ impl Acp {
             "agent_thought_chunk" => c.emit(Event::Thinking(s(&u["content"], "text").into())),
             "tool_call" | "tool_call_update" => {
                 let id = s(u, "toolCallId");
-                let name = u["title"]
+                let name = u["name"]
                     .as_str()
+                    .or_else(|| u["title"].as_str())
                     .or_else(|| u["kind"].as_str())
                     .unwrap_or("tool");
                 if !self.tools.contains_key(id) {
@@ -232,12 +286,20 @@ impl Acp {
                     "cancelled" => Status::Stopped,
                     _ => return,
                 };
-                let details = if u["rawOutput"].is_null() {
-                    &u["content"]
-                } else {
-                    &u["rawOutput"]
-                };
-                tool(c, id, &self.tools[id], &V::Null, details, status);
+                let details =
+                    if c.launch.agent == Agent::OpenCode && u["rawOutput"]["output"].is_string() {
+                        &u["rawOutput"]["output"]
+                    } else if u["rawOutput"].is_null() {
+                        &u["content"]
+                    } else {
+                        &u["rawOutput"]
+                    };
+                tool(c, id, &self.tools[id], &u["rawInput"], details, status);
+                if c.launch.agent == Agent::OpenCode
+                    && let Some(task) = builtin_acp::shell(u)
+                {
+                    c.emit(Event::Tool(task));
+                }
             }
             _ => {}
         }
@@ -245,7 +307,14 @@ impl Acp {
 }
 impl Protocol for Acp {
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
-        if c.launch.agent == Agent::Jcode {
+        if c.launch.agent.builtin_acp() {
+            builtin_acp::configure(cmd, c.launch.agent, c.mode());
+            if c.req.temporary {
+                let store = crate::workspaces::Workspaces::private_store(&c.req.cwd)
+                    .map_err(|_| c.lang().t("multi_temp_acp").to_owned())?;
+                builtin_acp::isolate(cmd, c.launch.agent, &store);
+            }
+        } else if c.launch.agent == Agent::Jcode {
             cmd.arg("acp");
         } else {
             cmd.args(&c.launch.args);
@@ -255,6 +324,8 @@ impl Protocol for Acp {
     fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String> {
         let caps = if ch.cx.launch.agent == Agent::Jcode {
             json!({"session":{"notices":{}}})
+        } else if ch.cx.launch.agent.builtin_acp() {
+            builtin_acp::client_capabilities(ch.cx.launch.agent)
         } else {
             json!({})
         };
@@ -264,7 +335,36 @@ impl Protocol for Acp {
         let p = &v["params"];
         let result = &v["result"];
         if !s(v, "method").is_empty() {
-            if v["method"] == "session/update" && ch.ready && s(p, "sessionId") == self.session {
+            if ch.cx.launch.agent.builtin_acp()
+                && ch.cx.launch.profile.diagnostic
+                && !v["id"].is_null()
+                && matches!(
+                    s(v, "method"),
+                    "session/request_permission" | "elicitation/create"
+                )
+            {
+                return Err(ch.cx.lang().t("mb_test_action").into());
+            }
+            if ch.ready
+                && ch.cx.launch.agent.builtin_acp()
+                && p["_meta"]["isReplay"] != true
+                && v["id"].is_null()
+                && let Some((id, text, task)) =
+                    builtin_acp::child_update(ch.cx.launch.agent, &self.session, v)
+            {
+                if let Some(task) = task {
+                    ch.cx.emit(Event::Tool(task));
+                }
+                if !text.is_empty() {
+                    ch.cx.emit(crate::studio::Signal::Child(id, text).event());
+                }
+                return Ok(());
+            }
+            if v["method"] == "session/update"
+                && ch.ready
+                && p["_meta"]["isReplay"] != true
+                && s(p, "sessionId") == self.session
+            {
                 if p["update"]["sessionUpdate"] == "config_option_update" {
                     self.observe(ch, &p["update"]);
                 }
@@ -273,6 +373,14 @@ impl Protocol for Acp {
             if v["id"].is_null() {
                 return Ok(());
             }
+            if ch.cx.launch.agent.builtin_acp()
+                && (v["method"] == "elicitation/create" || builtin_acp::interaction(v))
+            {
+                if !ch.ready || (!p["sessionId"].is_null() && s(p, "sessionId") != self.session) {
+                    return ch.unsupported(v);
+                }
+                return builtin_acp::ask(ch, v);
+            }
             if v["method"] == "session/request_permission" {
                 if !ch.ready
                     || s(p, "sessionId") != self.session
@@ -280,7 +388,9 @@ impl Protocol for Acp {
                 {
                     return ch.result(v, json!({"outcome":{"outcome":"cancelled"}}));
                 }
-                if ch.cx.launch.agent == Agent::Jcode && ch.cx.mode() == Mode::Yolo {
+                if (ch.cx.launch.agent == Agent::Jcode || ch.cx.launch.agent.builtin_acp())
+                    && ch.cx.mode() == Mode::Yolo
+                {
                     return ch.result(v,json!({"outcome":{"outcome":"selected","optionId":Self::option(v,"allow_once")}}));
                 }
                 let t = &p["toolCall"];
@@ -318,16 +428,10 @@ impl Protocol for Acp {
                     self.session = id.into()
                 }
                 ch.session(&self.session)?;
-                self.model_option = result["configOptions"]
-                    .as_array()
-                    .and_then(|opts| opts.iter().find(|opt| opt["category"] == "model"))
-                    .and_then(|opt| opt["id"].as_str())
-                    .map(str::to_owned);
                 self.observe(ch, result);
-                if let Some(id) = ch
-                    .cx
-                    .launch
-                    .acp_mode
+                self.requested_mode = builtin_acp::requested(&ch.cx, &self.caps)?;
+                if let Some(id) = self
+                    .requested_mode
                     .as_ref()
                     .filter(|id| **id != self.caps.current)
                 {
@@ -348,10 +452,8 @@ impl Protocol for Acp {
             }
             Some(6) => {
                 self.observe(ch, result);
-                if ch
-                    .cx
-                    .launch
-                    .acp_mode
+                if self
+                    .requested_mode
                     .as_ref()
                     .is_some_and(|id| *id != self.caps.current)
                 {
@@ -364,18 +466,31 @@ impl Protocol for Acp {
                 // conflicting model, however, must stop before session/prompt.
                 let mut confirmed = Capabilities::default();
                 confirmed.update(result);
-                if !confirmed.model.is_empty() && confirmed.model != ch.cx.req.model {
+                if !confirmed.model.is_empty() && confirmed.model != self.requested_model {
                     return Err(ch.cx.lang().t("agent_model_mismatch").into());
                 }
-                self.caps.model.clone_from(&ch.cx.req.model);
+                if ch.cx.launch.agent.builtin_acp() {
+                    self.caps.levels.clear();
+                    self.caps.effort.clear();
+                }
+                self.caps.model.clone_from(&self.requested_model);
                 self.configure_effort(ch, result)
             }
             Some(5) => {
                 self.observe(ch, result);
-                if ch.cx.launch.agent == Agent::Jcode
-                    && ch.cx.req.effort != crate::effort::Effort::agent_parse(&self.caps.effort)
+                if (ch.cx.launch.agent == Agent::Jcode || ch.cx.launch.agent.builtin_acp())
+                    && self.requested_effort
+                        != crate::effort::Effort::agent_parse(&self.caps.effort)
                 {
-                    return Err(ch.cx.lang().t("jc_unsupported").into());
+                    return Err(ch
+                        .cx
+                        .lang()
+                        .t(if ch.cx.launch.agent.builtin_acp() {
+                            "acp_changed"
+                        } else {
+                            "jc_unsupported"
+                        })
+                        .into());
                 }
                 self.prompt(ch)
             }
@@ -396,6 +511,11 @@ impl Protocol for Acp {
         }
     }
     fn reply(&mut self, ch: &mut Channel<'_>, v: &V, a: &[V]) -> Result<(), String> {
+        if ch.cx.launch.agent.builtin_acp()
+            && (v["method"] == "elicitation/create" || builtin_acp::interaction(v))
+        {
+            return ch.result(v, builtin_acp::response(v, a));
+        }
         let kind = if allowed(&ch.cx, a) {
             "allow_once"
         } else {

@@ -140,6 +140,32 @@ pub struct Chat {
     pub session: Option<String>,
     pub turns: Vec<Turn>,
 }
+pub(crate) struct HistoryNotice {
+    pub loading: bool,
+    pub text: String,
+}
+
+impl Chat {
+    pub(crate) fn history_notice(&self, lang: Lang, syncing: bool) -> Option<HistoryNotice> {
+        if !self.agent.builtin_acp()
+            || !self.external
+            || (!self.live.needs_details && self.live.revision.is_some())
+        {
+            return None;
+        }
+        let loading = self.live.needs_details || syncing;
+        let key = if loading {
+            "acp_history_loading"
+        } else {
+            "acp_history_error"
+        };
+        Some(HistoryNotice {
+            loading,
+            text: lang.t(key).replace("{agent}", self.agent.name()),
+        })
+    }
+}
+
 pub(crate) const DEFAULT_OUTPUT_TOKENS: std::num::NonZeroU32 =
     std::num::NonZeroU32::new(512 * 1024).unwrap();
 
@@ -848,6 +874,13 @@ impl Deck {
                 || self.agent_model().contains(char::is_control))
         {
             self.notice = self.data.lang.t("agent_bad_model").into();
+            return;
+        }
+        if let Some(i) = self.selected
+            && let Some(notice) =
+                self.data.chats[i].history_notice(self.data.lang, self.syncing.is_some())
+        {
+            self.notice = notice.text;
             return;
         }
         if agent == crate::agents::Agent::Acp

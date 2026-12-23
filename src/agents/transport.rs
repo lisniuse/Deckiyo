@@ -216,6 +216,9 @@ impl Channel<'_> {
         self.ask(v, q)
     }
     pub fn ask(&mut self, v: &V, questions: V) -> Result<(), String> {
+        if self.cx.launch.profile.unattended {
+            return Err(self.cx.lang().t("backend_interactive_task").into());
+        }
         self.next += 1;
         let form=Form::parse(&json!({"id":format!("agent-{}",self.next),"request":{"questions":questions,"require_typed_answers":true}})).ok_or_else(||self.error())?;
         self.requests.push((form, v.clone()));
@@ -338,6 +341,10 @@ impl Channel<'_> {
                                 && matches!(v["id"].as_u64(), Some(61..=63)))
                         {
                             let message = s(&v["error"], "message");
+                            if ch.cx.launch.agent.builtin_acp() && !ch.cx.launch.profile.diagnostic
+                            {
+                                return Err(builtin_acp::failure(ch.cx.lang(), message));
+                            }
                             if message.is_empty() {
                                 return Err(ch.error());
                             }
@@ -360,17 +367,21 @@ impl Channel<'_> {
                         let note = log
                             .recv_timeout(Duration::from_millis(120))
                             .unwrap_or_default();
+                        if ch.cx.launch.agent.builtin_acp() {
+                            return Err(builtin_acp::failure(ch.cx.lang(), &note));
+                        }
                         return Err(format!("{} {}", ch.error(), crate::short(note.trim(), 512)));
                     }
                 }
             }
             Ok(false)
         })();
-        let cancel = if matches!(result, Ok(true)) {
-            protocol.cancel()
-        } else {
-            None
-        };
+        let cancel =
+            if matches!(result, Ok(true)) || (result.is_err() && ch.cx.launch.profile.unattended) {
+                protocol.cancel()
+            } else {
+                None
+            };
         ch.stdin.finish(cancel);
         for _ in 0..20 {
             if matches!(process.child.try_wait(), Ok(Some(_))) {
@@ -421,6 +432,14 @@ mod tests {
         mode: Mode,
         f: impl FnOnce(&mut Channel<'_>, Capture, Receiver<Event>),
     ) {
+        exchange_model(agent, mode, "", f)
+    }
+    fn exchange_model(
+        agent: Agent,
+        mode: Mode,
+        model: &str,
+        f: impl FnOnce(&mut Channel<'_>, Capture, Receiver<Event>),
+    ) {
         let (tx, rx) = mpsc::channel();
         let (_, input) = mpsc::channel();
         let launch = Launch {
@@ -435,7 +454,7 @@ mod tests {
             cwd: std::env::current_dir().unwrap(),
             lang: Lang::En,
             prompt: "test".into(),
-            model: String::new(),
+            model: model.into(),
             mode,
             effort: None,
             provider: String::new(),
@@ -694,6 +713,142 @@ mod tests {
         })
     }
 
+    #[test]
+    fn antigravity_splits_variant_only_for_grouped_session_selectors() {
+        exchange_model(
+            Agent::Antigravity,
+            Mode::Read,
+            "gemini-test-high",
+            |ch, out, _| {
+                let mut acp = acp::Acp::default();
+                let report = |model: &str, level: &str| {
+                    json!({"sessionId":"s1","configOptions":[
+                        {"id":"mode","category":"mode","currentValue":"plan","options":[{"value":"plan"}]},
+                        {"id":"model","category":"model","currentValue":model,"options":[{"value":"gemini-test"}]},
+                        {"id":"thinking_level","category":"thought_level","currentValue":level,"options":[{"value":"low"},{"value":"high"}]}
+                    ]})
+                };
+                acp.read(ch, &json!({"id":2,"result":report("previous","low")}))
+                    .unwrap();
+                assert_eq!(out.last()["params"]["value"], "gemini-test");
+                acp.read(ch, &json!({"id":3,"result":report("gemini-test","low")}))
+                    .unwrap();
+                assert_eq!(out.last()["params"]["value"], "high");
+                acp.read(ch, &json!({"id":5,"result":report("gemini-test","high")}))
+                    .unwrap();
+                assert_eq!(out.last()["method"], "session/prompt");
+                let mut caps = Capabilities::default();
+                caps.models = vec!["gemini-test".into(), "gemini-test-high".into()];
+                assert_eq!(
+                    caps.resolve_model(Agent::Antigravity, "gemini-test-high"),
+                    ("gemini-test-high", None)
+                );
+            },
+        )
+    }
+
+    #[test]
+    fn builtin_acp_selects_mode_before_prompt_and_never_auto_answers_questions() {
+        for (a, mode, initial, wanted) in [
+            (Agent::OpenCode, Mode::Read, "build", "plan"),
+            (Agent::OpenCode, Mode::Edit, "plan", "build"),
+            (Agent::Antigravity, Mode::Read, "default", "plan"),
+            (Agent::Antigravity, Mode::Edit, "default", "accept-edits"),
+            (Agent::Antigravity, Mode::Yolo, "plan", "default"),
+        ] {
+            exchange(a, mode, |ch, out, rx| {
+                let mut acp = acp::Acp::default();
+                let mut cmd = Command::new("stub");
+                acp.configure(&ch.cx, &mut cmd).unwrap();
+                assert_eq!(cmd.get_args().next().unwrap(), "acp");
+                assert_eq!(
+                    cmd.get_args()
+                        .any(|arg| arg == "--dangerously-skip-permissions"),
+                    mode == Mode::Yolo
+                );
+                let report = |active: &str| {
+                    json!({"configOptions":[
+                      {"id":"mode","category":"mode","currentValue":active,"options":[{"value":initial},{"value":wanted}]},
+                      {"id":"model","category":"model","currentValue":"fixture/model","options":[{"value":"fixture/model"}]},
+                      {"id":"thinking_level","category":"thought_level","currentValue":"medium","options":[{"value":"low"},{"value":"medium"}]}
+                    ]})
+                };
+                let mut options = report(initial);
+                options["sessionId"] = json!("s1");
+                acp.read(ch, &json!({"id":2,"result":options})).unwrap();
+                let request = out.last();
+                assert_eq!(request["method"], "session/set_config_option");
+                assert_eq!(request["params"]["value"], wanted);
+                acp.read(ch, &json!({"id":6,"result":report(wanted)}))
+                    .unwrap();
+                assert_eq!(out.last()["method"], "session/prompt");
+                assert!(rx.try_iter().any(|event|matches!(event,Event::AcpOptions(opt) if opt.levels==["low","medium"]&&opt.current==wanted)));
+                let ask = json!({"id":"q","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"interaction_123","title":"Which?"},"options":[{"kind":"allow_once","optionId":"a","name":"Alpha"}]}});
+                acp.read(ch, &ask).unwrap();
+                assert!(
+                    rx.try_iter()
+                        .any(|e| matches!(e,Event::Questions(q) if q.len()==1))
+                );
+                acp.reply(
+                    ch,
+                    &ask,
+                    &[json!({"kind":"choice","id":"question","value":"Alpha"})],
+                )
+                .unwrap();
+                assert_eq!(out.last()["result"]["outcome"]["optionId"], "a");
+                let form = json!({"id":20,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Inputs","requestedSchema":{"type":"object","required":["title"],"properties":{"title":{"type":"string"}}}}});
+                acp.read(ch, &form).unwrap();
+                acp.reply(
+                    ch,
+                    &form,
+                    &[json!({"kind":"custom","id":"f0","value":"example"})],
+                )
+                .unwrap();
+                assert_eq!(
+                    out.last()["result"],
+                    json!({"action":"accept","content":{"title":"example"}})
+                );
+            });
+        }
+    }
+    #[test]
+    fn unattended_requests_never_wait_on_a_hidden_approval() {
+        for agent in Agent::ALL.into_iter().filter(|a| !a.native()) {
+            exchange(agent, Mode::Read, |ch, out, _| {
+                let mut profile = Deck::new().agent_launch(agent, vec![]);
+                profile.profile.unattended = true;
+                let mut local = Channel {
+                    cx: Context {
+                        launch: &profile,
+                        req: ch.cx.req,
+                        input: ch.cx.input,
+                        stop: ch.cx.stop,
+                        tx: ch.cx.tx,
+                        wake: None,
+                        capture: None,
+                    },
+                    stdin: Input::Capture(Box::new(out)),
+                    ready: true,
+                    done: false,
+                    requests: vec![],
+                    next: 0,
+                };
+                assert_eq!(
+                    local.approve(&json!({"id":1}), "test").unwrap_err(),
+                    Lang::En.t("backend_interactive_task")
+                );
+                assert!(local.requests.is_empty());
+            })
+        }
+    }
+    #[test]
+    fn builtin_read_mode_does_not_fall_back_to_build() {
+        exchange(Agent::OpenCode, Mode::Read, |ch, _, _| {
+            let mut client = acp::Acp::default();
+            assert!(client.read(ch,&json!({"id":2,"result":{"sessionId":"x","configOptions":[{"id":"mode","category":"mode","currentValue":"build","options":[{"value":"build"}]}]}})).is_err());
+            assert!(!ch.ready)
+        })
+    }
     #[test]
     fn jcode_recovers_only_the_automatic_list_after_an_answer() {
         for (mode, answer, notice, action, soft) in [

@@ -299,8 +299,8 @@ impl Job {
         thread::spawn(move || {
             let result = if !launch.agent.native() {
                 // Only generic ACP may grant edits independently of the desktop mode.
-                let read_only = launch.agent != crate::agents::Agent::Acp
-                    && matches!(req.mode, Mode::Chat | Mode::Read);
+                let read_only =
+                    !launch.agent.managed_acp() && matches!(req.mode, Mode::Chat | Mode::Read);
                 let capture = profile_dir
                     .as_deref()
                     .filter(|_| !req.temporary && !read_only)

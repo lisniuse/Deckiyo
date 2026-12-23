@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/lisniuse/Deckiyo/releases/tag/v0.3.0) — 2026-12-23
+
+- Add Antigravity CLI and OpenCode as built-in backends. Choose models, reasoning levels and permissions where supported, check CLI versions and inspect native MCP settings.
+- Load conversation history and tool activity from each CLI. Show which backend is loading, keep drafts during retries and track background commands until an exit result arrives.
+- Use both backends in temporary chats, scheduled tasks and team workspaces. Check changes to provider settings before resuming a scheduled task.
+- Rewind supported OpenCode 2 conversations into a new session while preserving the original. Antigravity and incompatible exports use the retained conversation text.
+- Keep Jcode replies visible when automatic background checks are denied.
+
 ## [0.2.6](https://github.com/lisniuse/Deckiyo/releases/tag/v0.2.6) — 2026-12-22
 
 - Choose CodeWhale, Codex CLI, Claude Code, Jcode or a custom ACP agent. Keep settings, permissions, history, drafts and model choices separate for each backend.

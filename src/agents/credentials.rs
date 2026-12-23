@@ -141,7 +141,7 @@ pub(super) fn zen_client_only(provider: &str, model: &str) -> bool {
         && (model.ends_with("-free") || model == "big-pickle")
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Source {
     pub id: String,
     pub provider: String,

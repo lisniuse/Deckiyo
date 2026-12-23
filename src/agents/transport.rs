@@ -216,6 +216,9 @@ impl Channel<'_> {
         self.ask(v, q)
     }
     pub fn ask(&mut self, v: &V, questions: V) -> Result<(), String> {
+        if self.cx.launch.profile.unattended {
+            return Err(self.cx.lang().t("backend_interactive_task").into());
+        }
         self.next += 1;
         let form=Form::parse(&json!({"id":format!("agent-{}",self.next),"request":{"questions":questions,"require_typed_answers":true}})).ok_or_else(||self.error())?;
         self.requests.push((form, v.clone()));
@@ -338,6 +341,10 @@ impl Channel<'_> {
                                 && matches!(v["id"].as_u64(), Some(61..=63)))
                         {
                             let message = s(&v["error"], "message");
+                            if ch.cx.launch.agent.builtin_acp() && !ch.cx.launch.profile.diagnostic
+                            {
+                                return Err(builtin_acp::failure(ch.cx.lang(), message));
+                            }
                             if message.is_empty() {
                                 return Err(ch.error());
                             }
@@ -360,17 +367,21 @@ impl Channel<'_> {
                         let note = log
                             .recv_timeout(Duration::from_millis(120))
                             .unwrap_or_default();
+                        if ch.cx.launch.agent.builtin_acp() {
+                            return Err(builtin_acp::failure(ch.cx.lang(), &note));
+                        }
                         return Err(format!("{} {}", ch.error(), crate::short(note.trim(), 512)));
                     }
                 }
             }
             Ok(false)
         })();
-        let cancel = if matches!(result, Ok(true)) {
-            protocol.cancel()
-        } else {
-            None
-        };
+        let cancel =
+            if matches!(result, Ok(true)) || (result.is_err() && ch.cx.launch.profile.unattended) {
+                protocol.cancel()
+            } else {
+                None
+            };
         ch.stdin.finish(cancel);
         for _ in 0..20 {
             if matches!(process.child.try_wait(), Ok(Some(_))) {
@@ -798,6 +809,36 @@ mod tests {
                     json!({"action":"accept","content":{"title":"example"}})
                 );
             });
+        }
+    }
+    #[test]
+    fn unattended_requests_never_wait_on_a_hidden_approval() {
+        for agent in Agent::ALL.into_iter().filter(|a| !a.native()) {
+            exchange(agent, Mode::Read, |ch, out, _| {
+                let mut profile = Deck::new().agent_launch(agent, vec![]);
+                profile.profile.unattended = true;
+                let mut local = Channel {
+                    cx: Context {
+                        launch: &profile,
+                        req: ch.cx.req,
+                        input: ch.cx.input,
+                        stop: ch.cx.stop,
+                        tx: ch.cx.tx,
+                        wake: None,
+                        capture: None,
+                    },
+                    stdin: Input::Capture(Box::new(out)),
+                    ready: true,
+                    done: false,
+                    requests: vec![],
+                    next: 0,
+                };
+                assert_eq!(
+                    local.approve(&json!({"id":1}), "test").unwrap_err(),
+                    Lang::En.t("backend_interactive_task")
+                );
+                assert!(local.requests.is_empty());
+            })
         }
     }
     #[test]

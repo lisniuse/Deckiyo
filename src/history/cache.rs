@@ -15,7 +15,7 @@ pub(crate) struct Scan {
     changed: Vec<Chat>,
     retained: HashSet<String>,
     owned: HashMap<String, (Revision, PathBuf)>,
-    failed_backend: Option<Agent>,
+    failed_backends: Vec<Agent>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +126,13 @@ impl Deck {
             .iter()
             .filter_map(|c| Some((c.session.clone()?, c.live.revision?)))
             .collect();
+        let external_keys: Vec<_> = self
+            .data
+            .chats
+            .iter()
+            .filter(|chat| chat.external && chat.agent.builtin_acp())
+            .filter_map(|chat| chat.session.clone())
+            .collect();
         let hidden: HashSet<_> = self.data.hidden.iter().cloned().collect();
         let (tx, rx) = mpsc::channel();
         // Resolve only known session IDs when library import is off.
@@ -156,28 +163,17 @@ impl Deck {
         self.syncing = Some(rx);
         thread::spawn(move || {
             let batch = scan_changes(&dir, known.clone(), hidden.clone()).map(|mut batch| {
-                for (agent, exe) in acp {
-                    let Some(chats) = crate::agents::builtin_acp::history::list(agent, &exe) else {
-                        batch.failed_backend = Some(agent);
-                        batch
-                            .retained
-                            .extend(known.keys().filter(|k| agent.raw(k).is_some()).cloned());
-                        continue;
-                    };
-                    for mut chat in chats {
-                        let Some(key) = &chat.session else { continue };
-                        if owned.contains(key) || hidden.contains(key) {
-                            continue;
-                        }
-                        let revision = Revision(SystemTime::UNIX_EPOCH, chat.stamp);
-                        if known.get(key) == Some(&revision) {
-                            batch.retained.insert(key.clone());
-                        } else {
-                            chat.live.revision = Some(revision);
-                            batch.changed.push(chat);
-                        }
-                    }
-                }
+                let readers: Vec<_> = acp
+                    .into_iter()
+                    .map(|(agent, exe)| {
+                        (
+                            agent,
+                            thread::spawn(move || {
+                                crate::agents::builtin_acp::history::list(agent, &exe)
+                            }),
+                        )
+                    })
+                    .collect();
                 for (agent, root) in roots {
                     crate::agents::history::visit_indexed(
                         &root,
@@ -212,6 +208,31 @@ impl Deck {
                             }
                         },
                     );
+                }
+                for (agent, worker) in readers {
+                    let Some(chats) = worker.join().ok().flatten() else {
+                        batch.failed_backends.push(agent);
+                        batch.retained.extend(
+                            external_keys
+                                .iter()
+                                .filter(|k| agent.raw(k).is_some())
+                                .cloned(),
+                        );
+                        continue;
+                    };
+                    for mut chat in chats {
+                        let Some(key) = &chat.session else { continue };
+                        if owned.contains(key) || hidden.contains(key) {
+                            continue;
+                        }
+                        let revision = Revision(SystemTime::UNIX_EPOCH, chat.stamp);
+                        if chat.stamp != 0 && known.get(key) == Some(&revision) {
+                            batch.retained.insert(key.clone());
+                        } else {
+                            chat.live.revision = Some(revision);
+                            batch.changed.push(chat);
+                        }
+                    }
                 }
                 batch
             });
@@ -257,12 +278,16 @@ impl Deck {
                 result => {
                     self.syncing = None;
                     if let Ok(Ok(mut batch)) = result {
-                        if let Some(a) = batch.failed_backend {
-                            self.notice = self
-                                .data
-                                .lang
-                                .t("acp_history_error")
-                                .replace("{agent}", a.name());
+                        if !batch.failed_backends.is_empty() {
+                            self.notice = self.data.lang.t("acp_history_error").replace(
+                                "{agent}",
+                                &batch
+                                    .failed_backends
+                                    .iter()
+                                    .map(|a| a.name())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            );
                         }
                         for chat in &mut self.data.chats {
                             if !chat.external
@@ -293,6 +318,10 @@ impl Deck {
             }
         }
         if let Some(job) = &self.details {
+            let foreground = self
+                .selected
+                .and_then(|i| self.data.chats.get(i))
+                .is_some_and(|c| c.live.id == job.live);
             match job.rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return,
                 result => {
@@ -309,7 +338,9 @@ impl Deck {
                                     chat.turns = full.turns;
                                     chat.live.acp = full.live.acp;
                                     self.search.invalidate();
-                                    self.end = true;
+                                    if foreground {
+                                        self.end = true;
+                                    }
                                 }
                             } else {
                                 chat.live.revision = None;

@@ -9,8 +9,7 @@ pub enum Scope {
 
 impl Mode {
     fn available_for(self, agent: Agent) -> bool {
-        agent != Agent::Acp
-            && (self != Mode::Chat || matches!(agent, Agent::CodeWhale | Agent::Jcode))
+        agent.features().permissions && (self != Mode::Chat || agent.features().chat_only)
     }
 
     fn symbol(self) -> I {

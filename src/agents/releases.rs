@@ -58,8 +58,33 @@ fn github_tag(data: &[u8], prefix: &str) -> Option<Version> {
     official_version(release.tag_name.strip_prefix(prefix)?)
 }
 
+fn agy_manifest(os: &str, arch: &str) -> Option<String> {
+    let os = match os {
+        "macos" => "darwin",
+        "windows" | "linux" => os,
+        _ => return None,
+    };
+    let arch = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    Some(format!(
+        "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}.json"
+    ))
+}
 fn stable(a: Agent) -> Option<Version> {
     let (url, prefix) = match a {
+        Agent::Antigravity => {
+            let url = agy_manifest(std::env::consts::OS, std::env::consts::ARCH)?;
+            let bytes = app_update::fetch(&url, 65536, 10).ok()?;
+            let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            return official_version(manifest["version"].as_str()?);
+        }
+        Agent::OpenCode => (
+            "https://api.github.com/repos/anomalyco/opencode/releases/latest",
+            "v",
+        ),
         Agent::Codex => (
             "https://api.github.com/repos/openai/codex/releases/latest",
             "rust-v",
@@ -157,7 +182,7 @@ impl Releases {
         for source in [Source::Installed, Source::Stable, Source::Latest] {
             match source {
                 Source::Installed if !valid(exe) => continue,
-                Source::Stable if links(a).is_none() || a.builtin_acp() => continue,
+                Source::Stable if !a.features().stable_release || links(a).is_none() => continue,
                 Source::Latest if a != Agent::Claude => continue,
                 _ => {}
             }
@@ -204,14 +229,8 @@ impl Releases {
     }
 
     fn description(&self, a: Agent, l: Lang) -> String {
-        if a.managed_acp() {
-            return l
-                .t(if a.builtin_acp() {
-                    "agent_release_cli"
-                } else {
-                    "agent_release_acp"
-                })
-                .into();
+        if a == Agent::Acp {
+            return l.t("agent_release_acp").into();
         }
         if self.target.is_none() {
             return l.t("check_stable_note").into();
@@ -268,13 +287,13 @@ impl Releases {
             if self.pending.is_some() {
                 ui.spinner().size(17);
             } else if ui
-                .button(l.t(if a.managed_acp() {
+                .button(l.t(if a == Agent::Acp {
                     "agent_check"
                 } else {
                     "check_version"
                 }))
                 .icon(I::Refresh)
-                .disabled(a.managed_acp() && !found)
+                .disabled(a == Agent::Acp && !found)
                 .clicked()
             {
                 self.check(ui, a, exe);
@@ -318,6 +337,25 @@ mod tests {
         assert_eq!(local_version("unrecognized"), None);
     }
 
+    #[test]
+    fn manifest_is_specific_to_the_installed_platform() {
+        assert!(
+            agy_manifest("macos", "aarch64")
+                .unwrap()
+                .ends_with("/darwin_arm64.json")
+        );
+        assert!(
+            agy_manifest("windows", "x86_64")
+                .unwrap()
+                .ends_with("/windows_amd64.json")
+        );
+        assert!(
+            agy_manifest("linux", "aarch64")
+                .unwrap()
+                .ends_with("/linux_arm64.json")
+        );
+        assert!(agy_manifest("linux", "x86").is_none());
+    }
     #[test]
     fn validates_release_source_and_channel() {
         for (prefix, version) in [("rust-v", "0.179.0"), ("v", "1.11.7")] {

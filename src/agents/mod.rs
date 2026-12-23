@@ -2,6 +2,8 @@
 mod acp;
 pub(crate) mod builtin_acp;
 pub(crate) mod credentials;
+mod features;
+mod native;
 pub(crate) use acp::Capabilities;
 pub(crate) mod bridge;
 mod claude;
@@ -252,7 +254,7 @@ impl Deck {
             return self.data.chats[i].agent;
         }
         let picked = self.agents.draft.unwrap_or(self.data.agents.default);
-        if self.workspaces.temporary(&self.data.cwd) && picked.managed_acp() {
+        if self.workspaces.temporary(&self.data.cwd) && !picked.features().temporary {
             Agent::CodeWhale
         } else {
             picked

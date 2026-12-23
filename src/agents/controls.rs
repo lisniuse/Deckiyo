@@ -24,6 +24,8 @@ pub struct Profile {
     pub(super) limits: super::limits::Limits,
     #[serde(skip)]
     pub(super) diagnostic: bool,
+    #[serde(skip)]
+    pub(super) unattended: bool,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,6 +45,7 @@ pub struct Panel {
     confirm: Option<usize>,
     pub(super) instructions: Option<String>,
     files: Option<Vec<PathBuf>>,
+    native_servers: Option<(PathBuf, Vec<(String, bool)>)>,
     pick: Option<PathBuf>,
     batch: String,
     search: String,
@@ -56,10 +59,26 @@ fn skill_files(agent: Agent, cwd: &Path) -> Vec<PathBuf> {
     }
     if let Some(h) = env::home_dir() {
         if agent == Agent::Antigravity {
-            roots.push(h.join(".gemini/antigravity/skills"));
+            for path in [
+                ".gemini/antigravity/skills",
+                ".gemini/config/skills",
+                ".gemini/antigravity-cli/skills",
+                ".gemini/skills",
+            ] {
+                roots.push(h.join(path));
+            }
         }
         if agent == Agent::OpenCode {
-            roots.push(h.join(".config/opencode/skills"));
+            if let Some(base) = native::config_home(agent) {
+                roots.push(base.join("skills"))
+            }
+            if let Some(dir) = env::var_os("OPENCODE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+            {
+                roots.push(dir.join("skills"));
+            }
+            roots.push(h.join(".claude/skills"));
         }
         roots.push(h.join(".agents/skills"))
     }
@@ -424,6 +443,41 @@ impl Deck {
             _ => "multi_mcp_hint",
         };
         ui.text(l.t(help)).w_fill().muted().text_size(13);
+        if page == "mcp" && a.builtin_acp() {
+            if ui
+                .button(l.t("backend_mcp_scan"))
+                .icon(I::Refresh)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                panel.native_servers =
+                    Some((self.data.cwd.clone(), native::servers(a, &self.data.cwd)));
+            }
+            if let Some((cwd, rows)) = &panel.native_servers
+                && cwd == &self.data.cwd
+            {
+                ui.text(l.t("backend_mcp_native"))
+                    .text_size(12)
+                    .muted()
+                    .w_fill();
+                if rows.is_empty() {
+                    ui.text(l.t("no_match")).muted();
+                }
+                for (name, enabled) in rows {
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text(name).w_fill().truncate();
+                        ui.text(l.t(if *enabled {
+                            "desk_enabled"
+                        } else {
+                            "desk_disabled"
+                        }))
+                        .text_size(12)
+                        .muted();
+                    });
+                }
+            }
+        }
         if page == "skills"
             && let Some(files) = ui.file_dialog_result("import-md")
         {

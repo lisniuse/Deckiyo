@@ -81,10 +81,23 @@ pub(super) fn ask(ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
                 opts.push(json!({"label":o["name"]}));
             }
         }
-        if opts.is_empty() {
+        if opts.is_empty()
+            || opts.len() != p["options"].as_array().map_or(0, Vec::len)
+            || opts
+                .iter()
+                .enumerate()
+                .any(|(i, row)| opts[..i].iter().any(|o| o["label"] == row["label"]))
+        {
             return ch.result(v, json!({"outcome":{"outcome":"cancelled"}}));
         }
-        return ch.ask(v,json!([{"id":"question","question":p["toolCall"]["title"],"options":opts,"allow_free_text":false}]));
+        let title = p["toolCall"]["title"]
+            .as_str()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| ch.cx.lang().t("backend_choice"));
+        return ch.ask(
+            v,
+            json!([{"id":"question","question":title,"options":opts,"allow_free_text":false}]),
+        );
     }
     let mut qs = vec![];
     let schema = &p["requestedSchema"];
@@ -204,4 +217,157 @@ pub(super) fn response(v: &V, answers: &[V]) -> V {
         }
     }
     json!({"action":"accept","content":content})
+}
+
+pub(super) fn failure(lang: Lang, message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    let key = if lower.contains("session")
+        && (lower.contains("not found") || lower.contains("folder") || lower.contains("directory"))
+    {
+        "agent_no_resume"
+    } else if lower.contains("model")
+        && (lower.contains("not found")
+            || lower.contains("unsupported")
+            || lower.contains("unavailable"))
+    {
+        "agent_model_mismatch"
+    } else {
+        match controls::probe::classify(message) {
+            "route_test_auth" => "backend_login",
+            "route_test_network" => "backend_network",
+            "mb_test_limit" => "mb_test_limit",
+            "route_test_timeout" => "route_test_timeout",
+            _ => "backend_unexpected",
+        }
+    };
+    lang.t(key).into()
+}
+
+pub(super) fn isolate(cmd: &mut Command, agent: Agent, dir: &Path) {
+    match agent {
+        Agent::Antigravity => {
+            cmd.arg("--gemini-dir")
+                .arg(dir)
+                .args(["--app-data-dir", "antigravity-cli"]);
+        }
+        Agent::OpenCode => {
+            cmd.env("OPENCODE_DB", dir.join("opencode.db"))
+                .env("XDG_STATE_HOME", dir)
+                .env("OPENCODE_DISABLE_SHARE", "1");
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn client_capabilities(agent: Agent) -> V {
+    let mut caps = json!({"elicitation":{"form":{}},"session":{"compaction":{}}});
+    if agent == Agent::OpenCode {
+        caps["_meta"] = json!({"opencode/child-session-updates":true})
+    }
+    caps
+}
+pub(super) fn compaction(update: &V) -> Option<bool> {
+    let mark = if update["sessionUpdate"] == "compaction_update" {
+        update
+    } else {
+        &update["_meta"]["opencode/compaction"]
+    };
+    match s(mark, "status") {
+        "started" | "in_progress" | "running" => Some(true),
+        "completed" | "failed" | "cancelled" | "aborted" | "interrupted" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) fn child_update(
+    agent: Agent,
+    session: &str,
+    v: &V,
+) -> Option<(String, String, Option<crate::activity::Tool>)> {
+    use crate::activity::Status;
+    let method = s(v, "method").trim_start_matches('_');
+    if agent == Agent::Antigravity
+        && method == "session/update"
+        && v["params"]["sessionId"] == session
+    {
+        let update = &v["params"]["update"];
+        let (child, tool) = s(update, "toolCallId").split_once(':')?;
+        if !tool.is_empty()
+            && child != session
+            && child.len() == 36
+            && child.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+        {
+            return Some((child.into(), crate::short(s(update, "title"), 300), None));
+        }
+        return None;
+    }
+    if !matches!(
+        (agent, method),
+        (Agent::Antigravity, "antigravity/session/child_update")
+            | (Agent::OpenCode, "opencode/session/child_update")
+    ) {
+        return None;
+    }
+    let p = &v["params"];
+    let id = s(p, "childSessionId");
+    if s(p, "rootSessionId") != session
+        || id == session
+        || id.is_empty()
+        || id.len() > 150
+        || id.contains(char::is_control)
+    {
+        return None;
+    }
+    let label = p["title"].as_str().unwrap_or_else(|| s(p, "label"));
+    let parent = s(p, "parentSessionId");
+    let title = if !parent.is_empty() && parent != session {
+        format!("{} › {}", crate::short(parent, 48), label)
+    } else {
+        label.to_owned()
+    };
+    let status = p["status"].as_str().unwrap_or_else(|| s(p, "state"));
+    let u = &p["update"];
+    let text = match s(u, "sessionUpdate") {
+        "agent_message_chunk" => crate::short(s(&u["content"], "text"), 1500),
+        "tool_call" | "tool_call_update" => crate::short(s(u, "title"), 300),
+        _ => crate::short(&title, 180),
+    };
+    let state = match status {
+        "working" | "created" | "running" => Some(Status::Running),
+        "completed" | "done" => Some(Status::Success),
+        "interrupted" | "aborted" | "cancelled" | "stopped" | "idle" => Some(Status::Stopped),
+        "failed" => Some(Status::Failed),
+        _ => None,
+    };
+    let task =
+        state.and_then(|st| crate::background::task(&format!("agent:{id}"), &title, st, &text));
+    Some((id.into(), text, task))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn children_and_compaction_are_scoped() {
+        let frame = json!({"method":"_opencode/session/child_update","params":{"type":"status","rootSessionId":"s","childSessionId":"worker","parentSessionId":"other","title":"Review","status":"completed"}});
+        assert!(child_update(Agent::OpenCode, "other", &frame).is_none());
+        let (_, title, tool) = child_update(Agent::OpenCode, "s", &frame).unwrap();
+        assert!(title.contains("Review") && title.contains("other"));
+        assert_eq!(tool.unwrap().status, crate::activity::Status::Success);
+        assert_eq!(
+            compaction(&json!({"sessionUpdate":"compaction_update","status":"in_progress"})),
+            Some(true)
+        );
+        assert_eq!(
+            compaction(&json!({"_meta":{"opencode/compaction":{"status":"completed"}}})),
+            Some(false)
+        );
+        assert!(!failure(Lang::En, "401 SECRET").contains("SECRET"));
+    }
 }

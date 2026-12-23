@@ -60,6 +60,7 @@ pub struct Editor {
     model: String,
     args: String,
     releases: releases::Releases,
+    discovery: picker::ModelList,
     limits: limits::Form,
     stop_confirm: Option<(u64, std::time::Instant)>,
     discard: bool,
@@ -335,7 +336,7 @@ impl Deck {
                         ui,
                         &name,
                         current,
-                        a.managed_acp() && self.workspaces.temporary(&self.data.cwd),
+                        !a.features().temporary && self.workspaces.temporary(&self.data.cwd),
                     ) {
                         if ready {
                             self.select_agent(a);
@@ -485,10 +486,21 @@ impl Deck {
             .unwrap_or_else(|| Editor::new(self, a))
     }
 
+    pub(super) fn test_models(&self, a: Agent) -> &[String] {
+        if let Some(e) = self.agents.editors.get(&a)
+            && !e.discovery.models().is_empty()
+        {
+            return e.discovery.models();
+        }
+        self.discovered_models(a, &self.data.cwd)
+    }
     pub(crate) fn backend_model_settings(&mut self, ui: &mut Ui<'_>, a: Agent) {
         let l = self.data.lang;
         let mut edit = self.editor_for(a);
         group(ui, l.t("backend_default_model"), |ui| {
+            if a.builtin_acp() {
+                edit.discovery.show(ui, self, a, &mut edit.model);
+            }
             ui.row()
                 .w_fill()
                 .gap(8)
@@ -699,7 +711,7 @@ impl Deck {
             self.backend_processes(ui, a, &mut edit.stop_confirm);
         });
         group(ui, l.t("config"), |ui| {
-            if a != Agent::Acp {
+            if a.features().native_history {
                 let mut import = self.data.agents.import.contains(&a);
                 field(ui, l.t("multi_import"), "", |ui| {
                     if ui
@@ -910,6 +922,18 @@ mod tests {
             assert!(visible(&mut ctx, Lang::Zh.t("multi_import")));
             assert!(!visible(&mut ctx, Lang::Zh.t("agent_args")));
             preview(&canvas, tag);
+            click_control(&mut ctx, &mut canvas, &mut app, "manage");
+            assert!(visible(&mut ctx, Lang::Zh.t("mb_acp_test")));
+            assert!(visible(&mut ctx, Lang::Zh.t("backend_get_models")));
+            assert!(visible(&mut ctx, Lang::Zh.t("route_test")));
+            preview(
+                &canvas,
+                if agent == Agent::OpenCode {
+                    "oc-models"
+                } else {
+                    "agy-models"
+                },
+            );
         }
         click_named(&mut ctx, &mut canvas, &mut app, &name(Agent::Acp));
         assert!(visible(&mut ctx, Lang::Zh.t("agent_args")));

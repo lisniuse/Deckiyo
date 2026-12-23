@@ -10,6 +10,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Probe {
     index: Option<usize>,
+    handshake: bool,
     model: String,
     pending: Option<Pending>,
     outcome: Option<(&'static str, u128)>,
@@ -39,13 +40,28 @@ impl Probe {
         self.model = model;
     }
 
+    pub(super) fn handshake(&mut self) {
+        self.confirm(0, String::new());
+        self.handshake = true;
+    }
     pub(super) fn dismiss(&mut self) {
         self.index = None;
+        self.handshake = false;
         self.pending = None;
         self.outcome = None;
         self.model.clear();
     }
 
+    pub(super) fn checked_models(
+        &self,
+        index: usize,
+        private: bool,
+    ) -> impl Iterator<Item = String> + '_ {
+        self.checks
+            .keys()
+            .filter(move |(i, m, p)| *i == index && *p == private && !m.is_empty())
+            .map(|(_, m, _)| m.clone())
+    }
     pub(super) fn status(&self, index: usize, id: &str, private: bool) -> &'static str {
         self.checks
             .get(&(index, id.to_owned(), private))
@@ -56,11 +72,14 @@ impl Probe {
     fn complete(&mut self, key: &'static str, ms: u128) {
         self.outcome = Some((key, ms));
         self.pending = None;
-        if let Some(index) = self.index {
+        if let Some(index) = self.index
+            && !self.handshake
+        {
             let status = match key {
                 "route_test_ok" => "mb_verified",
                 "route_test_unverified" | "mb_alias" | "mb_test_action" => "mb_unverified",
                 "mb_acp_ok" | "mb_acp_error" => return,
+                "route_test_network" | "route_test_timeout" | "mb_test_limit" => "mb_unverified",
                 _ => "mb_unavailable",
             };
             self.checks
@@ -105,7 +124,8 @@ impl Probe {
             ui.request_repaint_after(Duration::from_millis(80));
             return;
         }
-        let target = if a.managed_acp() || self.model.is_empty() {
+        let handshake = a == Agent::Acp || self.handshake;
+        let target = if handshake || self.model.is_empty() {
             a.name().to_owned()
         } else {
             format!("{} · {}", a.name(), self.model)
@@ -133,12 +153,37 @@ impl Probe {
         {
             ui.text(l.t("multi_no_key")).text_size(13).w_fill();
         } else {
-            if !a.managed_acp() && entry.models.len() > 1 {
+            if !handshake && a.builtin_acp() && index == 0 {
+                let models = deck.test_models(a);
+                if models.is_empty() {
+                    ui.text_input(&mut self.model)
+                        .placeholder(l.t("agent_default_model"))
+                        .aria_label(l.t("mb_test_model"))
+                        .w_fill();
+                } else {
+                    let mut choices = vec![(String::new(), l.t("auto").to_owned())];
+                    choices.extend(models.iter().map(|m| (m.clone(), m.clone())));
+                    if !self.model.is_empty() && !models.contains(&self.model) {
+                        choices.push((self.model.clone(), self.model.clone()));
+                    }
+                    let items = choices
+                        .iter()
+                        .map(|(v, t)| (v.as_str(), t.as_str()))
+                        .collect::<Vec<_>>();
+                    let mut selected = self.model.as_str();
+                    ui.select(&mut selected, &items)
+                        .aria_label(l.t("mb_test_model"))
+                        .w_fill();
+                    if selected != self.model {
+                        self.model = selected.to_owned();
+                    }
+                }
+            } else if !handshake && entry.models.len() > 1 {
                 providers::choose_model(ui, l.t("mb_test_model"), &mut self.model, &entry.models);
             } else {
                 ui.text(target).text_size(13).w_fill().truncate();
             }
-            let note = if a.managed_acp() {
+            let note = if handshake {
                 "mb_acp_note"
             } else {
                 "mb_test_note"
@@ -179,7 +224,7 @@ impl Probe {
                 let wake = ui.waker();
                 std::thread::spawn(move || {
                     let started = Instant::now();
-                    let result = check(launch, exe, model, private, &stop);
+                    let result = diagnose(launch, exe, model, private, handshake, &stop);
                     let _ = tx.send((result, started.elapsed().as_millis()));
                     wake.wake();
                 });
@@ -195,7 +240,7 @@ impl Probe {
     }
 }
 
-fn classify(raw: &str) -> &'static str {
+pub(in crate::agents) fn classify(raw: &str) -> &'static str {
     let text = raw.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
     if has(&[
@@ -225,11 +270,44 @@ fn classify(raw: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+pub(in crate::agents) fn local_model_check(exe: &Path, agent: Agent, model: &str) -> &'static str {
+    assert_eq!(env::var("DECKIYO_ISOLATED").as_deref(), Ok("1"));
+    let launch = Launch {
+        agent,
+        images: vec![],
+        args: vec![],
+        acp_mode: None,
+        profile: Profile {
+            diagnostic: true,
+            ..Default::default()
+        },
+    };
+    check(
+        launch,
+        exe.to_owned(),
+        model.into(),
+        false,
+        &AtomicBool::new(false),
+    )
+}
+#[cfg(test)]
 fn check(
     launch: Launch,
     exe: PathBuf,
     model: String,
     private: bool,
+    stop: &AtomicBool,
+) -> &'static str {
+    let handshake = launch.agent == Agent::Acp;
+    diagnose(launch, exe, model, private, handshake, stop)
+}
+fn diagnose(
+    launch: Launch,
+    exe: PathBuf,
+    model: String,
+    private: bool,
+    handshake: bool,
     stop: &AtomicBool,
 ) -> &'static str {
     let Ok(dir) = tempfile::Builder::new().prefix("deckiyo-check-").tempdir() else {
@@ -273,7 +351,7 @@ fn check(
                 input: &input,
                 wake: None,
             };
-            if a.managed_acp() {
+            if handshake {
                 Channel::run(context, Handshake)
             } else {
                 super::super::run(context)
@@ -287,7 +365,7 @@ fn check(
             if stop.load(Ordering::Acquire) {
                 return "route_test_unverified";
             }
-            if start.elapsed() >= Duration::from_secs(45) {
+            if start.elapsed() >= Duration::from_secs(if a.builtin_acp() { 100 } else { 45 }) {
                 stop.store(true, Ordering::Release);
                 return "route_test_timeout";
             }
@@ -311,11 +389,12 @@ fn check(
             }
         }
         match worker.join() {
-            Ok(Ok(false)) if a.managed_acp() => "mb_acp_ok",
+            Ok(Ok(false)) if handshake => "mb_acp_ok",
             Ok(Ok(false)) if response && resolved_alias => "mb_alias",
             Ok(Ok(false)) if response => "route_test_ok",
             Ok(Ok(_)) => "route_test_unverified",
-            Ok(Err(_)) if launched && a.managed_acp() => "mb_acp_error",
+            Ok(Err(_)) if launched && handshake => "mb_acp_error",
+            Ok(Err(message)) if message == Lang::En.t("mb_test_action") => "mb_test_action",
             Ok(Err(message)) if launched => classify(&message),
             Ok(Err(message)) => [
                 "jc_private_profile",

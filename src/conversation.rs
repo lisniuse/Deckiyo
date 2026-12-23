@@ -409,6 +409,27 @@ impl Deck {
         let busy = self.current_run().is_some();
         let style = self.data.fonts.chat(l);
         let chat = &mut self.data.chats[self.selected.unwrap()];
+        if let Some(notice) = chat.history_notice(l, self.syncing.is_some()) {
+            let retry = ui.column().w_fill().h(h).gap(10).p(22).children(|ui| {
+                if notice.loading {
+                    ui.row().gap(8).items_center().children(|ui| {
+                        ui.spinner().size(16);
+                        ui.text(notice.text).muted();
+                    });
+                    ui.request_repaint_after(std::time::Duration::from_millis(120));
+                    false
+                } else {
+                    ui.text(notice.text).w_fill();
+                    ui.button(l.t("backend_retry_history"))
+                        .icon(I::Refresh)
+                        .clicked()
+                }
+            });
+            if retry {
+                self.sync_history();
+            }
+            return;
+        }
         let waiting = chat
             .live
             .run

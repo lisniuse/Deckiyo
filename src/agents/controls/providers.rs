@@ -149,6 +149,11 @@ impl Deck {
         {
             models.push(id.clone());
         }
+        if a.builtin_acp()
+            && let Some(probe) = checks
+        {
+            models.extend(probe.checked_models(index, private));
+        }
         models
             .into_iter()
             .map(|id| {
@@ -300,7 +305,8 @@ impl Deck {
         });
         ui.text(l.t(match a {
             Agent::Jcode => "multi_jcode_provider",
-            Agent::Acp | Agent::Antigravity | Agent::OpenCode => "multi_acp_provider",
+            Agent::Acp => "multi_acp_provider",
+            Agent::Antigravity | Agent::OpenCode => "backend_own_providers",
             _ => "multi_provider_hint",
         }))
         .w_fill()
@@ -326,7 +332,7 @@ impl Deck {
         };
         panel.probe.poll();
         let busy = panel.probe.running();
-        if !a.managed_acp() && !profile.providers.is_empty() {
+        if a.features().model_probe && !profile.providers.is_empty() {
             ui.text(l.t("mb_manual_status"))
                 .w_fill()
                 .muted()
@@ -440,14 +446,27 @@ impl Deck {
                                     a == Agent::Jcode && self.workspaces.temporary(&self.data.cwd),
                                 )
                             };
-                            let caption = if a.managed_acp() {
+                            let caption = if a == Agent::Acp {
                                 format!("{} · {label}", l.t("route_model"))
                             } else {
                                 format!("{} · {label} · {}", l.t("route_model"), l.t(state))
                             };
                             ui.text(caption).text_size(13).w_fill().truncate();
-                            if !a.managed_acp() || index == 0 {
-                                let key = if a.managed_acp() {
+                            if a.builtin_acp()
+                                && index == 0
+                                && ui
+                                    .button(l.t("mb_acp_test"))
+                                    .small()
+                                    .ghost()
+                                    .disabled(busy)
+                                    .clicked()
+                            {
+                                panel.note.clear();
+                                panel.confirm = None;
+                                panel.probe.handshake();
+                            }
+                            if a.features().model_probe || index == 0 {
+                                let key = if a == Agent::Acp {
                                     "mb_acp_test"
                                 } else {
                                     "route_test"

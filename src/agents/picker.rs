@@ -44,7 +44,7 @@ fn model_row(ui: &mut Ui<'_>, name: &str, icon: I, tip: &str, source: &str) -> b
         r.clicked()
     })
 }
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 struct Catalog {
     selected: String,
     models: Vec<String>,
@@ -428,13 +428,13 @@ impl Query {
         self.cli_models(false)
     }
 
-    fn cli_models(&self, standalone: bool) -> Option<Catalog> {
+    fn command_output(&self, args: &[&str], standalone: bool) -> Option<Vec<u8>> {
         if !super::ui::valid(&self.path) {
             return None;
         }
         let mut cmd = crate::engine::command(&self.path);
         builtin_acp::environment(&mut cmd, self.agent);
-        cmd.arg("models")
+        cmd.args(args)
             .current_dir(&self.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -468,8 +468,24 @@ impl Query {
         if !wait_success(&mut child.child, Duration::from_secs(2)) {
             return None;
         }
-        let bytes = data.ok()?;
+        data.ok()
+    }
+
+    fn cli_models(&self, standalone: bool) -> Option<Catalog> {
+        let bytes = self.command_output(&["models"], standalone)?;
         let text = std::str::from_utf8(&bytes).ok()?;
+        let docs = native::configs(self.agent, &self.cwd);
+        let auth = if self.agent == Agent::OpenCode {
+            self.command_output(&["auth", "list", "--format", "json"], standalone)
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        } else {
+            let signed_in = self.command_output(&["login", "--status"], false).is_some();
+            if !signed_in && !native::agy_configured(&docs) {
+                return Some(Catalog::default());
+            }
+            None
+        };
+        let routes = native::connected(auth.as_ref(), &docs);
         let mut seen = std::collections::BTreeSet::new();
         let mut models = vec![];
         for line in text.lines() {
@@ -480,27 +496,57 @@ impl Query {
                 && !id.contains(char::is_whitespace)
                 && (self.agent != Agent::OpenCode || id.contains('/'))
                 && (self.agent != Agent::Antigravity || line.contains('\t') || id == line.trim())
+                && (self.agent != Agent::OpenCode || native::available(id, &routes))
                 && seen.insert(id)
             {
                 models.push(id.to_string())
             }
         }
-        Some(Catalog {
-            selected: self.model.clone(),
+        if self.agent == Agent::OpenCode {
+            models.sort_by_cached_key(|id| id.split('/').next().unwrap_or_default().to_owned());
+        }
+        let catalog = Catalog {
             models,
             ..Default::default()
-        })
+        };
+        self.with_options(catalog)
+    }
+    fn with_options(&self, mut catalog: Catalog) -> Option<Catalog> {
+        if catalog.models.is_empty() {
+            return Some(catalog);
+        }
+        if let Some(caps) =
+            builtin_acp::history::options(self.agent, &self.path, &self.cwd, &self.model)
+        {
+            if self.agent == Agent::Antigravity && !caps.models.is_empty() {
+                let mut distinct = std::collections::BTreeSet::new();
+                catalog.models = catalog
+                    .models
+                    .iter()
+                    .map(|id| caps.resolve_model(self.agent, id).0.to_owned())
+                    .filter(|id| distinct.insert(id.clone()))
+                    .collect();
+            }
+            if self.model.is_empty() || caps.resolve_model(self.agent, &self.model).0 == caps.model
+            {
+                if catalog.models.contains(&caps.model) {
+                    catalog.selected = caps.model;
+                }
+                catalog.levels = caps
+                    .levels
+                    .iter()
+                    .filter_map(|s| Effort::agent_parse(s))
+                    .collect();
+                catalog.current =
+                    Effort::agent_parse(&caps.effort).filter(|e| catalog.levels.contains(e));
+            }
+        }
+        Some(catalog)
     }
 
     fn fetch(&self) -> Option<Catalog> {
         if self.agent.builtin_acp() {
-            return self.builtin_catalog().or_else(|| {
-                (!self.configured.is_empty()).then(|| Catalog {
-                    selected: self.model.clone(),
-                    models: self.configured.clone(),
-                    ..Default::default()
-                })
-            });
+            return self.builtin_catalog();
         }
         if self.agent != Agent::Jcode {
             return self.protocol_catalog().or_else(|| {
@@ -637,7 +683,93 @@ impl Query {
 }
 
 #[derive(Default)]
+pub(super) struct ModelList {
+    target: Option<(Agent, PathBuf, PathBuf)>,
+    rows: Vec<String>,
+    pending: Option<Receiver<Option<Catalog>>>,
+    completed: bool,
+}
+impl ModelList {
+    pub(super) fn show(&mut self, ui: &mut Ui<'_>, deck: &Deck, agent: Agent, model: &mut String) {
+        let lang = deck.data.lang;
+        let target = (
+            agent,
+            deck.agent_path(agent).to_owned(),
+            deck.data.cwd.clone(),
+        );
+        if self.target.as_ref() != Some(&target) {
+            self.rows = deck.discovered_models(agent, &target.2).to_vec();
+            self.pending = None;
+            self.completed = false;
+            self.target = Some(target.clone());
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.request_repaint_after(Duration::from_millis(70))
+                }
+                result => {
+                    self.rows = result.ok().flatten().map(|c| c.models).unwrap_or_default();
+                    self.completed = true;
+                    self.pending = None;
+                }
+            }
+        }
+        if !self.completed && self.rows.is_empty() {
+            self.rows = deck.discovered_models(agent, &target.2).to_vec();
+        }
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            if ui
+                .button(lang.t("backend_get_models"))
+                .icon(I::Refresh)
+                .small()
+                .ghost()
+                .disabled(self.pending.is_some() || !deck.agent_available(agent))
+                .clicked()
+            {
+                let (tx, rx) = mpsc::channel();
+                self.pending = Some(rx);
+                let q = Query {
+                    agent,
+                    path: target.1,
+                    cwd: target.2,
+                    model: model.clone(),
+                    ..Default::default()
+                };
+                std::thread::spawn(move || {
+                    let _ = tx.send(q.fetch());
+                });
+                ui.request_repaint();
+            }
+            if self.pending.is_some() {
+                ui.spinner().size(15);
+            }
+            if !self.rows.is_empty() {
+                let mut choices = vec![("", lang.t("auto"))];
+                choices.extend(self.rows.iter().map(|s| (s.as_str(), s.as_str())));
+                if !model.is_empty() && !self.rows.contains(model) {
+                    choices.push((model.as_str(), model.as_str()));
+                }
+                let mut selected = model.as_str();
+                ui.select(&mut selected, &choices)
+                    .aria_label(lang.t("backend_choose_model"))
+                    .w_fill();
+                if selected != model {
+                    *model = selected.to_string();
+                }
+            } else if self.completed && self.pending.is_none() {
+                ui.text(lang.t("jc_failed")).w_fill().text_size(12).muted();
+            }
+        });
+    }
+    pub(super) fn models(&self) -> &[String] {
+        &self.rows
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Picker {
+    cache: Vec<(Query, Catalog, Instant)>,
     query: Option<Query>,
     pending: Option<Receiver<Option<Catalog>>>,
     catalog: Option<Catalog>,
@@ -669,12 +801,7 @@ impl Deck {
         {
             configured.push(model.clone());
         }
-        if agent == Agent::Acp
-            || agent.builtin_acp()
-                && self
-                    .selected
-                    .is_some_and(|i| !self.data.chats[i].live.acp.models.is_empty())
-        {
+        if agent == Agent::Acp {
             let model = self.agent_model();
             let catalog = self
                 .selected
@@ -726,25 +853,61 @@ impl Deck {
                     .selected
                     .and_then(|i| self.data.chats[i].session.as_ref())
                     .is_some_and(|id| self.data.agents.session_models.contains_key(id)),
-            // Neither CLI needs the selection to list its catalog. Reuse
-            // the list when switching models within the same folder.
-            model: if agent.builtin_acp() {
-                String::new()
-            } else {
-                self.agent_model().into()
-            },
+            model: self.agent_model().into(),
         };
         let picker = &mut self.agents.picker;
         if picker.query.as_ref() != Some(&query) {
+            let same_source = agent.builtin_acp()
+                && picker.query.as_ref().is_some_and(|q| {
+                    q.agent == agent
+                        && q.path == query.path
+                        && q.cwd == query.cwd
+                        && q.configured == query.configured
+                        && q.temporary == query.temporary
+                });
             let (tx, rx) = mpsc::channel();
             picker.query = Some(query.clone());
-            picker.catalog = None;
+            picker.catalog = if agent.builtin_acp() {
+                picker
+                    .cache
+                    .iter()
+                    .rev()
+                    .find(|(old, _, at)| {
+                        old.agent == agent
+                            && old.cwd == query.cwd
+                            && old.temporary == query.temporary
+                            && old.path == query.path
+                            && old.configured == query.configured
+                            && at.elapsed() < Duration::from_secs(300)
+                    })
+                    .map(|(old, c, _)| {
+                        let mut c = c.clone();
+                        if old.model != query.model {
+                            c.current = None;
+                            c.levels.clear();
+                            c.selected.clear();
+                        }
+                        c
+                    })
+            } else {
+                None
+            };
             picker.pending = Some(rx);
             picker.extra_rows = 0;
             picker.filter.clear();
 
+            let cached = if same_source {
+                picker.catalog.clone().filter(|c| !c.models.is_empty())
+            } else {
+                None
+            };
             std::thread::spawn(move || {
-                let _ = tx.send(query.fetch());
+                let result = if let Some(c) = cached {
+                    query.with_options(c)
+                } else {
+                    query.fetch()
+                };
+                let _ = tx.send(result);
             });
         }
         if let Some(rx) = &picker.pending {
@@ -754,12 +917,50 @@ impl Deck {
                 }
                 result => {
                     picker.catalog = result.ok().flatten();
+                    if agent.builtin_acp()
+                        && let (Some(q), Some(c)) = (&picker.query, &picker.catalog)
+                    {
+                        picker.cache.retain(|(prev, _, _)| prev != q);
+                        if picker.cache.len() >= 12 {
+                            picker.cache.remove(0);
+                        }
+                        picker.cache.push((q.clone(), c.clone(), Instant::now()));
+                    }
                     picker.pending = None;
                 }
             }
         }
     }
+    pub(in crate::agents) fn discovered_models(&self, a: Agent, cwd: &Path) -> &[String] {
+        let picker = &self.agents.picker;
+        if let Some(query) = &picker.query
+            && query.agent == a
+            && query.cwd == cwd
+            && query.path == self.agent_path(a)
+            && let Some(c) = &picker.catalog
+        {
+            return &c.models;
+        }
+        picker
+            .cache
+            .iter()
+            .rev()
+            .find(|(q, _, at)| {
+                q.agent == a
+                    && q.cwd == cwd
+                    && q.path == self.agent_path(a)
+                    && at.elapsed() < Duration::from_secs(300)
+            })
+            .map_or(&[], |(_, c, _)| &c.models)
+    }
     pub(crate) fn picker_name(&self) -> &str {
+        if self.agent_model().is_empty()
+            && self.agent().builtin_acp()
+            && let Some(i) = self.selected
+            && !self.data.chats[i].live.acp.model.is_empty()
+        {
+            return &self.data.chats[i].live.acp.model;
+        }
         if self.agent_model().is_empty()
             && let Some(c) = &self.agents.picker.catalog
             && !c.selected.is_empty()
@@ -820,6 +1021,18 @@ impl Deck {
             "jc_loading"
         } else if session.is_none() && picker.catalog.is_none() {
             "jc_failed"
+        } else if self.agent().builtin_acp()
+            && picker.catalog.as_ref().is_some_and(|c| c.models.is_empty())
+        {
+            "backend_no_auth"
+        } else if self.agent().builtin_acp()
+            && session.is_none()
+            && picker
+                .catalog
+                .as_ref()
+                .is_some_and(|c| c.selected.is_empty())
+        {
+            "backend_levels_pending"
         } else {
             "jc_no_effort"
         };
@@ -961,11 +1174,7 @@ impl Deck {
                     (agent != Agent::Jcode || !jcode_route.is_empty())
                         && checks.get(id) == Some(&"mb_unavailable")
                 };
-                let session_catalog = agent == Agent::Acp
-                    || agent.builtin_acp()
-                        && self
-                            .selected
-                            .is_some_and(|i| !self.data.chats[i].live.acp.models.is_empty());
+                let session_catalog = agent == Agent::Acp;
                 let picker = &mut self.agents.picker;
                 ui.column().w_fill().gap(5).children(|ui| {
                     ui.row().w_fill().gap(4).children(|ui| {
@@ -1025,6 +1234,11 @@ impl Deck {
                     if matches.peek().is_none() {
                         let key = if picker.pending.is_some() {
                             "jc_loading"
+                        } else if agent.builtin_acp()
+                            && names.is_empty()
+                            && picker.catalog.is_some()
+                        {
+                            "backend_no_auth"
                         } else if manual && active.is_some_and(|p| !credentials::has_env(&p.extra))
                         {
                             "multi_no_key"
@@ -1046,7 +1260,20 @@ impl Deck {
                     }
                     ui.scroll().max_h(248).w_fill().children(|ui| {
                         ui.column().w_fill().gap(2).children(|ui| {
+                            let mut provider = None;
                             for m in matches.by_ref().take(100 + picker.extra_rows) {
+                                if agent == Agent::OpenCode
+                                    && let Some((id, _)) = m.split_once('/')
+                                    && provider != Some(id)
+                                {
+                                    provider = Some(id);
+                                    ui.text(id)
+                                        .muted()
+                                        .font_medium()
+                                        .text_size(12)
+                                        .w_fill()
+                                        .truncate();
+                                }
                                 if let Some(routes) =
                                     picker.catalog.as_ref().and_then(|c| c.sources.get(m))
                                 {
@@ -1132,6 +1359,7 @@ pub(super) fn check_catalog(agent: Agent, exe: &Path, cwd: &Path) {
         model: match agent {
             Agent::Jcode => "claude-opus-4-6",
             Agent::Claude => "opus",
+            Agent::OpenCode => "decktest/local-test",
             _ => "gpt-5.5",
         }
         .into(),
@@ -1140,6 +1368,7 @@ pub(super) fn check_catalog(agent: Agent, exe: &Path, cwd: &Path) {
     let catalog = q.fetch().expect("model list");
     if agent == Agent::OpenCode {
         assert!(catalog.models.iter().any(|id| id == "decktest/local-test"));
+        assert!(catalog.levels.contains(&Effort::High));
         return;
     }
     assert!(

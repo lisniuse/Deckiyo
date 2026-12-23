@@ -226,6 +226,12 @@ impl Acp {
         if c.launch.agent == Agent::Jcode && c.mode() != Mode::Yolo {
             self.background.observe(u);
         }
+        if c.launch.agent.builtin_acp()
+            && let Some(active) = builtin_acp::compaction(u)
+        {
+            c.emit(Event::Compacting(active));
+            return;
+        }
         match s(u, "sessionUpdate") {
             "plan" => c.emit(crate::studio::Signal::plan(&u["entries"]).event()),
             "usage_update" => {
@@ -302,10 +308,12 @@ impl Acp {
 impl Protocol for Acp {
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         if c.launch.agent.builtin_acp() {
-            if c.req.temporary {
-                return Err(c.lang().t("multi_temp_acp").into());
-            }
             builtin_acp::configure(cmd, c.launch.agent, c.mode());
+            if c.req.temporary {
+                let store = crate::workspaces::Workspaces::private_store(&c.req.cwd)
+                    .map_err(|_| c.lang().t("multi_temp_acp").to_owned())?;
+                builtin_acp::isolate(cmd, c.launch.agent, &store);
+            }
         } else if c.launch.agent == Agent::Jcode {
             cmd.arg("acp");
         } else {
@@ -317,7 +325,7 @@ impl Protocol for Acp {
         let caps = if ch.cx.launch.agent == Agent::Jcode {
             json!({"session":{"notices":{}}})
         } else if ch.cx.launch.agent.builtin_acp() {
-            json!({"elicitation":{"form":{}}})
+            builtin_acp::client_capabilities(ch.cx.launch.agent)
         } else {
             json!({})
         };
@@ -327,7 +335,36 @@ impl Protocol for Acp {
         let p = &v["params"];
         let result = &v["result"];
         if !s(v, "method").is_empty() {
-            if v["method"] == "session/update" && ch.ready && s(p, "sessionId") == self.session {
+            if ch.cx.launch.agent.builtin_acp()
+                && ch.cx.launch.profile.diagnostic
+                && !v["id"].is_null()
+                && matches!(
+                    s(v, "method"),
+                    "session/request_permission" | "elicitation/create"
+                )
+            {
+                return Err(ch.cx.lang().t("mb_test_action").into());
+            }
+            if ch.ready
+                && ch.cx.launch.agent.builtin_acp()
+                && p["_meta"]["isReplay"] != true
+                && v["id"].is_null()
+                && let Some((id, text, task)) =
+                    builtin_acp::child_update(ch.cx.launch.agent, &self.session, v)
+            {
+                if let Some(task) = task {
+                    ch.cx.emit(Event::Tool(task));
+                }
+                if !text.is_empty() {
+                    ch.cx.emit(crate::studio::Signal::Child(id, text).event());
+                }
+                return Ok(());
+            }
+            if v["method"] == "session/update"
+                && ch.ready
+                && p["_meta"]["isReplay"] != true
+                && s(p, "sessionId") == self.session
+            {
                 if p["update"]["sessionUpdate"] == "config_option_update" {
                     self.observe(ch, &p["update"]);
                 }

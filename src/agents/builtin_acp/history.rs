@@ -110,6 +110,7 @@ impl Replay {
 
 struct Reader<'a> {
     id: Option<&'a str>,
+    discovery: Option<(&'a Path, &'a str)>,
     pages: usize,
     result: &'a mut Vec<Chat>,
     replay: Replay,
@@ -146,15 +147,30 @@ fn summary(agent: Agent, row: &V) -> Option<Chat> {
 impl Protocol for Reader<'_> {
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         super::configure(cmd, c.launch.agent, Mode::Read);
+        if let Some((dir, _)) = self.discovery {
+            super::isolate(cmd, c.launch.agent, dir);
+        }
         Ok(())
     }
     fn start(&mut self, ch: &mut Channel<'_>) -> Result<(), String> {
-        ch.rpc(1,"initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"Deckiyo","version":env!("CARGO_PKG_VERSION")}}))
+        ch.rpc(1,"initialize",json!({"protocolVersion":1,"clientCapabilities":super::client_capabilities(ch.cx.launch.agent),"clientInfo":{"name":"Deckiyo","version":env!("CARGO_PKG_VERSION")}}))
     }
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let p = &v["params"];
         let r = &v["result"];
         if !v["method"].is_null() {
+            if let Some(id) = self.id
+                && let Some((child, text, task)) = super::child_update(ch.cx.launch.agent, id, v)
+                && let Some(t) = self.replay.turns.last_mut()
+            {
+                if let Some(task) = task {
+                    t.activity.append(task)
+                }
+                t.trace.child(child, text);
+                if v["id"].is_null() {
+                    return Ok(());
+                }
+            }
             if v["method"] == "session/update"
                 && self.id == p["sessionId"].as_str()
                 && self.id.is_some()
@@ -171,6 +187,13 @@ impl Protocol for Reader<'_> {
                 if r["protocolVersion"] != 1 {
                     return Err(ch.error());
                 }
+                if self.discovery.is_some() {
+                    return ch.rpc(
+                        2,
+                        "session/new",
+                        json!({"cwd":ch.cx.req.cwd,"mcpServers":[]}),
+                    );
+                }
                 if let Some(id) = self.id {
                     if r["agentCapabilities"]["loadSession"] != true {
                         return Err(ch.error());
@@ -183,6 +206,39 @@ impl Protocol for Reader<'_> {
                 } else {
                     ch.rpc(2, "session/list", json!({}))
                 }
+            }
+            Some(2 | 3) if self.discovery.is_some() => {
+                let (_, model) = self.discovery.unwrap();
+                if v["id"] == 2 {
+                    let item = summary(
+                        ch.cx.launch.agent,
+                        &json!({"sessionId":r["sessionId"],"cwd":ch.cx.req.cwd}),
+                    )
+                    .ok_or_else(|| ch.error())?;
+                    self.result.push(item);
+                }
+                let Some(chat) = self.result.last_mut() else {
+                    return Err(ch.error());
+                };
+                let caps = &mut chat.live.acp;
+                caps.update(r);
+                let (model, _) = caps.resolve_model(ch.cx.launch.agent, model);
+                if v["id"] == 2
+                    && !model.is_empty()
+                    && model != caps.model
+                    && caps.models.iter().any(|id| id == model)
+                    && let Some(option) = r["configOptions"]
+                        .as_array()
+                        .and_then(|items| items.iter().find(|o| o["category"] == "model"))
+                {
+                    return ch.rpc(
+                        3,
+                        "session/set_config_option",
+                        json!({"sessionId":r["sessionId"],"configId":option["id"],"value":model}),
+                    );
+                }
+                ch.done = true;
+                Ok(())
             }
             Some(2) if self.id.is_some() => {
                 if r["sessionId"]
@@ -211,10 +267,10 @@ impl Protocol for Reader<'_> {
                         .filter_map(|row| summary(ch.cx.launch.agent, row)),
                 );
                 self.pages += 1;
-                if let Some(cursor) = r["nextCursor"].as_str().filter(|s| !s.is_empty())
-                    && !rows.is_empty()
-                    && self.pages < 128
-                {
+                if let Some(cursor) = r["nextCursor"].as_str().filter(|s| !s.is_empty()) {
+                    if self.pages >= 128 || rows.is_empty() {
+                        return Err(ch.error());
+                    }
                     return ch.rpc(2, "session/list", json!({"cursor":cursor}));
                 }
                 ch.done = true;
@@ -231,7 +287,13 @@ impl Protocol for Reader<'_> {
     }
 }
 
-fn read(agent: Agent, exe: &Path, cwd: &Path, id: Option<&str>) -> Option<Vec<Chat>> {
+fn read(
+    agent: Agent,
+    exe: &Path,
+    cwd: &Path,
+    id: Option<&str>,
+    discovery: Option<(&Path, &str)>,
+) -> Option<Vec<Chat>> {
     if !agent.builtin_acp() || !ui::valid(exe) {
         return None;
     }
@@ -272,6 +334,7 @@ fn read(agent: Agent, exe: &Path, cwd: &Path, id: Option<&str>) -> Option<Vec<Ch
         cx,
         Reader {
             id,
+            discovery,
             pages: 0,
             result: &mut chats,
             replay: Replay {
@@ -283,17 +346,75 @@ fn read(agent: Agent, exe: &Path, cwd: &Path, id: Option<&str>) -> Option<Vec<Ch
     .ok()?;
     Some(chats)
 }
+// A first-turn model query must never create a row in the normal CLI history.
+pub(in crate::agents) fn options(
+    agent: Agent,
+    exe: &Path,
+    cwd: &Path,
+    model: &str,
+) -> Option<Capabilities> {
+    let tmp = tempfile::Builder::new()
+        .prefix("deckiyo-options-")
+        .tempdir()
+        .ok()?;
+    let mut result = read(agent, exe, cwd, None, Some((tmp.path(), model)))?;
+    Some(result.pop()?.live.acp)
+}
 pub(crate) fn list(agent: Agent, exe: &Path) -> Option<Vec<Chat>> {
     let dir = tempfile::tempdir().ok()?;
-    read(agent, exe, dir.path(), None)
+    read(agent, exe, dir.path(), None, None)
 }
 pub(crate) fn load(agent: Agent, exe: &Path, cwd: &Path, key: &str) -> Option<Chat> {
-    read(agent, exe, cwd, Some(agent.raw(key)?))?.pop()
+    read(agent, exe, cwd, Some(agent.raw(key)?), None)?.pop()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn loading_and_failed_replay_name_the_backend_and_preserve_the_draft() {
+        use crate::i18n::Lang;
+        for a in [Agent::Antigravity, Agent::OpenCode] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = Deck::new();
+            app.data
+                .agents
+                .paths
+                .insert(a, std::env::current_exe().unwrap());
+            let mut chat = summary(a, &json!({"sessionId":"fixture","cwd":dir.path()})).unwrap();
+            chat.live.revision = crate::history::Revision::from(
+                &std::env::current_exe().unwrap().metadata().unwrap(),
+            );
+            app.data.chats.push(chat);
+            app.switch(Some(0));
+            app.draft = "keep this".into();
+            for lang in [Lang::Zh, Lang::En] {
+                app.data.lang = lang;
+                app.send();
+                assert_eq!(
+                    app.notice,
+                    lang.t("acp_history_loading").replace("{agent}", a.name())
+                );
+                assert!(app.notice.contains(a.name()));
+                assert!(!app.notice.contains("CodeWhale"));
+                assert_eq!(app.draft, "keep this");
+                assert!(!app.any_running());
+            }
+            let chat = &mut app.data.chats[0];
+            chat.live.needs_details = false;
+            assert!(chat.history_notice(Lang::En, false).is_none());
+            chat.live.revision = None;
+            assert!(chat.history_notice(Lang::En, true).unwrap().loading);
+            app.send();
+            assert_eq!(app.draft, "keep this");
+            assert!(!app.any_running());
+            assert_eq!(
+                app.notice,
+                Lang::En.t("acp_history_error").replace("{agent}", a.name())
+            );
+            assert!(app.agents.pending_origin.is_none());
+        }
+    }
     #[test]
     fn imported_tools_are_attached_to_their_chat_without_authorizing_file_access() {
         let mut replay = Replay::default();
@@ -418,7 +539,7 @@ mod tests {
         }
         let key = session.unwrap();
         let mut library = Deck::new();
-        library.data.agents.paths.insert(agent, exe);
+        library.data.agents.paths.insert(agent, exe.clone());
         library.data.agents.import.insert(agent);
         library.select_agent(agent);
         library.sync_history();
@@ -444,5 +565,74 @@ mod tests {
         assert_eq!(history.turns.len(), 2);
         assert_eq!(history.turns[1].prompt, "second-message");
         assert_eq!(history.turns[1].answer.trim(), "local-answer");
+        let prior = library.binding_at(agent, "", &cwd);
+        let old = std::fs::read_to_string(cwd.join("opencode.json")).unwrap();
+        std::fs::write(
+            cwd.join("opencode.json"),
+            r#"{"provider":{"test":{"options":{"baseURL":"http://127.0.0.1:2"}}}}"#,
+        )
+        .unwrap();
+        assert_ne!(prior, library.binding_at(agent, "", &cwd));
+        assert!(
+            library
+                .validate_provider_binding(agent, &cwd, &prior)
+                .is_err()
+        );
+        std::fs::write(cwd.join("opencode.json"), old).unwrap();
+        let expected = history
+            .turns
+            .iter()
+            .map(|t| (t.prompt.clone(), t.answer.clone()))
+            .collect::<Vec<_>>();
+        let fork = crate::rewind::opencode::rewind(
+            &exe,
+            &cwd,
+            &key,
+            &expected,
+            1,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_ne!(key, fork);
+        let retained = load(agent, &exe, &cwd, &fork).unwrap();
+        assert_eq!(retained.turns.len(), 1);
+        assert_eq!(retained.turns[0].prompt, "first-message");
+        assert_eq!(load(agent, &exe, &cwd, &key).unwrap().turns.len(), 2);
+        let test =
+            crate::agents::controls::probe::local_model_check(&exe, agent, "decktest/local-test");
+        assert_eq!(test, "route_test_ok");
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Deck::new();
+        app.workspaces = crate::workspaces::Workspaces::recover(root.path(), None);
+        app.data.agents.paths.insert(agent, exe.clone());
+        app.select_agent(agent);
+        app.fresh_workspace(true);
+        let private = crate::workspaces::Workspaces::private_store(&app.data.cwd).unwrap();
+        app.choose_agent_model("decktest/local-test".into(), String::new());
+        app.draft = "temporary-message".into();
+        app.send();
+        assert!(app.any_running(), "{}", app.notice);
+        let start = Instant::now();
+        while app.any_running() {
+            app.poll();
+            assert!(start.elapsed() < Duration::from_secs(35));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let private_chat = &app.data.chats[0];
+        assert_eq!(
+            private_chat.turns[0].answer.trim(),
+            "local-answer",
+            "{}",
+            private_chat.turns[0].error
+        );
+        assert!(private.join("opencode.db").is_file());
+        assert!(
+            !list(agent, &exe)
+                .unwrap()
+                .iter()
+                .any(|c| c.session == private_chat.session)
+        );
+        drop(app);
+        assert!(!private.exists());
     }
 }

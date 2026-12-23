@@ -1,6 +1,6 @@
 """Test built-in ACP backends with a temporary profile and a local model.
 Run python scripts/test-builtin-acp.py agy|opencode <absolute executable>.
-Antigravity only performs a handshake. OpenCode sends two local turns.
+Antigravity only performs a handshake. OpenCode verifies local turns, native history, rewind and temporary storage.
 """
 import http.server
 import json

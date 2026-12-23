@@ -348,7 +348,8 @@ impl Deck {
         if (c.agent.native() && item.opts.native_route != self.routes.active)
             || c.live.flow.failed.is_some()
             || c.live.flow.queue_edit.is_some()
-            || self.provider_for_request(c.agent, route) != item.opts.provider
+            || self.provider_switch(i, &item.opts.model)
+            || self.binding_at(c.agent, route, &c.cwd) != item.opts.provider
             || (!c.agent.native() && !self.chat_origin_matches(i, &item.opts.provider))
             || item.files.iter().any(|f| !f.source().is_file())
         {

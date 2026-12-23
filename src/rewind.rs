@@ -6,6 +6,7 @@ mod dialog;
 pub(crate) mod files;
 mod jcode;
 mod local;
+pub(crate) mod opencode;
 #[cfg(test)]
 mod tests;
 mod whale;
@@ -131,6 +132,7 @@ enum Method {
     Codex,
     Claude(claude::Fork),
     Jcode,
+    OpenCode,
 }
 struct Plan {
     input: Input,
@@ -178,6 +180,10 @@ impl Input {
                 .map(|_| Method::Codex),
             Agent::Claude => {
                 claude::prepare(&t.cwd, sid, &self.expected, t.keep).map(Method::Claude)
+            }
+            Agent::OpenCode => {
+                opencode::verify(&self.exe, &t.cwd, sid, &self.expected, t.keep, stop)
+                    .map(|_| Method::OpenCode)
             }
             Agent::Jcode => jcode::verify(
                 &self.exe,
@@ -285,6 +291,16 @@ impl Plan {
                 return Ok(change);
             }
             match &self.method {
+                Method::OpenCode => {
+                    change.session = Some(opencode::rewind(
+                        &input.exe,
+                        &t.cwd,
+                        id,
+                        &input.expected,
+                        t.keep,
+                        stop,
+                    )?)
+                }
                 Method::Codex => {
                     change.session = Some(codex::rewind(
                         &input.exe,

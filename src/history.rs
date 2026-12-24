@@ -672,6 +672,7 @@ impl Deck {
         }
         self.search.invalidate();
         native.retain_mut(|chat| {
+            crate::agents::pi::scope_legacy(chat);
             if self.workspaces.temporary(&chat.cwd) {
                 return false;
             }

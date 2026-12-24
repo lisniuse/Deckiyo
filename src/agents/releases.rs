@@ -1,5 +1,5 @@
 //! Manual CLI version checks. Only fixed vendor endpoints receive HTTPS requests.
-use super::{Agent, ui::valid};
+use super::Agent;
 use crate::{I, Lang, Ui, app_update, engine, updates};
 use semver::Version;
 use std::{
@@ -29,6 +29,10 @@ fn links(a: Agent) -> Option<(&'static str, &'static str)> {
         Agent::Antigravity => Some((
             "https://antigravity.google/docs/getting-started?tab=cli",
             "https://antigravity.google/changelog",
+        )),
+        Agent::Pi => Some((
+            "https://pi.dev/",
+            "https://github.com/earendil-works/pi/releases",
         )),
         Agent::OpenCode => Some((
             "https://opencode.ai/docs/",
@@ -75,6 +79,16 @@ fn agy_manifest(os: &str, arch: &str) -> Option<String> {
 }
 fn stable(a: Agent) -> Option<Version> {
     let (url, prefix) = match a {
+        Agent::Pi => {
+            let bytes = app_update::fetch(
+                "https://registry.npmjs.org/@earendil-works%2fpi-coding-agent/latest",
+                512 * 1024,
+                10,
+            )
+            .ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            return official_version(v["version"].as_str()?);
+        }
         Agent::Antigravity => {
             let url = agy_manifest(std::env::consts::OS, std::env::consts::ARCH)?;
             let bytes = app_update::fetch(&url, 65536, 10).ok()?;
@@ -115,10 +129,10 @@ fn local_version(line: &str) -> Option<Version> {
 }
 
 fn installed(a: Agent, exe: &Path) -> Option<Version> {
-    if !valid(exe) {
+    if !a.valid_path(exe) {
         return None;
     }
-    let mut cmd = engine::command(exe);
+    let mut cmd = a.command(exe)?;
     if a == Agent::Jcode {
         cmd.args(["--no-update", "--no-selfdev"])
             .env("JCODE_NO_TELEMETRY", "1");
@@ -181,7 +195,7 @@ impl Releases {
         };
         for source in [Source::Installed, Source::Stable, Source::Latest] {
             match source {
-                Source::Installed if !valid(exe) => continue,
+                Source::Installed if !a.valid_path(exe) => continue,
                 Source::Stable if !a.features().stable_release || links(a).is_none() => continue,
                 Source::Latest if a != Agent::Claude => continue,
                 _ => {}
@@ -264,7 +278,7 @@ impl Releases {
 
     pub(super) fn draw(&mut self, ui: &mut Ui<'_>, a: Agent, exe: &Path, l: Lang) {
         self.poll(a, exe);
-        let found = valid(exe);
+        let found = a.valid_path(exe);
         if !found {
             self.local = None;
         }

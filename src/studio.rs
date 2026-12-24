@@ -366,7 +366,7 @@ impl Deck {
         let runtime = a.native() && self.chat_api().is_some();
         let active = self.current().and_then(|c| c.turns.last());
         let can = |ok| if ok { Native } else { Unknown };
-        let inject = if a == Codex
+        let inject = if matches!(a, Codex | Pi)
             || self
                 .chat_api()
                 .is_some_and(|api| a.native() && api.can_steer)
@@ -375,7 +375,11 @@ impl Deck {
         } else {
             Local
         };
-        let compact = if runtime || a == Codex { Native } else { No };
+        let compact = if runtime || matches!(a, Codex | Pi) {
+            Native
+        } else {
+            No
+        };
         let plan =
             can(matches!(a, Codex | Claude) || active.is_some_and(|t| !t.trace.plan.is_empty()));
         let mcp = can(runtime || active.is_some_and(|t| !t.trace.servers.is_empty()));

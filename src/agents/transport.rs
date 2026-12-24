@@ -238,13 +238,18 @@ impl Channel<'_> {
         if cx.stop.load(Ordering::Acquire) {
             return Ok(true);
         }
-        let mut cmd = crate::engine::command(&cx.req.exe);
+        let mut cmd = cx
+            .launch
+            .agent
+            .command(&cx.req.exe)
+            .ok_or_else(|| cx.lang().t("agent_bad_path").to_owned())?;
         cmd.current_dir(&cx.req.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         protocol.configure(&cx, &mut cmd)?;
         cx.extra(&mut cmd)?;
+        let _pi_extension = pi::mcp_extension(&cx, &mut cmd)?;
         // Jcode applies its tool filter when the daemon starts. Never reuse
         // the user's daemon or another turn's (possibly broader) tool set.
         let _runtime = (cx.launch.agent == Agent::Jcode)
@@ -480,6 +485,104 @@ mod tests {
             next: 0,
         };
         f(&mut ch, out, rx)
+    }
+    #[test]
+    fn pi_waits_for_settlement_and_keeps_one_result_per_tool() {
+        exchange(Agent::Pi, Mode::Read, |ch, out, rx| {
+            let mut p = pi::Pi::default();
+            p.start(ch).unwrap();
+            assert_eq!(out.last()["type"], "get_state");
+            let mut emit = |v: V| p.read(ch, &v).unwrap();
+            emit(
+                json!({"type":"response","command":"get_state","id":"get_state","success":true,"data":{"sessionId":"abc","model":{"id":"small","provider":"demo"}}}),
+            );
+            assert_eq!(out.last()["type"], "get_available_thinking_levels");
+            emit(
+                json!({"type":"response","command":"get_available_thinking_levels","id":"get_available_thinking_levels","success":true,"data":{"levels":["off","medium"]}}),
+            );
+            assert_eq!(out.last()["message"], "test");
+            emit(
+                json!({"type":"response","command":"prompt","id":"prompt","success":true,"data":{"disposition":"started"}}),
+            );
+            emit(
+                json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"work"}}),
+            );
+            emit(
+                json!({"type":"tool_execution_start","toolCallId":"c","toolName":"read","args":{"path":"x"}}),
+            );
+            emit(
+                json!({"type":"tool_execution_update","toolCallId":"c","toolName":"read","partialResult":{"content":[{"type":"text","text":"a"}]}}),
+            );
+            emit(
+                json!({"type":"tool_execution_end","toolCallId":"c","toolName":"read","durationMs":12,"result":{"content":[{"type":"text","text":"abc"}]}}),
+            );
+            emit(
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"retry"}}),
+            );
+            emit(json!({"type":"agent_end","willRetry":true}));
+            assert!(!ch.done);
+            p.read(ch,&json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"done"}})).unwrap();
+            p.read(ch,&json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}]}})).unwrap();
+            p.read(ch, &json!({"type":"agent_settled","aborted":false}))
+                .unwrap();
+            assert!(ch.done);
+            let events = rx.try_iter().collect::<Vec<_>>();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|v| matches!(v, Event::Text(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|v| matches!(v, Event::Tool(_)))
+                    .count(),
+                2
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|v| matches!(v,Event::Tool(t) if t.output=="abc"&& t.ms==Some(12)))
+            );
+            assert!(events.contains(&Event::Thinking("work".into())));
+            assert!(events.contains(&Event::Session(
+                Agent::Pi.session_key(&ch.cx.req.cwd, "abc")
+            )));
+        });
+    }
+    #[test]
+    fn pi_permissions_and_answers_stay_scoped() {
+        for mode in [Mode::Read, Mode::Edit, Mode::Chat, Mode::Yolo] {
+            exchange(Agent::Pi, mode, |ch, out, _| {
+                let mut p = pi::Pi::default();
+                let mut command = Command::new("fixture");
+                p.configure(&ch.cx, &mut command).unwrap();
+                let has = |v: &str| command.get_args().any(|x| x == v);
+                assert_eq!(has("--no-tools"), mode == Mode::Chat);
+                assert_eq!(
+                    has("--no-mcp") && has("--no-extensions"),
+                    mode != Mode::Yolo
+                );
+                assert_eq!(has("read,grep,find,ls"), mode == Mode::Read);
+                assert_eq!(has("read,grep,find,ls,edit,write"), mode == Mode::Edit);
+                let v = json!({"type":"extension_ui_request","id":"q","method":"input","title":"Filename?"});
+                p.read(ch, &v).unwrap();
+                assert_eq!(ch.requests.len(), 1);
+                p.reply(
+                    ch,
+                    &v,
+                    &[json!({"id":"answer","kind":"text","value":"file.md"})],
+                )
+                .unwrap();
+                assert_eq!(
+                    out.last(),
+                    json!({"type":"extension_ui_response","id":"q","value":"file.md"})
+                );
+                assert_eq!(p.cancel().unwrap()["type"], "abort");
+            });
+        }
     }
     #[test]
     fn jcode_passes_model_and_selected_provider_together() {

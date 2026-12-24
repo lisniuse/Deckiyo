@@ -16,6 +16,7 @@ pub(crate) fn home(a: Agent) -> Option<PathBuf> {
         Agent::Codex => ("CODEX_HOME", ".codex"),
         Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
         Agent::Jcode => ("JCODE_HOME", ".jcode"),
+        Agent::Pi => ("PI_CODING_AGENT_DIR", ".pi/agent"),
         _ => return None,
     };
     env::var_os(var)
@@ -24,6 +25,24 @@ pub(crate) fn home(a: Agent) -> Option<PathBuf> {
         .or_else(|| env::home_dir().map(|h| h.join(folder)))
 }
 fn root(a: Agent) -> Option<PathBuf> {
+    if a == Agent::Pi {
+        let base = home(a)?;
+        let path = env::var_os("PI_CODING_AGENT_SESSION_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                native::read(&base.join("settings.json"))?["sessionDir"]
+                    .as_str()
+                    .map(PathBuf::from)
+            });
+        if let Some(path) = path {
+            if let Ok(rest) = path.strip_prefix("~") {
+                return Some(env::home_dir()?.join(rest));
+            }
+            if path.is_absolute() {
+                return Some(path);
+            }
+        }
+    }
     Some(home(a)?.join(if a == Agent::Claude {
         "projects"
     } else {
@@ -153,12 +172,18 @@ fn walk(root: &Path, agent: Agent, depth: usize, f: &mut impl FnMut(&str, &Path,
             }
             Agent::Jcode if stem.starts_with("session_") => stem,
             Agent::Claude if stem.len() == 36 => stem,
+            Agent::Pi => stem
+                .split_once('_')
+                .map(|(_, id)| id)
+                .filter(|id| pi::valid_id(id))
+                .unwrap_or(""),
             _ => continue,
         };
         if !id.is_empty()
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && (agent == Agent::Pi
+                || id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
         {
             f(id, &path, &meta)
         }
@@ -252,7 +277,117 @@ struct Transcript {
     details: bool,
     seen: std::collections::HashSet<String>,
 }
+// Pi appends abandoned branches to the same log. Walk only the selected ancestry.
+fn pi_branch<'a>(rows: &'a [V], leaf: &str) -> Option<Vec<&'a V>> {
+    let mut index = std::collections::HashMap::new();
+    for row in rows {
+        let id = row["id"].as_str()?;
+        if id.is_empty() || index.insert(id, row).is_some() {
+            return None;
+        }
+    }
+    let mut branch = Vec::new();
+    let mut id = leaf;
+    loop {
+        let row = index.remove(id)?;
+        branch.push(row);
+        if row["parentId"].is_null() {
+            break;
+        }
+        id = row["parentId"].as_str()?;
+    }
+    branch.reverse();
+    Some(branch)
+}
+pub(super) fn pi_cut(data: &V, expected: &[(String, String)], keep: usize) -> Option<String> {
+    let mut t = Transcript::default();
+    let mut cut = None;
+    for row in pi_branch(data["entries"].as_array()?, data["leafId"].as_str()?)? {
+        let n = t.turns.len();
+        t.pi_entry(row);
+        if n == keep && t.turns.len() > n {
+            cut = Some(s(row, "id").to_owned())
+        }
+    }
+    if t.turns.len() != expected.len()
+        || !t
+            .turns
+            .iter()
+            .zip(expected)
+            .all(|(turn, (prompt, answer))| {
+                turn.prompt == *prompt && turn.answer.trim() == answer.trim()
+            })
+    {
+        return None;
+    }
+    cut
+}
 impl Transcript {
+    fn pi_entry(&mut self, row: &V) {
+        if !visible(row) {
+            return;
+        }
+        match s(row, "type") {
+            "session_info" => self.title = s(row, "name").into(),
+            "model_change" => self.model = format!("{}/{}", s(row, "provider"), s(row, "modelId")),
+            "message" => {
+                let m = &row["message"];
+                if !visible(m) {
+                    return;
+                }
+                let content = &m["content"];
+                match s(m, "role") {
+                    "user" => self.add("user", user_content(content)),
+                    "assistant" => {
+                        if let Some(t) = self.turns.last_mut() {
+                            if !s(m, "model").is_empty() {
+                                self.model = format!("{}/{}", s(m, "provider"), s(m, "model"));
+                                t.model = self.model.clone();
+                            }
+                            if m["stopReason"] == "error" {
+                                t.error = crate::short(s(m, "errorMessage"), 700);
+                            }
+                            if let (Some(input), Some(output)) =
+                                (m["usage"]["input"].as_u64(), m["usage"]["output"].as_u64())
+                            {
+                                let (a, b) = t.usage.unwrap_or_default();
+                                t.usage = Some((a.saturating_add(input), b.saturating_add(output)));
+                            }
+                        }
+                        for b in content
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|b| visible(b))
+                        {
+                            match s(b, "type") {
+                                "text" => self.add("assistant", s(b, "text").to_owned()),
+                                "toolCall" => self.call(s(b, "id"), s(b, "name"), &b["arguments"]),
+                                "thinking" if self.details => {
+                                    if let Some(t) = self.turns.last_mut() {
+                                        t.activity.think(s(b, "thinking"))
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "toolResult" => self.result(
+                        s(m, "toolCallId"),
+                        &V::String(text(content)),
+                        if m["isError"] == true {
+                            Status::Failed
+                        } else {
+                            Status::Success
+                        },
+                        m["durationMs"].as_u64(),
+                    ),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
     fn add(&mut self, role: &str, body: String) {
         if body.trim().is_empty() {
             return;
@@ -666,6 +801,29 @@ fn codex_rows(
     Some(())
 }
 
+fn pi_cwd(header: &V, id: &str) -> Option<PathBuf> {
+    if header["type"] != "session" || header["id"] != id {
+        return None;
+    }
+    let cwd = PathBuf::from(header["cwd"].as_str()?);
+    cwd.is_absolute().then_some(cwd)
+}
+
+// Read just the header before checking the revision cache. Filenames and
+// directory names are not a reversible encoding of the original workspace.
+pub(crate) fn index_key(agent: Agent, id: &str, path: &Path) -> Option<String> {
+    if agent != Agent::Pi {
+        return Some(agent.key(id));
+    }
+    let mut header = Vec::new();
+    BufReader::new(fs::File::open(path).ok()?)
+        .take(64 * 1024)
+        .read_until(b'\n', &mut header)
+        .ok()?;
+    let cwd = pi_cwd(&serde_json::from_slice(&header).ok()?, id)?;
+    Some(agent.session_key(&cwd, id))
+}
+
 fn read_transcript(
     a: Agent,
     id: &str,
@@ -685,7 +843,31 @@ fn read_transcript(
         details,
         ..Default::default()
     };
-    if a == Agent::Jcode {
+    if a == Agent::Pi {
+        if meta.len() > 128 * 1024 * 1024 {
+            return None;
+        }
+        let mut rows = BufReader::new(fs::File::open(path).ok()?).split(b'\n');
+        let header: V = serde_json::from_slice(&rows.next()?.ok()?).ok()?;
+        t.cwd = pi_cwd(&header, id)?;
+        let mut entries = vec![];
+        for bytes in rows {
+            let bytes = bytes.ok()?;
+            if bytes.is_empty() {
+                continue;
+            }
+            let row: V = serde_json::from_slice(&bytes).ok()?;
+            entries.push(row);
+        }
+        let leaf = entries.last()?["id"].as_str()?;
+        for row in pi_branch(&entries, leaf)? {
+            let before = t.turns.len();
+            t.pi_entry(row);
+            if t.turns.len() > before {
+                note_input(row);
+            }
+        }
+    } else if a == Agent::Jcode {
         let reader = BufReader::new(fs::File::open(path).ok()?);
         if meta.len() > 128 * 1024 * 1024 {
             return None;
@@ -749,8 +931,8 @@ fn read_transcript(
         agent: a,
         live: Live::default(),
         title: crate::short(title, 55),
+        session: Some(a.session_key(&t.cwd, id)),
         cwd: t.cwd,
-        session: Some(a.key(id)),
         turns: t.turns,
         stamp: meta
             .modified()
@@ -777,7 +959,10 @@ pub(crate) fn recall_hint(
     chat: &Chat,
     withdrawn: &BTreeMap<String, BTreeMap<usize, String>>,
 ) -> Option<RecallHint> {
-    if !matches!(chat.agent, Agent::Claude | Agent::Codex | Agent::Jcode) {
+    if !matches!(
+        chat.agent,
+        Agent::Claude | Agent::Codex | Agent::Jcode | Agent::Pi
+    ) {
         return None;
     }
     let hidden = withdrawn
@@ -805,7 +990,10 @@ impl RecallHint {
                 before: None,
             };
         }
-        let session = req.session.as_deref().and_then(|key| agent.raw(key));
+        let session = req
+            .session
+            .as_deref()
+            .and_then(|key| agent.raw_in(&req.cwd, key));
         self.before_send(agent, session, &req.cwd)
     }
 
@@ -872,7 +1060,7 @@ pub(crate) fn interrupted(
     }
     let agent = launch.agent;
     let session = req.session.as_ref()?;
-    let id = agent.raw(session)?;
+    let id = agent.raw_in(&req.cwd, session)?;
     let root = root(agent)?;
     let prompt = crate::history::image_prompt(req.prompt.clone(), launch.images.len());
     let index = interrupted_at(&root, agent, id, &req.cwd, &prompt, &checkpoint)?;
@@ -895,7 +1083,10 @@ fn interrupted_at(
         }
         if paths.is_empty() {
             visit(root, agent, 4, &mut |candidate, path, _| {
-                if candidate == id {
+                if candidate == id
+                    && (agent != Agent::Pi
+                        || index_key(agent, id, path) == Some(agent.session_key(cwd, id)))
+                {
                     paths.push(path.to_owned());
                 }
             });
@@ -987,12 +1178,12 @@ impl Turn {
                             offset,
                             status: tool.status,
                             ms: tool.ms,
-                            input: if agent.managed_acp() {
+                            input: if agent.managed_acp() || agent == Agent::Pi {
                                 excerpt(&tool.input)
                             } else {
                                 String::new()
                             },
-                            output: if task || agent.managed_acp() {
+                            output: if task || agent.managed_acp() || agent == Agent::Pi {
                                 excerpt(&tool.output)
                             } else {
                                 String::new()

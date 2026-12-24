@@ -13,6 +13,7 @@ pub(crate) mod history;
 pub(crate) mod jcode;
 mod limits;
 mod origin;
+pub(crate) mod pi;
 mod picker;
 pub(crate) use origin::{Pending, ProviderBinding};
 mod releases;
@@ -53,6 +54,7 @@ pub enum Agent {
     Antigravity,
     #[serde(rename = "opencode")]
     OpenCode,
+    Pi,
     Acp,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -89,13 +91,14 @@ pub struct Manager {
 }
 
 impl Agent {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::CodeWhale,
         Self::Codex,
         Self::Claude,
         Self::Jcode,
         Self::Antigravity,
         Self::OpenCode,
+        Self::Pi,
         Self::Acp,
     ];
     pub fn name(self) -> &'static str {
@@ -106,6 +109,7 @@ impl Agent {
             Self::Jcode => "Jcode",
             Self::Antigravity => "Antigravity CLI",
             Self::OpenCode => "OpenCode",
+            Self::Pi => "Pi",
             Self::Acp => "ACP",
         }
     }
@@ -117,6 +121,7 @@ impl Agent {
             Self::Jcode => "J",
             Self::Antigravity => "AG",
             Self::OpenCode => "OC",
+            Self::Pi => "PI",
             Self::Acp => "ACP",
         }
     }
@@ -135,6 +140,24 @@ impl Agent {
         } else {
             format!("deckiyo:{}:{id}", self.short())
         }
+    }
+    // Pi permits the same user-supplied ID in different workspaces. Only the
+    // raw ID crosses the CLI boundary. Every desktop index uses the scoped key.
+    pub(crate) fn session_key(self, cwd: &Path, id: &str) -> String {
+        if self == Self::Pi {
+            use sha2::{Digest, Sha256};
+            let scope = Sha256::digest(crate::history::identity(cwd).as_bytes());
+            return self.key(&format!("{scope:x}:{id}"));
+        }
+        self.key(id)
+    }
+    pub(crate) fn raw_in<'a>(self, cwd: &Path, key: &'a str) -> Option<&'a str> {
+        if self == Self::Pi {
+            return key
+                .strip_prefix(&self.session_key(cwd, ""))
+                .filter(|id| pi::valid_id(id));
+        }
+        self.raw(key)
     }
     pub(crate) fn raw(self, key: &str) -> Option<&str> {
         if self.native() {
@@ -155,6 +178,7 @@ impl Agent {
             Self::Jcode => "jcode",
             Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
+            Self::Pi => "pi",
             Self::Acp => return PathBuf::new(),
         };
         let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -198,6 +222,12 @@ impl Agent {
                     "x64"
                 };
                 let target = if arch == "arm64" { "aarch64" } else { "x86_64" };
+                if self == Self::Pi {
+                    let shim = dir.join("pi.cmd");
+                    if self.valid_path(&shim) {
+                        return shim;
+                    }
+                }
                 let modules = dir.join("node_modules");
                 if self == Self::OpenCode {
                     for file in [modules.join("@opencode/cli/bin/opencode.exe"),
@@ -354,11 +384,13 @@ impl Context<'_> {
         if self.launch.agent == Agent::Acp {
             acp_prefix(&self.req.exe, &self.launch.args)
         } else {
-            self.launch.agent.key("")
+            self.launch.agent.session_key(&self.req.cwd, "")
         }
     }
     fn session(&self) -> Result<Option<&str>, String> {
-        if self.req.temporary && matches!(self.launch.agent, Agent::Claude | Agent::Codex) {
+        if self.req.temporary
+            && matches!(self.launch.agent, Agent::Claude | Agent::Codex | Agent::Pi)
+        {
             return Ok(None);
         }
         let Some(k) = self.req.session.as_deref() else {
@@ -367,7 +399,7 @@ impl Context<'_> {
         let raw = if self.launch.agent == Agent::Acp {
             k.strip_prefix(&self.prefix()).filter(|id| !id.is_empty())
         } else {
-            self.launch.agent.raw(k)
+            self.launch.agent.raw_in(&self.req.cwd, k)
         };
         raw.map(Some)
             .ok_or_else(|| self.lang().t("agent_invalid_session").into())
@@ -384,6 +416,7 @@ impl Context<'_> {
 }
 pub fn run(cx: Context<'_>) -> Result<bool, String> {
     match cx.launch.agent {
+        Agent::Pi => Channel::run(cx, pi::Pi::default()),
         Agent::Claude => Channel::run(cx, claude::Claude::default()),
         Agent::Codex => Channel::run(cx, codex::Codex::default()),
         Agent::Jcode | Agent::Antigravity | Agent::OpenCode | Agent::Acp => {

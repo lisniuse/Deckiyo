@@ -181,8 +181,10 @@ impl Deck {
         if agent.native() {
             let Some(api) = self.chat_api() else { return };
             self.background(compact, move |cwd, l| whale(api, &id, &cwd, l, compact));
-        } else if agent == Agent::Codex && compact {
-            if !self.chat_origin_matches(i, &self.current_provider_binding(agent)) {
+        } else if matches!(agent, Agent::Codex | Agent::Pi) && compact {
+            if self.provider_switch(i, self.agent_model())
+                || !self.chat_origin_matches(i, &self.current_provider_binding(agent))
+            {
                 self.studio.note = self.data.lang.t("origin_changed").into();
                 return;
             }

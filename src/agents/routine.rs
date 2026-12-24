@@ -656,7 +656,7 @@ impl Deck {
             .and_then(controls::Profile::active)
             .map(controls::Entry::model_ids)
             .unwrap_or_default();
-        let discovered = a.builtin_acp() && models.is_empty();
+        let discovered = (a.builtin_acp() || a == Agent::Pi) && models.is_empty();
         if discovered {
             models = self.discovered_models(a, &r.folder).to_vec();
             if !models.is_empty() {
@@ -706,7 +706,9 @@ impl Deck {
             .w_fill()
             .muted()
             .text_size(13);
-        if a == Agent::Jcode {
+        if a == Agent::Pi {
+            ui.text(l.t("pi_read")).w_fill().text_size(13);
+        } else if a == Agent::Jcode {
             ui.text(l.t("jc_read")).w_fill().text_size(13);
         } else if a.builtin_acp() {
             ui.text(l.t("backend_plan_task"))

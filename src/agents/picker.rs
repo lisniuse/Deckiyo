@@ -545,6 +545,35 @@ impl Query {
     }
 
     fn fetch(&self) -> Option<Catalog> {
+        if self.agent == Agent::Pi {
+            let caps = pi::options(&self.path, &self.cwd, &self.model).or_else(|| {
+                (!self.model.is_empty())
+                    .then(|| pi::options(&self.path, &self.cwd, ""))
+                    .flatten()
+            })?;
+            let selected = caps.model;
+            let exact = self.model.is_empty()
+                || self.model == selected
+                || selected
+                    .split_once('/')
+                    .is_some_and(|(_, id)| id == self.model);
+            let levels = if exact {
+                caps.levels
+                    .iter()
+                    .filter_map(|v| Effort::agent_parse(v))
+                    .collect::<Vec<_>>()
+            } else {
+                vec![]
+            };
+            let current = Effort::agent_parse(&caps.effort).filter(|e| levels.contains(e));
+            return Some(Catalog {
+                selected,
+                models: caps.models,
+                levels,
+                current,
+                ..Default::default()
+            });
+        }
         if self.agent.builtin_acp() {
             return self.builtin_catalog();
         }
@@ -982,7 +1011,7 @@ impl Deck {
     fn session_options(&self) -> Option<&Capabilities> {
         let chat = &self.data.chats[self.selected?];
         let caps = &chat.live.acp;
-        ((chat.agent == Agent::Jcode || chat.agent.builtin_acp())
+        ((matches!(chat.agent, Agent::Jcode | Agent::Pi) || chat.agent.builtin_acp())
             && caps.reported_options
             && !caps.model.is_empty()
             && caps.model == self.picker_name())

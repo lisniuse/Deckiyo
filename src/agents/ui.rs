@@ -30,6 +30,8 @@ impl Agent {
             (Self::Jcode, true) => mark!("jcode-dark"),
             (Self::Antigravity, _) => mark!("antigravity"),
             (Self::OpenCode, _) => mark!("opencode"),
+            (Self::Pi, false) => mark!("pi"),
+            (Self::Pi, true) => mark!("pi-dark"),
             (Self::Acp, false) => mark!("acp"),
             (Self::Acp, true) => mark!("acp-dark"),
         }
@@ -121,7 +123,7 @@ impl Change<'_> {
                 let path = PathBuf::from(form.path.trim().trim_matches('"'));
                 if path.as_os_str().is_empty() {
                     next.paths.remove(&a);
-                } else if valid(&path) {
+                } else if a.valid_path(&path) {
                     next.paths.insert(a, path);
                 } else {
                     return Err("agent_bad_path");
@@ -220,7 +222,7 @@ pub(super) fn valid(p: &Path) -> bool {
 
 impl Deck {
     pub fn agent_available(&self, a: Agent) -> bool {
-        valid(self.agent_path(a)) && !self.data.agents.disabled.contains(&a)
+        a.valid_path(self.agent_path(a)) && !self.data.agents.disabled.contains(&a)
     }
     pub fn agent_picker(&mut self, ui: &mut Ui<'_>, w: f32) {
         let l = self.data.lang;
@@ -326,7 +328,7 @@ impl Deck {
                     {
                         continue;
                     }
-                    let ready = valid(self.agent_path(a));
+                    let ready = a.valid_path(self.agent_path(a));
                     let name = if !ready {
                         format!("{}   ·  {}", a.name(), l.t("unavailable"))
                     } else {
@@ -431,7 +433,7 @@ impl Deck {
         let available = if a.native() {
             !self.version.is_empty() || valid(&self.data.exe)
         } else {
-            valid(self.agent_path(a))
+            a.valid_path(self.agent_path(a))
         };
         let theme = ui.theme();
         let mut enabled = !self.data.agents.disabled.contains(&a);
@@ -498,7 +500,7 @@ impl Deck {
         let l = self.data.lang;
         let mut edit = self.editor_for(a);
         group(ui, l.t("backend_default_model"), |ui| {
-            if a.builtin_acp() {
+            if a.builtin_acp() || a == Agent::Pi {
                 edit.discovery.show(ui, self, a, &mut edit.model);
             }
             ui.row()
@@ -632,6 +634,7 @@ impl Deck {
             Agent::Jcode => "prefs-jcode-file",
             Agent::Antigravity => "prefs-agy-file",
             Agent::OpenCode => "prefs-oc-file",
+            Agent::Pi => "prefs-pi-file",
             Agent::Acp => "prefs-acp-file",
             Agent::CodeWhale => return,
         };
@@ -741,6 +744,9 @@ impl Deck {
                 }
             });
         });
+        if a == Agent::Pi {
+            ui.text(l.t("pi_help")).text_size(12).muted().w_fill();
+        }
         ui.text(l.t("agent_help"))
             .text_size(12)
             .line_height(18)
@@ -912,6 +918,7 @@ mod tests {
         for (agent, tag) in [
             (Agent::Antigravity, "prefs-antigravity"),
             (Agent::OpenCode, "prefs-opencode"),
+            (Agent::Pi, "prefs-pi"),
         ] {
             click_named(&mut ctx, &mut canvas, &mut app, &name(agent));
             for _ in 0..3 {
@@ -923,12 +930,17 @@ mod tests {
             assert!(!visible(&mut ctx, Lang::Zh.t("agent_args")));
             preview(&canvas, tag);
             click_control(&mut ctx, &mut canvas, &mut app, "manage");
-            assert!(visible(&mut ctx, Lang::Zh.t("mb_acp_test")));
+            assert_eq!(
+                visible(&mut ctx, Lang::Zh.t("mb_acp_test")),
+                agent != Agent::Pi
+            );
             assert!(visible(&mut ctx, Lang::Zh.t("backend_get_models")));
             assert!(visible(&mut ctx, Lang::Zh.t("route_test")));
             preview(
                 &canvas,
-                if agent == Agent::OpenCode {
+                if agent == Agent::Pi {
+                    "pi-models"
+                } else if agent == Agent::OpenCode {
                     "oc-models"
                 } else {
                     "agy-models"

@@ -153,7 +153,7 @@ impl Probe {
         {
             ui.text(l.t("multi_no_key")).text_size(13).w_fill();
         } else {
-            if !handshake && a.builtin_acp() && index == 0 {
+            if !handshake && (a.builtin_acp() || a == Agent::Pi) && index == 0 {
                 let models = deck.test_models(a);
                 if models.is_empty() {
                     ui.text_input(&mut self.model)
@@ -325,13 +325,13 @@ fn diagnose(
         exe,
         cwd: dir.path().into(),
         model,
-        temporary: private || matches!(a, Agent::Claude | Agent::Codex),
+        temporary: private || matches!(a, Agent::Claude | Agent::Codex | Agent::Pi),
         extra_dirs: vec![],
         lang: Lang::En,
         effort: None,
         session: None,
         provider: String::new(),
-        mode: if a == Agent::Jcode {
+        mode: if matches!(a, Agent::Jcode | Agent::Pi) {
             Mode::Chat
         } else {
             Mode::Read

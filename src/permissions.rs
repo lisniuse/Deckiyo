@@ -81,7 +81,14 @@ impl Deck {
             }
         };
         let hint = |mode: Mode| {
-            if mode == Mode::Read && backend.builtin_acp() {
+            if backend == Agent::Pi {
+                l.t(match mode {
+                    Mode::Read => "pi_read",
+                    Mode::Edit => "pi_edit",
+                    Mode::Yolo => "pi_full",
+                    Mode::Chat => "pi_chat",
+                })
+            } else if mode == Mode::Read && backend.builtin_acp() {
                 l.t("builtin_plan")
             } else if mode == Mode::Edit && backend == Agent::OpenCode {
                 l.t("opencode_build")
@@ -175,6 +182,8 @@ impl Deck {
             .alert_dialog("edit", l.t("mode_edit"))
             .description(l.t(if self.agent() == agents::Agent::Jcode {
                 "jc_edit"
+            } else if self.agent() == Agent::Pi {
+                "pi_edit"
             } else if self.agent().native() {
                 "edit_hint"
             } else {
@@ -193,6 +202,8 @@ impl Deck {
                 self.data.cwd.display(),
                 l.t(if self.agent() == agents::Agent::Jcode {
                     "jc_full"
+                } else if self.agent() == Agent::Pi {
+                    "pi_full"
                 } else if !self.agent().native() {
                     "agent_full"
                 } else {
@@ -208,7 +219,7 @@ impl Deck {
         }
         // Bind confirmation to the backend that opened it. The user may be
         // editing a different backend than the one serving the active chat.
-        for backend in [Agent::CodeWhale, Agent::Codex, Agent::Claude, Agent::Jcode] {
+        for backend in Agent::ALL {
             for mode in [Mode::Edit, Mode::Yolo] {
                 let full = mode == Mode::Yolo;
                 let key = ("permission-default", backend.short(), full);
@@ -232,6 +243,9 @@ impl Deck {
                         .t("backend_permission_scope")
                         .replace("{agent}", backend.name());
                     let risk = l.t(match (backend, full) {
+                        (Agent::Pi, false) => "pi_edit",
+                        (Agent::Pi, true) => "pi_full",
+                        (Agent::OpenCode, false) => "opencode_build",
                         (Agent::Jcode, false) => "jc_edit",
                         (Agent::Jcode, true) => "backend_permission_jcode_full",
                         (_, true) => "agent_full",

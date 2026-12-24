@@ -360,10 +360,15 @@ fn preview_rewind_before_a_confirmed_native_branch() {
         (
             Lang::En,
             "en",
-            "Add keyboard shortcuts to the reading list",
-            "/projects/reading-list",
+            "Add keyboard shortcuts to the map editor",
+            "/projects/atlas",
         ),
-        (Lang::Zh, "zh", "给阅读列表加上键盘快捷键", "/项目/阅读列表"),
+        (
+            Lang::Zh,
+            "zh",
+            "给地图编辑器加上键盘快捷键",
+            "/项目/地图编辑器",
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut a = sample(dir.path());
@@ -395,7 +400,7 @@ fn preview_rewind_before_a_confirmed_native_branch() {
         p.input.target.cwd = folder.into();
         p.method = Method::Codex;
         p.unavailable = None;
-        p.paths = vec!["src/shortcuts.rs".into(), "src/reading_list.rs".into()];
+        p.paths = vec!["src/shortcuts.rs".into(), "src/map_editor.rs".into()];
         for _ in 0..6 {
             ctx.frame(&mut canvas, &mut a);
         }

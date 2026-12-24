@@ -16,11 +16,13 @@
 
 Open a project, choose an agent in the composer and run independent conversations side by side. Deckiyo keeps the project tree, streaming replies and tool activity in one native window on Windows, macOS and Linux.
 
-![Dark chat showing a release checklist, collapsed activity, numbered code and average output speed](docs/screenshots/chat-en.png)
+![Pi chat showing how to prevent stale search results with a TypeScript request ID check](docs/screenshots/pi-chat-en.png)
+
+*This [Pi example](#set-up-pi) uses a fictional `studio/coder` model. All screenshots use sample conversations and projects.*
 
 ## Choose an agent
 
-Open **Settings → Agent backends** and choose an agent from the second sidebar. All seven pages group settings under **Chats**, **Executable and connection**, **Output and retries** and **Local service**. You can edit one agent while chatting with another. Changing the default backend affects new chats. Existing chats stay with their original agent.
+Open **Settings → Agent backends** and choose an agent from the second sidebar. Each backend groups its settings under **Chats**, **Executable and connection**, **Output and retries** and **Local service**. You can edit one agent while chatting with another. Changing the default backend affects new chats. Existing chats stay with their original agent.
 
 ![Per-agent preferences with CodeWhale selected](docs/screenshots/backends-en.png)
 
@@ -39,10 +41,6 @@ The sidebar and conversation search show only the active backend. Pins, project 
 
 Use the model button in the composer to search models or adjust reasoning effort. For Codex CLI, Claude Code and Jcode, Deckiyo checks CLI sign-in and API key status before listing models. Jcode lists a separate row for each provider of a model. Select a row to save both the model and its provider for this conversation. Hover to see the authentication method. In the Jcode picker, Deckiyo hides OpenCode Zen models marked `-free` and `big-pickle` because Zen restricts those models to the OpenCode client. Select a different model manually if a saved chat used one of them. Jcode provider detection checks Antigravity sign-in with the local CLI. If an older chat saved only a model ID with multiple providers, choose a row before sending. Custom ACP sessions supply their own available models. The list does not test billing, quotas or per-model access by sending prompts. The slider follows the levels reported by the CLI. Model and effort selections belong to the conversation.
 
-**[Pi](https://pi.dev/)** uses its own login, providers and model configuration. Select **Settings → Agent backends → Pi**. On Windows, use a native executable or the npm `pi.cmd` launcher. Deckiyo resolves the latter to Node and the installed Pi entry point. Use a release with the `agent_settled` RPC event (tested with 1.10.0). The model picker queries Pi for available models and reasoning levels without sending a prompt. Native history follows the current branch of each Pi JSONL session.
-
-Pi uses tool lists rather than an OS sandbox. Read mode can inspect files outside the workspace. Edit also permits writing outside it. Both disable shell commands, extensions and MCP. Chat disables all tools. Only full access enables Pi's configured tools, extensions and MCP servers, including Deckiyo's optional delivery tool. Project-local resources gated by trust are disabled. Temporary chats use `--no-session` and supply previous text from memory.
-
 **Antigravity CLI and OpenCode** use the CLI's own sign-in and provider settings. Install the CLI and sign in, then choose it under **Settings → Agent backends**. If detection fails, browse to the executable. The initial model list comes from `agy models` or `opencode models`. Deckiyo checks sign-in or configured providers, groups OpenCode models by provider and keeps a short-lived cache in memory. A disposable session requests reasoning options before your first message. The connected chat confirms its own supported settings. OpenCode uses IDs such as `provider/model`. Test the ACP connection to verify the handshake without sending a prompt.
 
 Set **Default permissions** separately for each built-in backend. A choice in the composer lasts until you leave that chat. Saved defaults, including full access (YOLO), survive restarts. Review [how permissions work](#permissions-and-local-data) before enabling it.
@@ -50,6 +48,26 @@ Set **Default permissions** separately for each built-in backend. A choice in th
 Image-only prompts keep their own turn in imported history. Imported images appear as a placeholder and count. Existing Deckiyo attachment links remain available.
 
 Open a conversation and expand the completed activity to inspect tool calls. Deckiyo reads details on demand from matching native records, including its own conversations when library import is off. If the original file is missing, previously saved summaries remain available. For Antigravity, OpenCode, Pi and custom ACP chats, Deckiyo saves bounded, redacted tool excerpts in local history for new calls.
+
+### Set up Pi
+
+Install [Pi](https://pi.dev/) and sign in through its CLI. Choose a version that emits the `agent_settled` RPC event. Deckiyo was tested with Pi 1.10.0. On Windows you can select the native executable or the npm `pi.cmd` launcher. Deckiyo resolves the launcher to Node and the Pi entry point.
+
+1. Open **Settings → Agent backends → Pi**. Check that Pi is detected and choose **Default permissions**.
+2. Open **Providers & models** and select **Load models**. Pick a model from the Pi catalog and select **Save**. Loading the list sends no prompt.
+3. To verify access, select **Test model**, check the selected model and confirm with **Run test**. This sends a short request from an empty folder. **It may incur charges** and Pi may keep a test session.
+
+| Pi settings | Model test confirmation |
+| --- | --- |
+| ![Pi detected with read-only access selected](docs/screenshots/pi-settings-en.png) | ![Pi model list and confirmation before sending a test request](docs/screenshots/pi-presets-en.png) |
+
+In a chat, select the model name beside **Send** to switch models or adjust reasoning effort. Pi supplies the available levels. Deckiyo saves your choices for that chat.
+
+![Pi model picker with four sample models and reasoning effort set to Medium](docs/screenshots/pi-model-en.png)
+
+Enable **Show native CLI history in the sidebar** to open the current branch of a Pi JSONL session and continue it. Temporary chats use `--no-session` and pass previous messages as text from memory.
+
+**File access depends on the tools Pi enables.** Pi provides no OS sandbox. Read-only access can read files outside the project, and edit access can also write there. Both modes disable shell commands, extensions and MCP. **Chat only** disables all tools. Full access enables the configured Pi tools, extensions, MCP servers and the optional Deckiyo delivery tool. Project resources that require trust stay disabled.
 
 ### Configure and test a backend
 
@@ -134,9 +152,13 @@ Choose the release file ending in the name above. Windows and Linux ARM64 builds
 
 Deckiyo ships as a single executable for each platform. The agent runs separately. This build was tested with CodeWhale `0.10.5`. Existing CodeWhale users can keep their configuration and credentials.
 
-![Light theme with recent chats grouped by project and the model selector beside Send](docs/screenshots/home-en.png)
+![Light theme with a project tree, recent chats and the model selector beside Send](docs/screenshots/home-en.png)
 
 ## Working with an agent
+
+Select **Worked for 12s** in this CodeWhale chat to see how the agent put together the release checklist.
+
+![Dark chat showing a release checklist, collapsed activity, numbered code and average output speed](docs/screenshots/chat-en.png)
 
 | Task | How to do it |
 | --- | --- |

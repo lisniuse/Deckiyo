@@ -358,6 +358,8 @@ fn workspace_screenshots() {
         let c = &mut a.data.chats[0];
         let t = &mut c.turns[0];
         t.model = "gpt-5.4".into();
+        t.trace.used = Some(15360);
+        t.trace.limit = Some(32768);
         if lang == Lang::En {
             c.title = "Review keyboard controls".into();
             t.prompt = "Review keyboard navigation".into();
@@ -499,7 +501,7 @@ fn inbox_failure_details_and_recovery_are_explicit() {
         a.data.dark = dark;
         a.data.lang = lang;
         let c = &mut a.data.chats[0];
-        a.data.cwd = PathBuf::from("Demo/workspace");
+        a.data.cwd = PathBuf::from("Demo/Atlas");
         c.cwd = a.data.cwd.clone();
         c.agent = Agent::CodeWhale;
         c.session = None;

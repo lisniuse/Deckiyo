@@ -1,4 +1,6 @@
 //! Provider-advertised models and effort levels, fetched without starting a turn.
+#[cfg(test)]
+mod guide;
 use super::*;
 use crate::{I, Ui, effort::Effort};
 use cpui::{Align, Side};

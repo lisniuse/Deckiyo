@@ -609,7 +609,7 @@ mod tests {
         app.data.agents.paths.insert(a, exe);
         let mut profile = Profile::default();
         let mut preset = Entry {
-            name: "Studio".into(),
+            name: "Atlas".into(),
             enabled: true,
             ..Default::default()
         };
@@ -665,7 +665,7 @@ mod tests {
         }
         preview(&canvas, "prefs-model-edit");
         assert_eq!(app.agents.configs[&a].batch, "demo-small\ndemo-large");
-        assert_eq!(app.agent_profile_summary(a), "Studio · demo-small");
+        assert_eq!(app.agent_profile_summary(a), "Atlas · demo-small");
     }
 
     #[test]

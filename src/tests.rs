@@ -1213,7 +1213,7 @@ fn deliverable_cards_and_context_menu() {
                 {"role":"user","content":[{"type":"text","text":if zh {"整理这周的项目动态，给我一份简报和一份数据表。"} else {"Prepare a weekly brief and a spreadsheet of project activity."}}]},
                 {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"present","input":{"files":["reports/weekly-brief.md","reports/projects.csv"]}}]},
                 {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"Presented 2 files.\n- reports/weekly-brief.md (14100 bytes, sha256 ...)\n- reports/projects.csv (8010 bytes, sha256 ...)"}]},
-                {"role":"assistant","content":[{"type":"text","text":if zh {"本周简报已整理好，涵盖 **12 个项目** 的版本变化与新增功能。详细数据已导出为 CSV，方便进一步筛选。"}else{"The brief covers new features and releases across **12 projects**. The CSV contains the underlying data for filtering."}}]}
+                {"role":"assistant","content":[{"type":"text","text":if zh {"简报汇总了 **8 个项目** 本周的更新。可以在 CSV 中按项目筛选。"}else{"The brief covers updates to **eight projects** this week. The CSV contains the underlying data for filtering."}}]}
             ]
         });
         fs::write(tmp.path().join("12345678.json"), snapshot.to_string()).unwrap();
@@ -1791,7 +1791,7 @@ fn readme_previews() {
         app.data.lang = lang;
         app.data.dark = true;
         app.data.night_theme = "ink".into();
-        app.data.cwd = PathBuf::from("Deckiyo");
+        app.data.cwd = PathBuf::from("Atlas");
         app.data.exe = "codewhale".into();
         app.version = "0.10.5".into();
         app.routes.active = "deepseek".into();
@@ -1800,19 +1800,19 @@ fn readme_previews() {
         app.configured_effort = Some(effort::Effort::High);
         let items = if zh {
             [
-                "整理发布检查清单",
-                "检查会话恢复逻辑",
-                "优化侧栏动画",
-                "配置开发环境",
-                "设计新的浅色主题",
+                "桌面端发布清单",
+                "验证离线恢复",
+                "检查键盘导航",
+                "导出项目笔记",
+                "地图配色方案",
             ]
         } else {
             [
-                "Release checklist",
-                "Review session recovery",
-                "Tune sidebar animation",
-                "Set up the workspace",
-                "Design a light theme",
+                "Release artifacts",
+                "Offline recovery",
+                "Keyboard navigation",
+                "Export project notes",
+                "Map color palette",
             ]
         };
         for (n, title) in items.iter().enumerate() {
@@ -1844,7 +1844,7 @@ fn readme_previews() {
                 external: false,
                 provider: "deepseek".into(),
                 session: None,
-                cwd: PathBuf::from(["Deckiyo", "Deckiyo", "Deckiyo", "CodeWhale", "Themes"][n]),
+                cwd: PathBuf::from(["Atlas", "Atlas", "Atlas", "Fieldnotes", "Compass"][n]),
                 title: (*title).into(),
                 turns: vec![state::Turn {
                     prompt: prompt.into(),
@@ -1859,7 +1859,7 @@ fn readme_previews() {
         }
         app.data.chats[0].local_pin = true;
         app.data.closed_folders.extend(
-            ["CodeWhale", "Themes"]
+            ["Fieldnotes", "Compass"]
                 .into_iter()
                 .map(|dir| history::identity(std::path::Path::new(dir))),
         );
@@ -1902,16 +1902,16 @@ fn readme_previews() {
         let prompts = if zh {
             [
                 "发布前如何验证重启后能继续之前的对话？",
-                "发布前检查一下折叠动画是否平滑。",
-                "本地调试要用发布版的配置吗？",
-                "浅色主题什么时候发布？",
+                "发布前检查一下键盘能否切换标签页。",
+                "能把发布说明导出成 Markdown 吗？",
+                "新版地图配色什么时候发布？",
             ]
         } else {
             [
                 "How do we test session recovery before release?",
-                "Review the sidebar animation for the next release.",
-                "Can I use release settings for local testing?",
-                "When will we release the new theme?",
+                "Check keyboard navigation before release.",
+                "Export the release notes to Markdown.",
+                "When will we release the new map colors?",
             ]
         };
         for (ch, prompt) in app.data.chats.iter_mut().skip(1).zip(prompts) {
@@ -1934,7 +1934,7 @@ fn readme_previews() {
         let mut t = chrome::chosen(&app.data, false).skin();
         t.motion = 0.;
         let mut ctx = Context::new(t);
-        let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
+        let mut canvas = Offscreen::new(1180., 860., 1.).unwrap();
         for _ in 0..4 {
             ctx.frame(&mut canvas, &mut app);
         }
@@ -1963,6 +1963,7 @@ fn readme_previews() {
             }
         }
         app.data.editors.clear();
+        let mut canvas = Offscreen::new(1180., 790., 1.).unwrap();
         ctx.input.push_shortcut(Shortcut::command(','));
         for _ in 0..4 {
             ctx.frame(&mut canvas, &mut app);
@@ -1988,7 +1989,7 @@ fn readme_previews() {
         preview(&canvas, &format!("guideupdates{suffix}"));
 
         // Use the settings search to show complete sections in both languages.
-        app.preview_output_settings(demo.path().join("config.toml"));
+        app.preview_output_settings(PathBuf::from("config.toml"));
         app.prefs.query = lang.t("output_group").into();
         for _ in 0..5 {
             ctx.frame(&mut canvas, &mut app);
@@ -2012,15 +2013,15 @@ fn readme_previews() {
         app.data.fonts = Default::default();
         app.data.dark = true;
         app.data.chats[1].title = if zh {
-            "预览本地文档"
+            "预览 Atlas 文档"
         } else {
-            "Preview documentation"
+            "Preview Atlas docs"
         }
         .into();
         app.data.chats[2].title = if zh {
-            "启动开发服务器"
+            "运行地图编辑器"
         } else {
-            "Start the dev server"
+            "Run the map editor"
         }
         .into();
         app.preview_background_jobs();

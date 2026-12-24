@@ -555,6 +555,7 @@ impl Deck {
         self.local_history = Some(thread::spawn(move || {
             let mut chats = read::<Vec<Chat>>(path)?;
             for chat in &mut chats {
+                crate::agents::pi::scope_legacy(chat);
                 for turn in &mut chat.turns {
                     if !chat.agent.native() {
                         turn.restore_calls(chat.agent);
@@ -972,7 +973,9 @@ impl Deck {
                 && !(self.workspaces.temporary(&c.cwd)
                     && matches!(
                         agent,
-                        crate::agents::Agent::Codex | crate::agents::Agent::Claude
+                        crate::agents::Agent::Codex
+                            | crate::agents::Agent::Claude
+                            | crate::agents::Agent::Pi
                     ))
                 && let Some((index, next)) = c
                     .turns
@@ -1044,7 +1047,9 @@ impl Deck {
         if temporary
             && matches!(
                 agent,
-                crate::agents::Agent::Claude | crate::agents::Agent::Codex
+                crate::agents::Agent::Claude
+                    | crate::agents::Agent::Codex
+                    | crate::agents::Agent::Pi
             )
             && !chat.turns.is_empty()
         {
@@ -1334,6 +1339,8 @@ impl Deck {
                         if !stopped
                             && turn.error.is_empty()
                             && chat.session.is_none()
+                            // Pi deliberately receives --no-session for temporary chats.
+                            && !(chat.agent==crate::agents::Agent::Pi && self.workspaces.temporary(&chat.cwd))
                             && !turn.answer.is_empty()
                         {
                             turn.error = self.data.lang.t("no_session").into();

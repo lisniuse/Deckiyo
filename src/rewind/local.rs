@@ -109,7 +109,7 @@ impl Deck {
         let selected = self.selected == Some(i);
         let new = change.session.as_deref();
         if let Some(id) = new
-            && (target.agent.raw(id).is_none()
+            && (target.agent.raw_in(&target.cwd, id).is_none()
                 || id.is_empty()
                 || self
                     .data

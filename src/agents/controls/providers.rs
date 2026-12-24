@@ -61,7 +61,7 @@ impl Entry {
                     && !id.contains(char::is_whitespace)
                     && !id.contains(':')
             }
-            Agent::Acp | Agent::Antigravity | Agent::OpenCode => !self.model.is_empty(),
+            Agent::Acp | Agent::Pi | Agent::Antigravity | Agent::OpenCode => !self.model.is_empty(),
             Agent::CodeWhale => false,
         }
     }
@@ -149,7 +149,7 @@ impl Deck {
         {
             models.push(id.clone());
         }
-        if a.builtin_acp()
+        if (a.builtin_acp() || a == Agent::Pi)
             && let Some(probe) = checks
         {
             models.extend(probe.checked_models(index, private));
@@ -200,7 +200,7 @@ impl Deck {
                     .placeholder(l.t("multi_name"))
                     .aria_label(l.t("mb_name"))
                     .w_fill();
-                if !a.managed_acp() {
+                if !a.managed_acp() && a != Agent::Pi {
                     let label = if a == Agent::Jcode {
                         "multi_provider_id"
                     } else {
@@ -279,7 +279,9 @@ impl Deck {
         let title = match a {
             Agent::Codex => format!("{} · {}", l.t("mb_presets"), l.t("protocol_responses")),
             Agent::Claude => format!("{} · {}", l.t("mb_presets"), l.t("protocol_messages")),
-            Agent::Acp | Agent::Antigravity | Agent::OpenCode => l.t("mb_acp_presets").to_string(),
+            Agent::Acp | Agent::Pi | Agent::Antigravity | Agent::OpenCode => {
+                l.t("mb_acp_presets").to_string()
+            }
             _ => l.t("mb_presets").to_string(),
         };
         let mut edit = None;
@@ -306,7 +308,7 @@ impl Deck {
         ui.text(l.t(match a {
             Agent::Jcode => "multi_jcode_provider",
             Agent::Acp => "multi_acp_provider",
-            Agent::Antigravity | Agent::OpenCode => "backend_own_providers",
+            Agent::Pi | Agent::Antigravity | Agent::OpenCode => "backend_own_providers",
             _ => "multi_provider_hint",
         }))
         .w_fill()

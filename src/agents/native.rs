@@ -5,6 +5,7 @@ use serde_json::Value as V;
 pub(super) fn config_home(agent: Agent) -> Option<PathBuf> {
     let home = env::home_dir()?;
     match agent {
+        Agent::Pi => history::home(agent),
         Agent::Antigravity => Some(home.join(".gemini/antigravity-cli")),
         Agent::OpenCode => Some(
             env::var_os("XDG_CONFIG_HOME")
@@ -20,6 +21,13 @@ pub(super) fn paths(a: Agent, cwd: &Path) -> Vec<PathBuf> {
     let Some(home) = config_home(a) else {
         return vec![];
     };
+    if a == Agent::Pi {
+        return vec![
+            home.join("models.json"),
+            home.join("settings.json"),
+            home.join("mcp.json"),
+        ];
+    }
     if a == Agent::Antigravity {
         return vec![
             home.join("settings.json"),
@@ -150,6 +158,9 @@ pub(super) fn routing(v: &V) -> Vec<String> {
                     | "gatewayurl"
                     | "llmgatewayurl"
                     | "modelprovider"
+                    | "defaultprovider"
+                    | "defaultmodel"
+                    | "sessiondir"
                     | "provider"
                     | "selectedtype"
                     | "authtype"

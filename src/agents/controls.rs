@@ -54,6 +54,9 @@ pub struct Panel {
 }
 fn skill_files(agent: Agent, cwd: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
+    if agent == Agent::Pi {
+        roots.push(cwd.join(".pi/skills"));
+    }
     if let Some(h) = history::home(agent) {
         roots.push(h.join("skills"))
     }
@@ -440,10 +443,11 @@ impl Deck {
         let help = match page {
             "skills" => "multi_skill_hint",
             "mcp" if a == Agent::Jcode => "multi_jcode_mcp",
+            "mcp" if a == Agent::Pi => "pi_mcp",
             _ => "multi_mcp_hint",
         };
         ui.text(l.t(help)).w_fill().muted().text_size(13);
-        if page == "mcp" && a.builtin_acp() {
+        if page == "mcp" && (a.builtin_acp() || a == Agent::Pi) {
             if ui
                 .button(l.t("backend_mcp_scan"))
                 .icon(I::Refresh)

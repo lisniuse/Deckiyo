@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/lisniuse/Deckiyo/releases/tag/v0.3.1) — 2026-12-24
+
+- Add Pi as a built-in backend via native RPC. Select available models and thinking levels, set permissions, test models and check the CLI version.
+- Import the active branch of Pi sessions, resume conversations and fork before a selected message. Keep sessions with the same Pi ID separate across workspaces.
+- Confirm provider changes before sending conversation history. Keep temporary Pi chats in memory across turns without reporting a missing session ID.
+- Support images, tool activity, follow-ups, context compaction and scheduled tasks in Pi. Full access also enables configured MCP services and optional file delivery.
+
 ## [0.3.0](https://github.com/lisniuse/Deckiyo/releases/tag/v0.3.0) — 2026-12-23
 
 - Add Antigravity CLI and OpenCode as built-in backends. Choose models, reasoning levels and permissions where supported, check CLI versions and inspect native MCP settings.

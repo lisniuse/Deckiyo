@@ -1,6 +1,6 @@
-"""Test built-in ACP backends with a temporary profile and a local model.
-Run python scripts/test-builtin-acp.py agy|opencode <absolute executable>.
-Antigravity only performs a handshake. OpenCode verifies local turns, native history, rewind and temporary storage.
+"""Test built-in ACP and Pi RPC backends with a temporary profile and a local model.
+Run python scripts/test-builtin-acp.py agy|opencode|pi <absolute executable>.
+Antigravity only performs a handshake. Pi and OpenCode verify local turns, native history, rewind and temporary storage.
 """
 import http.server
 import json
@@ -26,6 +26,14 @@ class Local(http.server.BaseHTTPRequestHandler):
         msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert msg["model"] == "local-test"
         raw = json.dumps(msg.get("messages"))
+        if "temporary-two" in raw:
+            self.server.temp_resumed = "temporary-one" in raw and "local-answer" in raw
+        if "ephemeral-message" in raw:
+            self.server.saw_image = "data:image/png;base64," in raw
+            self.server.no_tools = not msg.get("tools")
+        if "first-message" in raw:
+            tools = {item["function"]["name"] for item in msg.get("tools", [])}
+            self.server.safe_tools = "read" in tools and tools <= {"read", "grep", "find", "ls"}
         if "second-message" in raw and "first-message" in raw:
             self.server.resumed = True
         base = dict(id="chatcmpl_test", object="chat.completion.chunk", model="local-test", created=1)
@@ -40,8 +48,8 @@ class Local(http.server.BaseHTTPRequestHandler):
 
 def main():
     agent = sys.argv[1]
-    if agent not in ("agy", "opencode"):
-        raise ValueError("expected agy or opencode")
+    if agent not in ("agy", "opencode", "pi"):
+        raise ValueError("expected agy, opencode or pi")
     cli = Path(sys.argv[2]).resolve(strict=True)
     root = Path(__file__).resolve().parents[1]
     out = subprocess.check_output(
@@ -80,13 +88,27 @@ def main():
                 env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
                 (project / "opencode.json").write_text(json.dumps(config))
                 test = "agents::builtin_acp::history::tests::builtin_cli_loopback"
+                if agent == "pi":
+                    test = "agents::pi::tests::pi_cli_loopback"
+                    env.update(PI_CODING_AGENT_DIR=tmp, PI_SKIP_VERSION_CHECK="1", PI_OFFLINE="1")
+                    env["PATH"] = str(cli.parent) + os.pathsep + env["PATH"]
+                    server.safe_tools = server.no_tools = server.saw_image = False
+                    server.temp_resumed = False
+                    Path(tmp, "models.json").write_text(json.dumps({"providers": {"decktest": {
+                        "baseUrl": url, "api": "openai-completions", "apiKey": "offline-test",
+                        "models": [{"id": "local-test", "name": "Local", "reasoning": True, "input": ["text", "image"]}]}}}))
                 run = subprocess.run([executable, "--exact", test, "--ignored", "--nocapture"],
                                      cwd=project, env=env, timeout=120, capture_output=True)
                 print(agent, run.stdout.decode(errors="replace"))
                 if run.returncode or b"1 passed" not in run.stdout:
                     raise RuntimeError(run.stderr.decode(errors="replace"))
-                if agent == "opencode" and not server.resumed:
+                if agent != "agy" and not server.resumed:
                     raise RuntimeError("Missing context on the second turn")
+                if agent == "pi":
+                    assert server.safe_tools, "Read mode exposed unexpected tools"
+                    assert server.no_tools, "Chat mode exposed tools"
+                    assert server.saw_image, "Image not delivered"
+                    assert server.temp_resumed, "Temporary chat lost previous question or reply"
             finally:
                 server.shutdown()
 

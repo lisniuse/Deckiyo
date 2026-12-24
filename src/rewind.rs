@@ -133,6 +133,7 @@ enum Method {
     Claude(claude::Fork),
     Jcode,
     OpenCode,
+    Pi,
 }
 struct Plan {
     input: Input,
@@ -181,6 +182,16 @@ impl Input {
             Agent::Claude => {
                 claude::prepare(&t.cwd, sid, &self.expected, t.keep).map(Method::Claude)
             }
+            Agent::Pi => crate::agents::pi::branch(
+                &self.exe,
+                &t.cwd,
+                sid,
+                &self.expected,
+                t.keep,
+                false,
+                stop,
+            )
+            .map(|_| Method::Pi),
             Agent::OpenCode => {
                 opencode::verify(&self.exe, &t.cwd, sid, &self.expected, t.keep, stop)
                     .map(|_| Method::OpenCode)
@@ -291,6 +302,17 @@ impl Plan {
                 return Ok(change);
             }
             match &self.method {
+                Method::Pi => {
+                    change.session = Some(crate::agents::pi::branch(
+                        &input.exe,
+                        &t.cwd,
+                        id,
+                        &input.expected,
+                        t.keep,
+                        true,
+                        stop,
+                    )?)
+                }
                 Method::OpenCode => {
                     change.session = Some(opencode::rewind(
                         &input.exe,

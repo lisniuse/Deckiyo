@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 // Only these fields identify a destination. Never persist tokens, full native
 // configuration files, or a hash of credentials in Deckiyo preferences.
 fn routing_fields(agent: Agent, route: &str, text: &str) -> Option<Vec<String>> {
-    if agent.builtin_acp() {
+    if agent.builtin_acp() || agent == Agent::Pi {
         return native::document(text).map(|v| native::routing(&v));
     }
     if agent == Agent::Claude {
@@ -172,7 +172,7 @@ impl Deck {
         // Test fixtures must never consult the developer's actual CLI profile.
         let local = !cfg!(test)
             || env::var_os("DECKIYO_ISOLATED").as_deref() == Some(std::ffi::OsStr::new("1"));
-        if local && a.builtin_acp() {
+        if local && (a.builtin_acp() || a == Agent::Pi) {
             part(b"native-route-v1");
             for path in native::paths(a, cwd) {
                 if let Some(tag) = self.agents.destinations.fingerprint(a, endpoint, &path) {
@@ -196,6 +196,7 @@ impl Deck {
         }
         if local
             && (endpoint.is_empty() || a == Agent::Jcode)
+            && a != Agent::Pi
             && let Some(home) = history::home(a)
         {
             let file = home.join(if a == Agent::Claude {
@@ -217,6 +218,12 @@ impl Deck {
                     "CLAUDE_CODE_USE_FOUNDRY",
                 ],
                 Agent::Codex => &["OPENAI_BASE_URL"],
+                Agent::Pi => &[
+                    "PI_CODING_AGENT_DIR",
+                    "PI_CODING_AGENT_SESSION_DIR",
+                    "ANTHROPIC_BASE_URL",
+                    "OPENAI_BASE_URL",
+                ],
                 Agent::OpenCode => &[
                     "OPENCODE_CONFIG",
                     "OPENCODE_CONFIG_DIR",
@@ -320,12 +327,20 @@ impl Deck {
 
     pub(crate) fn provider_switch(&self, i: usize, model: &str) -> bool {
         let c = &self.data.chats[i];
-        c.agent == Agent::OpenCode
-            && c.turns
-                .last()
-                .and_then(|t| t.model.split_once('/'))
-                .zip(model.split_once('/'))
-                .is_some_and(|((old, _), (new, _))| old != new)
+        if !matches!(c.agent, Agent::OpenCode | Agent::Pi) {
+            return false;
+        }
+        let Some(last) = c.turns.last() else {
+            return false;
+        };
+        if model.is_empty() || model == last.model {
+            return false;
+        }
+        match (last.model.split_once('/'), model.split_once('/')) {
+            (Some((from, _)), Some((to, _))) if !from.is_empty() && !to.is_empty() => from != to,
+            // A bare Pi model ID can resolve to a different signed-in provider.
+            _ => c.agent == Agent::Pi,
+        }
     }
     pub(crate) fn origin_needs_confirmation(&self, after: &ProviderBinding) -> Option<Pending> {
         let i = self.selected?;
@@ -358,7 +373,7 @@ impl Deck {
             .map(|p| self.provider_binding_label(p))
             .unwrap_or_else(|| l.t("origin_unknown").into());
         let mut to = self.provider_binding_label(&target.after);
-        if target.after.agent == Agent::OpenCode {
+        if matches!(target.after.agent, Agent::OpenCode | Agent::Pi) {
             if let Some((name, _)) = target.model.split_once('/') {
                 to.push_str(&format!(" · {name}"));
             }
@@ -443,6 +458,40 @@ mod tests {
         assert!(app.origin_needs_confirmation(&origin).is_none());
         app.data.model = "two/small".into();
         assert!(app.origin_needs_confirmation(&origin).is_some());
+    }
+    #[test]
+    fn pi_requires_confirmation_before_sending_history_to_another_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Deck::new();
+        let mut thread = chat(Agent::Pi, dir.path());
+        thread.session = Some(Agent::Pi.session_key(dir.path(), "example"));
+        thread.turns[0].model = "one/small".into();
+        app.data.chats.push(thread);
+        app.switch(Some(0));
+        let origin = app.current_provider_binding(Agent::Pi);
+        app.remember_chat_origin(0, origin.clone());
+        app.data.model = "one/large".into();
+        assert!(app.origin_needs_confirmation(&origin).is_none());
+        for target in ["two/small", "small"] {
+            app.data.model = target.into();
+            assert_eq!(
+                app.origin_needs_confirmation(&origin).unwrap().model,
+                target
+            );
+            assert!(app.provider_switch(0, target));
+        }
+        app.data
+            .agents
+            .paths
+            .insert(Agent::Pi, std::env::current_exe().unwrap());
+        let origin = app.current_provider_binding(Agent::Pi);
+        app.remember_chat_origin(0, origin);
+        app.data.model = "two/small".into();
+        app.draft = "do not transmit".into();
+        app.send();
+        assert!(app.agents.pending_origin.is_some());
+        assert!(!app.any_running());
+        assert_eq!(app.draft, "do not transmit");
     }
     #[test]
     fn new_drafts_and_files_are_scoped_to_agent_and_directory() {

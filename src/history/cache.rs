@@ -180,7 +180,10 @@ impl Deck {
                         agent,
                         4,
                         &mut |id, path, meta, index| {
-                            let key = agent.key(id);
+                            let Some(key) = crate::agents::history::index_key(agent, id, path)
+                            else {
+                                return;
+                            };
                             if hidden.contains(&key)
                                 || (!imported.contains(&agent) && !owned.contains(&key))
                             {
@@ -196,12 +199,15 @@ impl Deck {
                             } else if let Some(mut chat) = crate::agents::history::parse_indexed(
                                 agent, id, path, meta, false, index,
                             ) {
+                                if chat.session.as_ref() != Some(&key) {
+                                    return;
+                                }
                                 chat.live.revision = Some(revision);
                                 chat.live.transcript = Some(path.into());
-                                chat.live.needs_details = chat
-                                    .turns
-                                    .iter()
-                                    .any(|t| !t.tools.is_empty() || !t.runtime_splits.is_empty());
+                                chat.live.needs_details = agent == Agent::Pi
+                                    || chat.turns.iter().any(|t| {
+                                        !t.tools.is_empty() || !t.runtime_splits.is_empty()
+                                    });
                                 batch.changed.push(chat);
                             } else if known.contains_key(&key) {
                                 batch.retained.insert(key);
@@ -428,9 +434,9 @@ impl Deck {
             rx,
         });
         let agent = chat.agent;
+        let cwd = chat.cwd.clone();
         if agent.builtin_acp() {
             let exe = self.agent_path(agent).to_owned();
-            let cwd = chat.cwd.clone();
             thread::spawn(move || {
                 let _ = tx.send(crate::agents::builtin_acp::history::load(
                     agent, &exe, &cwd, &session,
@@ -454,7 +460,14 @@ impl Deck {
                     .ok()
                     .filter(|m| Revision::from(m) == Some(revision))
                     .and_then(|m| {
-                        crate::agents::history::parse(agent, agent.raw(&session)?, &path, &m, true)
+                        crate::agents::history::parse(
+                            agent,
+                            agent.raw_in(&cwd, &session)?,
+                            &path,
+                            &m,
+                            true,
+                        )
+                        .filter(|chat| chat.session.as_ref() == Some(&session))
                     })
             }
             .filter(|_| {

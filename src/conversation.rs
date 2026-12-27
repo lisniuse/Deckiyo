@@ -176,6 +176,7 @@ impl Deck {
             "rewind-review",
             "studio",
             "chat-origin",
+            "handoff",
             "rename-chat",
             "attachment-preview",
             "directory",

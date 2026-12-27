@@ -919,6 +919,7 @@ pub(crate) fn groups(chats: &[Chat], projects: &[PathBuf], agent: Agent) -> Vec<
 #[derive(Default)]
 struct TreeEvent {
     pick: Option<usize>,
+    handoff: Option<u64>,
     action: Option<HistoryAction>,
     pin_chat: Option<usize>,
     pin_folder: Option<String>,
@@ -1121,6 +1122,14 @@ impl Deck {
             ui.context_menu(&resp).children(|ui| {
                 if pin_item(ui, l, pinned) {
                     event.pin_chat = Some(i);
+                }
+                if ui
+                    .menu_item(l.t("relay_title"))
+                    .icon(I::ArrowRight)
+                    .disabled(busy || chat.turns.is_empty())
+                    .clicked()
+                {
+                    event.handoff = Some(chat.live.id);
                 }
                 if ui
                     .menu_item(l.t("rename_chat"))
@@ -1514,7 +1523,9 @@ impl Deck {
         if event.refresh {
             self.sync_history();
         }
-        if let Some(action) = event.action {
+        if let Some(id) = event.handoff {
+            self.open_handoff(ui, id, false);
+        } else if let Some(action) = event.action {
             self.begin_history_action(ui, action);
         } else if let Some(i) = event.pick {
             self.switch(Some(i));

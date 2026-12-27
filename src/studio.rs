@@ -3,6 +3,7 @@ pub(crate) mod inbox;
 mod monitor;
 pub(crate) mod parts;
 mod queue;
+mod relay;
 mod review;
 mod team;
 #[cfg(test)]
@@ -46,6 +47,8 @@ pub(crate) struct Trace {
     pub(crate) steers: Vec<String>,
     children: BTreeMap<String, Vec<String>>,
     parent: Option<Link>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) transfer: bool,
     tag: String,
     previous: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -320,6 +323,7 @@ pub(crate) struct Studio {
     paths: Vec<PathBuf>,
     reviews: review::Review,
     team: team::Team,
+    handoff: Option<relay::Handoff>,
     stats: usize,
     inbox: inbox::Filters,
     settings: monitor::Metrics,

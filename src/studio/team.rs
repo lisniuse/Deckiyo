@@ -181,7 +181,7 @@ fn stamp(c: &Chat) -> String {
         })
         .unwrap_or_default()
 }
-fn linked(c: &Chat, parent: &Link) -> bool {
+pub(super) fn linked(c: &Chat, parent: &Link) -> bool {
     c.agent == parent.agent
         && match &parent.id {
             Some(id) => c.session.as_ref() == Some(id),
@@ -359,7 +359,7 @@ impl Deck {
         self.open_desk(ui, Page::Team);
         self.studio.selecting = Some(pos);
     }
-    fn anchor(&mut self, i: usize, pos: usize, team: bool) -> Link {
+    pub(super) fn anchor(&mut self, i: usize, pos: usize, team: bool) -> Link {
         let c = &mut self.data.chats[i];
         if c.turns[0].trace.tag.is_empty() {
             c.turns[0].trace.tag = format!("{}-{}", history::now(), c.live.id);

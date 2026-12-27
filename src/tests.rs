@@ -60,7 +60,12 @@ pub(crate) fn click_named(ctx: &mut Context, canvas: &mut Offscreen, app: &mut D
         &[Role::Button, Role::CheckBox, Role::Switch],
     );
 }
-fn click_menu_item(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, key: &'static str) {
+pub(crate) fn click_menu_item(
+    ctx: &mut Context,
+    canvas: &mut Offscreen,
+    app: &mut Deck,
+    key: &'static str,
+) {
     click_role(
         ctx,
         canvas,

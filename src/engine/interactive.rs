@@ -165,19 +165,26 @@ impl Output<'_> {
             && old != Some(status)
             && matches!(
                 name,
-                "write" | "edit" | "write_file" | "edit_file" | "apply_patch" | "delete_file"
+                "write"
+                    | "edit"
+                    | "write_file"
+                    | "edit_file"
+                    | "apply_patch"
+                    | "delete_file"
+                    | "file"
+                    | "delete"
+                    | "multiedit"
             )
             && meta["input_redacted"] != true
             && meta["response_redacted"] != true
         {
             // Use the structured call input for verification, never the result
             // text. Do not put private metadata in the displayed activity.
-            let input = if !meta["tool_input"].is_null() {
-                meta["tool_input"].to_string()
-            } else if status == Status::Running {
-                detail.to_owned()
-            } else {
-                String::new()
+            let input = match &meta["tool_input"] {
+                Value::String(raw) => raw.clone(),
+                Value::Null if status == Status::Running => detail.to_owned(),
+                Value::Null => String::new(),
+                value => value.to_string(),
             };
             c.observe(&Tool {
                 id: id.into(),
@@ -679,6 +686,41 @@ mod tests {
                 |event| !matches!(event,Event::Tool(ref t) if t.input.contains("local sample"))
             )
         );
+    }
+    #[test]
+    fn runtime_receipt_strings_and_replayed_edits_prove_only_visible_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let file = cwd.path().join("fixture.txt");
+        std::fs::write(&file, "before\n").unwrap();
+        let mut capture = crate::rewind::files::begin(dir.path(), cwd.path()).unwrap();
+        let (tx, _) = mpsc::channel();
+        let mut out = Output {
+            snapshot: Some(&mut capture),
+            ..Default::default()
+        };
+        let raw =
+            json!({"action":"edit","path":"fixture.txt","oldText":"before","newText":"after"})
+                .to_string();
+        let mut item = json!({"id":"call1","kind":"tool_call","status":"in_progress","detail":raw,
+            "metadata":{"tool_name":"file","tool_input":raw}});
+        out.item(&tx, &item, Lang::En);
+        std::fs::write(&file, "after\n").unwrap();
+        item["status"] = json!("completed");
+        item["detail"] = json!("ok");
+        out.item(&tx, &item, Lang::En);
+        out.item(&tx, &item, Lang::En);
+        std::fs::write(cwd.path().join("private.txt"), "excluded").unwrap();
+        out.item(&tx,&json!({"id":"call2","kind":"tool_call","status":"completed","metadata":{
+           "tool_name":"write","tool_input":json!({"path":"private.txt","content":"excluded"}).to_string(),
+           "input_redacted":true
+        }}),Lang::En);
+        drop(out);
+        let pair = crate::rewind::files::review(dir.path(), cwd.path(), capture.finish().unwrap())
+            .unwrap();
+        assert_eq!(pair.len(), 1);
+        assert_eq!(pair[0].before.as_deref(), Some("before\n"));
+        assert_eq!(pair[0].after.as_deref(), Some("after\n"));
     }
     #[test]
     fn compaction_tracks_live_items_across_snapshots_and_terminal_events() {

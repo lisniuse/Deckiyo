@@ -714,7 +714,14 @@ impl Capture {
             }
             let after = stamp(current.as_ref());
             if stamp(before.as_ref()) != after {
-                changes.insert(rel, Change { before, after });
+                changes.insert(
+                    rel,
+                    Change {
+                        before,
+                        after,
+                        preview: current,
+                    },
+                );
             }
         }
         let id = if changes.is_empty() {
@@ -731,6 +738,10 @@ impl Capture {
 struct Change {
     before: Option<Image>,
     after: Option<Stamp>,
+    // Historical diffs can outlive the current contents of a file. This copy
+    // is for display only. Restore still requires a fresh on-disk stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview: Option<Image>,
 }
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -741,13 +752,30 @@ struct Record {
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 
 fn persist(dir: &Path, root: &Path, changes: BTreeMap<PathBuf, Change>) -> Result<String> {
-    let data = serde_json::to_vec(&Record {
+    let mut record = Record {
         workspace: root.to_owned(),
         changes,
-    })
-    .map_err(|_| IO)?;
+    };
+    // Keep a large restore point even if the optional preview cannot fit.
+    let mut remaining = RECORD_LIMIT;
+    for change in record.changes.values_mut() {
+        if let Some(image) = &change.preview {
+            if image.text.len() > remaining {
+                change.preview = None;
+            } else {
+                remaining -= image.text.len();
+            }
+        }
+    }
+    let mut data = serde_json::to_vec(&record).map_err(|_| IO)?;
     if data.len() > RECORD_LIMIT {
-        return Err(IO);
+        for change in record.changes.values_mut() {
+            change.preview = None;
+        }
+        data = serde_json::to_vec(&record).map_err(|_| IO)?;
+        if data.len() > RECORD_LIMIT {
+            return Err(IO);
+        }
     }
     let _lock = STORE_LOCK.lock().map_err(|_| IO)?;
     let store = store(dir, true)?;
@@ -795,7 +823,7 @@ fn persist(dir: &Path, root: &Path, changes: BTreeMap<PathBuf, Change>) -> Resul
 
 // Fold oldest -> newest. A second edit must start exactly where the
 // preceding one ended, even when a different chat intervened between them.
-fn plan(dir: &Path, root: &Path, ids: &[String]) -> Result<BTreeMap<PathBuf, Change>> {
+fn records(dir: &Path, root: &Path, ids: &[String]) -> Result<BTreeMap<PathBuf, Change>> {
     if ids.is_empty() {
         return Err(MISSING);
     }
@@ -824,8 +852,10 @@ fn plan(dir: &Path, root: &Path, ids: &[String]) -> Result<BTreeMap<PathBuf, Cha
                         .starts_with(store.parent().ok_or(CONFLICT)?))
                 || change
                     .before
-                    .as_ref()
-                    .is_some_and(|i| !safe_text(&i.text) || i.mode > 0o777)
+                    .iter()
+                    .chain(&change.preview)
+                    .any(|i| !safe_text(&i.text) || i.mode > 0o777)
+                || change.preview.is_some() && stamp(change.preview.as_ref()) != change.after
             {
                 return Err(CONFLICT);
             }
@@ -834,6 +864,7 @@ fn plan(dir: &Path, root: &Path, ids: &[String]) -> Result<BTreeMap<PathBuf, Cha
                     return Err(CONFLICT);
                 }
                 prior.after = change.after;
+                prior.preview = change.preview;
             } else {
                 changes.insert(path, change);
             }
@@ -843,6 +874,11 @@ fn plan(dir: &Path, root: &Path, ids: &[String]) -> Result<BTreeMap<PathBuf, Cha
         }
     }
     changes.retain(|_, change| stamp(change.before.as_ref()) != change.after);
+    Ok(changes)
+}
+
+fn plan(dir: &Path, root: &Path, ids: &[String]) -> Result<BTreeMap<PathBuf, Change>> {
+    let changes = records(dir, root, ids)?;
     for (rel, change) in &changes {
         let current = read_image(&checked_path(root, rel)?)?;
         if stamp(current.as_ref()) != change.after {
@@ -860,31 +896,38 @@ pub(crate) fn preview(dir: &Path, cwd: &Path, ids: &[String]) -> Result<Vec<Path
     Ok(changes.into_keys().collect())
 }
 
-// The replacement is staged alongside the destination, so persist is a
-// same-volume atomic rename. Never clobber an unexpected new file.
 pub(crate) struct Pair {
     pub path: PathBuf,
-    pub before: String,
-    pub after: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 pub(crate) fn review(dir: &Path, cwd: &Path, id: String) -> Result<Vec<Pair>> {
     let root = real_dir(cwd)?;
-    let changes = plan(dir, &root, &[id])?;
+    let changes = records(dir, &root, &[id])?;
     changes
         .into_iter()
         .map(|(rel, c)| {
-            let after = read_image(&checked_path(&root, &rel)?)?;
-            if stamp(after.as_ref()) != c.after {
-                return Err(CONFLICT);
-            }
+            let after = match (c.preview, &c.after) {
+                (Some(image), _) => Some(image),
+                (None, None) => None,
+                // Older or oversized records only carry the final hash.
+                (None, Some(_)) => {
+                    let current = read_image(&checked_path(&root, &rel)?)?;
+                    if stamp(current.as_ref()) != c.after {
+                        return Err(CONFLICT);
+                    }
+                    current
+                }
+            };
             Ok(Pair {
                 path: rel,
-                before: c.before.map(|i| i.text).unwrap_or_default(),
-                after: after.map(|i| i.text).unwrap_or_default(),
+                before: c.before.map(|i| i.text),
+                after: after.map(|i| i.text),
             })
         })
         .collect()
 }
+// Stage replacements on the same volume. Never clobber an unexpected new file.
 fn install(
     root: &Path,
     rel: &Path,
@@ -1085,6 +1128,42 @@ mod tests {
     }
 
     #[test]
+    fn preview_preserves_a_turn_after_further_edits_without_granting_restore() {
+        let config = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let (dir, cwd) = (config.path(), work.path());
+        let id = write(dir, cwd, "source.txt", "first\n");
+        let later = write(dir, cwd, "source.txt", "after\n");
+        fs::write(cwd.join("source.txt"), "unsaved").unwrap();
+        let pair = review(dir, cwd, id.clone()).unwrap().remove(0);
+        assert!(pair.before.is_none());
+        assert_eq!(pair.after.as_deref(), Some("first\n"));
+        let pair = review(dir, cwd, later).unwrap().remove(0);
+        assert_eq!(pair.before.as_deref(), Some("first\n"));
+        assert_eq!(pair.after.as_deref(), Some("after\n"));
+        assert_eq!(preview(dir, cwd, &[id]).unwrap_err(), CONFLICT);
+        assert_eq!(
+            fs::read_to_string(cwd.join("source.txt")).unwrap(),
+            "unsaved"
+        );
+    }
+
+    #[test]
+    fn old_preview_with_only_a_stamp_fails_closed_on_drift() {
+        let config = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let (dir, cwd) = (config.path(), work.path());
+        let id = write(dir, cwd, "empty.txt", "");
+        let mut legacy = records(dir, &real_dir(cwd).unwrap(), &[id]).unwrap();
+        legacy.values_mut().next().unwrap().preview = None;
+        let legacy_id = persist(dir, &real_dir(cwd).unwrap(), legacy).unwrap();
+        let pair = review(dir, cwd, legacy_id.clone()).unwrap().remove(0);
+        assert_eq!(pair.after.as_deref(), Some(""));
+        fs::write(cwd.join("empty.txt"), "other").unwrap();
+        assert!(matches!(review(dir, cwd, legacy_id), Err(CONFLICT)));
+    }
+
+    #[test]
     fn user_edits_after_preview_and_between_turns_block_rewind() {
         let config = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
@@ -1260,6 +1339,7 @@ mod tests {
                     mode: 0,
                 }),
                 after: None,
+                preview: None,
             };
             newest = persist(dir, &root, BTreeMap::from([(PathBuf::from("a"), change)])).unwrap();
         }

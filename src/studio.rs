@@ -5,7 +5,7 @@ pub(crate) mod parts;
 mod queue;
 mod relay;
 pub(crate) use relay::{Failure, QuotaChange, QuotaWait, RecoveryCard};
-mod review;
+pub(crate) mod review;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -301,11 +301,12 @@ pub(crate) enum Page {
     Context,
     Stats,
     Review,
+    Pulls,
     Team,
     Tree,
 }
 impl Page {
-    const PAGES: [(Self, &'static str); 9] = [
+    const PAGES: [(Self, &'static str); 10] = [
         (Self::Inbox, "desk_inbox"),
         (Self::Queue, "desk_queue"),
         (Self::Find, "desk_find"),
@@ -313,6 +314,7 @@ impl Page {
         (Self::Context, "desk_context"),
         (Self::Stats, "desk_stats"),
         (Self::Review, "desk_review"),
+        (Self::Pulls, "desk_pulls"),
         (Self::Team, "desk_team"),
         (Self::Tree, "desk_tree"),
     ];
@@ -330,6 +332,8 @@ pub(crate) struct Studio {
     note: String,
     paths: Vec<PathBuf>,
     reviews: review::Review,
+    pulls: review::pulls::State,
+    pub(crate) cards: review::inline::Cards,
     team: team::Team,
     handoff: Option<relay::Handoff>,
     quota_confirm: Option<(u64, QuotaWait)>,

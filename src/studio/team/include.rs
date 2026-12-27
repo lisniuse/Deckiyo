@@ -255,6 +255,13 @@ mod tests {
         plan.entries[0].selected = true;
         fs::write(p.join("local/config.txt"), "edit").unwrap();
         assert_eq!(plan.prepare(p), Err(CHANGED));
+        let mut stale = Plan::scan(p).unwrap();
+        stale.entries[0].selected = true;
+        let rules = p.join(".worktreeinclude");
+        let archived = p.join(".worktreeinclude.previous");
+        fs::rename(&rules, &archived).unwrap();
+        assert_eq!(stale.prepare(p), Err("tree_include_missing"));
+        fs::rename(&archived, &rules).unwrap();
         let mut plan = Plan::scan(p).unwrap();
         plan.entries[0].selected = true;
         let data = plan.prepare(p).unwrap();
@@ -268,6 +275,40 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn linked_destination_directory_cannot_receive_secrets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("checkout");
+        let other = temp.path().join("outside");
+        let link = root.join("private");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&other).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        fs::write(root.join(".gitignore"), "private/\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        #[cfg(windows)]
+        {
+            // Junctions exercise the Windows reparse-point guard without
+            // needing an elevated token or enabling developer mode.
+            let result = std::process::Command::new("pwsh.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "New-Item -ItemType Junction -Path $env:CHECKOUT_LINK -Target $env:CHECKOUT_TARGET -ErrorAction Stop | Out-Null"])
+                .env("CHECKOUT_LINK", &link)
+                .env("CHECKOUT_TARGET", &other)
+                .output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let rel = Path::new("private/.env");
+        assert!(!ignored_destination(&root, rel));
+        assert_eq!(store(&root, rel, b"secret"), Err(INVALID));
+        assert!(!other.join(".env").exists());
+    }
     #[test]
     fn destination_must_ignore_every_selection_before_copying_any_file() {
         let temp = tempfile::tempdir().unwrap();

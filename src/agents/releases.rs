@@ -209,6 +209,9 @@ impl Releases {
             pending: Some(rx),
             ..Self::default()
         };
+        // OpenCode routes 1.x and 2.x through different package feeds.
+        // Reuse the version probe already needed for the local label.
+        let probe = std::sync::Arc::new(std::sync::OnceLock::new());
         for source in [Source::Installed, Source::Stable, Source::Latest] {
             match source {
                 Source::Installed if !a.valid_path(exe) => continue,
@@ -219,10 +222,12 @@ impl Releases {
             let path = exe.to_owned();
             let tx = tx.clone();
             let wake = wake.clone();
+            let probe = probe.clone();
             thread::spawn(move || {
+                let local = || probe.get_or_init(|| installed(a, &path)).clone();
                 let result = match source {
-                    Source::Installed => installed(a, &path),
-                    Source::Stable => super::maintenance::stable(a, &path),
+                    Source::Installed => local(),
+                    Source::Stable => super::maintenance::stable(a, &path, local),
                     Source::Latest => {
                         claude_channel("https://downloads.claude.ai/claude-code-releases/latest")
                     }

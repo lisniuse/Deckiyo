@@ -74,6 +74,12 @@ fn npm_requires_verified_location_and_installed_package_and_compatible_version()
         assert_eq!(grant.root, dir.path().canonicalize().unwrap());
         let request = slot.update(&grant).unwrap();
         assert_eq!(request.target, Version::new(1, 1, 0));
+        let plugin = path
+            .parent()
+            .unwrap()
+            .join(format!("foreign{}", env::consts::EXE_SUFFIX));
+        put(&plugin, &[]);
+        assert!(matches!(source::detect(a, &plugin), Origin::Managed(_)));
         let modules = dir.path().join(if cfg!(windows) {
             "node_modules"
         } else {

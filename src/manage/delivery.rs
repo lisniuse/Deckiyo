@@ -265,7 +265,11 @@ pub(crate) struct Target {
 impl Target {
     pub(crate) fn from_run(run: &V) -> Option<Self> {
         let thread = val(run, "thread_id");
-        if thread.is_empty() || run["status"] != "completed" {
+        if thread.is_empty()
+            || val(run, "turn_id").is_empty()
+            || val(run, "id").is_empty()
+            || run["status"] != "completed"
+        {
             return None;
         }
         Some(Self {
@@ -305,15 +309,24 @@ impl Entry {
     }
 }
 pub(super) fn classify(api: &Api, task: &V, runs: &mut V) {
-    for r in runs.as_array_mut().into_iter().flatten() {
-        let id = val(r, "thread_id");
+    classify_with(task, runs, |id| {
+        marker(api, id).is_some_and(|p| p.is_file())
+    });
+}
+fn classify_with(task: &V, runs: &mut V, dedicated: impl Fn(&str) -> bool) {
+    let Some(records) = runs.as_array_mut() else {
+        return;
+    };
+    records.retain(|r| {
+        r.is_object() && (r["automation_id"].is_null() || r["automation_id"] == task["id"])
+    });
+    for r in records {
+        // An old record may have no immutable dispatch. Never infer that a
+        // normal chat belongs exclusively to this job from its current settings
+        // or from the sidebar's abbreviated task record.
         let original = &r["dispatch"]["request"];
-        let separate = if original.is_object() {
-            val(original, "destination_thread_id").is_empty()
-        } else {
-            val(task, "destination_thread_id").is_empty()
-        };
-        r["_separate"] = json!(separate || marker(api, id).is_some_and(|p| p.is_file()));
+        let fresh = original.is_object() && val(original, "destination_thread_id").is_empty();
+        r["_separate"] = json!(fresh || dedicated(val(r, "thread_id")));
         r["automation_id"] = task["id"].clone();
     }
 }
@@ -321,6 +334,38 @@ pub(crate) struct Loaded {
     pub target: Target,
     pub chat: Chat,
     anchor: Option<(usize, String)>,
+}
+
+#[derive(PartialEq)]
+struct Location {
+    chat: Option<u64>,
+    cwd: PathBuf,
+    agent: crate::agents::Agent,
+    page: &'static str,
+    task: Option<(crate::agents::Agent, Option<String>)>,
+}
+impl Location {
+    fn current(a: &Deck) -> Self {
+        Self {
+            chat: a
+                .selected
+                .and_then(|idx| a.data.chats.get(idx))
+                .map(|c| c.live.id),
+            cwd: a.data.cwd.clone(),
+            agent: a.agent(),
+            page: a.hub.page,
+            task: (a.hub.page == TASKS).then(|| {
+                (
+                    a.agents.scheduler.backend,
+                    a.center.run_task.as_ref().map(|t| val(t, "id").to_owned()),
+                )
+            }),
+        }
+    }
+}
+pub(super) struct Opening {
+    location: Option<Location>,
+    rx: Receiver<Result<Loaded, String>>,
 }
 
 fn anchor(snap: &V, chat: &Chat, turn: &str) -> Option<(usize, String)> {
@@ -413,22 +458,39 @@ impl Deck {
         let wake = ui.waker();
         let l = self.data.lang;
         let (tx, rx) = mpsc::channel();
-        self.center.opening = Some(rx);
+        self.center.opening = Some(Opening {
+            location: Some(Location::current(self)),
+            rx,
+        });
         thread::spawn(move || {
             let _ = tx.send(checkpoint(&api, target, l));
             wake.wake();
         });
     }
     pub(super) fn finish_schedule_open(&mut self) {
-        let Some(rx) = &self.center.opening else {
+        let Some(request) = &self.center.opening else {
             return;
         };
-        let result = match rx.try_recv() {
+        let relevant = request
+            .location
+            .as_ref()
+            .is_some_and(|place| place == &Location::current(self));
+        let result = match request.rx.try_recv() {
             Ok(v) => v,
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                // The checkpoint can finish, but never take focus after a
+                // navigation, even if the user subsequently visits this page again.
+                if !relevant && let Some(pending) = &mut self.center.opening {
+                    pending.location = None;
+                }
+                return;
+            }
             Err(_) => Err(self.data.lang.t("task_open_error").into()),
         };
         self.center.opening = None;
+        if !relevant {
+            return;
+        }
         match result {
             Ok(loaded) => self.accept_schedule(loaded, true),
             Err(e) => self.notice = e,
@@ -552,7 +614,8 @@ impl Deck {
         self.data.chats[i].live.unread = !(open || foreground);
     }
     pub(crate) fn mark_schedule_seen(&mut self, i: usize) {
-        if !self.notifications.focused || self.desktop.hidden {
+        if !self.notifications.focused || self.desktop.hidden || !self.data.chats[i].agent.native()
+        {
             return;
         }
         let Some(sid) = self.data.chats[i].session.as_ref() else {
@@ -579,6 +642,72 @@ impl Deck {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    #[test]
+    fn a_legacy_run_cannot_claim_a_shared_chat_from_an_abbreviated_task() {
+        let task = json!({"id":"weekly", "name":"News"});
+        let mut records = json!([
+            {"automation_id":"weekly","thread_id":"thr_shared"},
+            {"thread_id":"thr_known"},
+            {"thread_id":"thr_other","automation_id":"another"},
+            {"thread_id":"thr_fixed","dispatch":{"request":{"destination_thread_id":"thr_fixed"}}},
+            {"thread_id":"thr_new","dispatch":{"request":{"prompt":"summary"}}}
+        ]);
+        classify_with(&task, &mut records, |id| id == "thr_known");
+        assert_eq!(rows(&records).len(), 4);
+        assert!(
+            rows(&records)
+                .iter()
+                .all(|r| r["automation_id"] == "weekly")
+        );
+        assert_eq!(records[0]["_separate"], false);
+        assert_eq!(records[1]["_separate"], true);
+        assert_eq!(records[2]["_separate"], false);
+        assert_eq!(records[3]["_separate"], true);
+        assert!(
+            Target::from_run(&json!({"thread_id":"thr_shared","status":"completed"})).is_none()
+        );
+    }
+    #[test]
+    fn a_late_schedule_response_cannot_steal_focus_from_another_chat_or_task() {
+        let mut a = Deck::new();
+        a.data.cwd = "Atlas".into();
+        a.data.chats = (0..2)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "cwd":"Atlas","title":format!("Chat {i}"),"turns":[]
+                }))
+                .unwrap()
+            })
+            .collect();
+        a.selected = Some(0);
+        let begin = |a: &mut Deck| {
+            let (tx, rx) = mpsc::channel();
+            a.center.opening = Some(Opening {
+                location: Some(Location::current(a)),
+                rx,
+            });
+            tx
+        };
+        let pending = begin(&mut a);
+        a.selected = Some(1);
+        a.finish_schedule_open();
+        a.selected = Some(0);
+        pending.send(Err("stale chat".into())).unwrap();
+        a.finish_schedule_open();
+        assert!(a.center.opening.is_none());
+        assert_ne!(a.notice, "stale chat");
+        a.hub.page = TASKS;
+        a.center.run_task = Some(json!({"id":"first"}));
+        let pending = begin(&mut a);
+        a.center.run_task = Some(json!({"id":"second"}));
+        pending.send(Err("stale task".into())).unwrap();
+        a.finish_schedule_open();
+        assert_ne!(a.notice, "stale task");
+        let pending = begin(&mut a);
+        pending.send(Err("current task".into())).unwrap();
+        a.finish_schedule_open();
+        assert_eq!(a.notice, "current task");
+    }
     #[test]
     fn initial_history_reads_one_thread_and_defers_unrelated_results() {
         let mut runs = json!([

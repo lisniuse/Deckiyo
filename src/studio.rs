@@ -340,7 +340,10 @@ pub(crate) struct Studio {
     note: String,
     paths: Vec<PathBuf>,
     reviews: review::Review,
+    review_owner: Option<review::Owner>,
+    review_drafts: BTreeMap<review::Owner, review::Review>,
     pulls: review::pulls::State,
+    pull_drafts: BTreeMap<PathBuf, review::pulls::State>,
     pub(crate) cards: review::inline::Cards,
     team: team::Team,
     handoff: Option<relay::Handoff>,
@@ -420,10 +423,7 @@ impl Deck {
         }
     }
     pub(crate) fn maintenance_busy(&self, path: &Path) -> bool {
-        self.studio
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.mutating && (w.cwd.starts_with(path) || path.starts_with(&w.cwd)))
+        self.studio.worker.as_ref().is_some_and(|w| w.busy(path))
     }
     pub(crate) fn studio_finish(&mut self) {
         self.flush_drafts();

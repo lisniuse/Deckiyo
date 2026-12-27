@@ -19,9 +19,17 @@ pub(super) fn git_with_index(
     cmd.current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_PAGER", "cat");
+    // check-ignore consumes filenames directly and rejects pathspec magic.
+    if args.first() == Some(&"check-ignore") {
+        cmd.env_remove("GIT_LITERAL_PATHSPECS");
+    } else {
+        cmd.env("GIT_LITERAL_PATHSPECS", "1");
+    }
     for key in [
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
         "GIT_DIR",
         "GIT_INDEX_FILE",
         "GIT_WORK_TREE",
@@ -86,6 +94,7 @@ pub(super) fn git_with_index(
     }
     Ok(bytes)
 }
+pub(super) type Owner = (Agent, PathBuf, Option<u64>);
 #[derive(Default)]
 pub(super) struct Review {
     pub cwd: PathBuf,
@@ -320,6 +329,9 @@ fn checkpoint_review(dir: &Path, cwd: &Path, id: String) -> Result<Review, &'sta
     })
 }
 impl Review {
+    fn dirty(&self) -> bool {
+        !self.notes.is_empty() || !self.text.is_empty()
+    }
     fn prompt(&self, l: Lang) -> String {
         let mut body = l.t("desk_review_prompt").to_owned();
         for (i, n) in self.notes.iter().enumerate() {
@@ -329,20 +341,44 @@ impl Review {
     }
 }
 impl Deck {
+    fn review_owner(&self) -> Owner {
+        (
+            self.agent(),
+            self.data.cwd.clone(),
+            self.current().map(|c| c.live.id),
+        )
+    }
+    fn focus_review(&mut self) {
+        let here = self.review_owner();
+        if self.studio.review_owner.as_ref() == Some(&here) {
+            return;
+        }
+        let previous = std::mem::take(&mut self.studio.reviews);
+        if let Some(owner) = self.studio.review_owner.take()
+            && previous.dirty()
+        {
+            self.studio.review_drafts.insert(owner, previous);
+        }
+        // Hold only unfinished drafts, and drop those from deleted sessions.
+        self.studio.review_drafts.retain(|(_, _, live), _| {
+            live.is_none_or(|id| self.data.chats.iter().any(|c| c.live.id == id))
+        });
+        self.studio.reviews = self.studio.review_drafts.remove(&here).unwrap_or_default();
+        self.studio.review_owner = Some(here);
+    }
     pub(crate) fn studio_review_turn(&mut self, idx: usize, ui: &mut Ui<'_>) {
         self.studio.selecting = Some(idx);
         self.open_desk(ui, Page::Review);
     }
     pub(super) fn review_changes(&mut self) {
+        self.focus_review();
         let checkpoint = self
             .studio
             .selecting
             .take()
             .and_then(|i| self.current()?.turns.get(i)?.checkpoint.clone())
             .filter(|id| id != "none");
-        if self.studio.reviews.cwd == self.data.cwd
-            && (!self.studio.reviews.notes.is_empty() || !self.studio.reviews.text.is_empty())
-        {
+        if self.studio.reviews.dirty() {
             self.studio.note = self.data.lang.t("desk_existing").into();
             return;
         }
@@ -360,6 +396,13 @@ impl Deck {
         });
     }
     pub(super) fn review_view(&mut self, ui: &mut Ui<'_>) {
+        if self.studio.review_owner.as_ref() != Some(&self.review_owner()) {
+            if self.studio.working() {
+                ui.spinner().size(14);
+                return;
+            }
+            self.review_changes();
+        }
         let l = self.data.lang;
         let t = ui.theme();
         let busy = self.studio.working();
@@ -584,6 +627,32 @@ fn open_file_comment_and_stage_for_feedback() {
     click_named(&mut ctx, &mut canvas, &mut a, &button);
     assert!(a.draft.contains("sample.rs:2") && a.draft.contains("extract the text"));
     assert!(a.current_run().is_none());
+}
+
+#[test]
+fn drafts_follow_the_chat_not_the_directory_or_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = super::tests::sample(dir.path());
+    let mut peer = super::tests::sample(dir.path()).data.chats.remove(0);
+    peer.session = Some(Agent::Codex.key("peer"));
+    a.data.chats.push(peer);
+    a.focus_review();
+    a.studio.reviews.text = "first draft".into();
+    a.selected = Some(1);
+    a.focus_review();
+    assert!(!a.studio.reviews.dirty());
+    a.studio.reviews.text = "second draft".into();
+    a.data.chats.swap(0, 1);
+    a.focus_review();
+    assert_eq!(a.studio.reviews.text, "first draft");
+    a.selected = Some(0);
+    a.focus_review();
+    assert_eq!(a.studio.reviews.text, "second draft");
+    a.data.chats.remove(1);
+    a.selected = None;
+    a.focus_review();
+    assert_eq!(a.studio.review_drafts.len(), 1);
+    assert!(!a.studio.reviews.dirty());
 }
 
 #[test]

@@ -9,9 +9,10 @@ pub(super) struct Team {
     branch: String,
     assign: BTreeMap<Agent, String>,
     ask: String,
-    pub(super) confirm: Option<(PathBuf, String, bool)>,
+    pub(super) confirm: Option<Change>,
     parent: Option<u64>,
 }
+#[derive(Clone)]
 pub(super) struct Tree {
     path: PathBuf,
     branch: String,
@@ -19,6 +20,35 @@ pub(super) struct Tree {
     changes: Option<usize>,
     here: bool,
     managed: bool,
+}
+pub(super) struct Change {
+    source: Tree,
+    target: Tree,
+    remove: bool,
+}
+impl Change {
+    fn matches(&self, cwd: &Path, profile: &Path) -> Result<(), &'static str> {
+        let mismatch = "desk_tree_changed";
+        let current = trees(cwd)?;
+        let same = |expected: &Tree| {
+            current.iter().any(|t| {
+                t.path == expected.path && t.branch == expected.branch && t.head == expected.head
+            })
+        };
+        // The same commit can be checked out under a different branch. Pin both
+        // refs as well as their commits, even when the user opens a subfolder.
+        if !same(&self.source)
+            || !same(&self.target)
+            || (!self.remove && self.target.branch.is_empty())
+            || !managed_dir(&self.source.path, profile)
+            || same_dir(&self.source.path, &self.target.path)
+            || !same_dir(&toplevel(cwd)?, &self.target.path)
+            || !same_dir(&toplevel(&self.source.path)?, &self.source.path)
+        {
+            return Err(mismatch);
+        }
+        Ok(())
+    }
 }
 fn trees(root: &Path) -> Result<Vec<Tree>, &'static str> {
     let data = git(root, &["worktree", "list", "--porcelain", "-z"])?;
@@ -54,6 +84,18 @@ pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
             .zip(b.canonicalize().ok())
             .is_some_and(|(a, b)| a == b)
 }
+fn toplevel(cwd: &Path) -> Result<PathBuf, &'static str> {
+    let bytes = git(cwd, &["rev-parse", "--show-toplevel"])?;
+    let root = PathBuf::from(
+        std::str::from_utf8(&bytes)
+            .map_err(|_| "desk_git_error")?
+            .trim_end_matches(['\r', '\n']),
+    );
+    if !root.is_absolute() {
+        return Err("desk_git_error");
+    }
+    Ok(root)
+}
 fn managed_dir(path: &Path, profile: &Path) -> bool {
     let parent = profile.join("worktrees");
     tools::plain_dir(path)
@@ -64,8 +106,9 @@ fn managed_dir(path: &Path, profile: &Path) -> bool {
 }
 fn tree_status(root: &Path, profile: &Path) -> Result<Vec<Tree>, &'static str> {
     let mut list = trees(root)?;
+    let checkout = toplevel(root)?;
     for tree in &mut list {
-        tree.here = same_dir(&tree.path, root);
+        tree.here = same_dir(&tree.path, &checkout);
         tree.managed = managed_dir(&tree.path, profile);
         if tree.path.is_dir() && tree.path.join(".git").exists() {
             tree.changes = git(
@@ -158,19 +201,13 @@ fn verify_content(path: &Path, id: &str, remove: bool) -> Result<(), &'static st
     }
     Ok(())
 }
-fn change(
-    cwd: &Path,
-    profile: &Path,
-    path: &Path,
-    head: &str,
-    remove: bool,
-) -> Result<Vec<Tree>, &'static str> {
-    let current = trees(cwd)?;
+fn change(cwd: &Path, profile: &Path, action: &Change) -> Result<Vec<Tree>, &'static str> {
     let mismatch = "desk_tree_changed";
-    let tree = current
-        .iter()
-        .find(|t| t.head == head && same_dir(&t.path, path))
-        .ok_or(mismatch)?;
+    action.matches(cwd, profile)?;
+    let tree = &action.source;
+    let path = &tree.path;
+    let head = tree.head.as_str();
+    let remove = action.remove;
     let mut status = vec![
         "status",
         "--porcelain",
@@ -182,11 +219,8 @@ fn change(
     }
     if !tree.branch.starts_with("deckiyo/")
         || !safe_branch(&tree.branch[8..])
-        || !managed_dir(path, profile)
-        || !managed_dir(&tree.path, profile)
         || !head.bytes().all(|b| b.is_ascii_hexdigit())
         || head.len() < 40
-        || same_dir(path, cwd)
         || !git(path, &status)?.is_empty()
     {
         return Err(mismatch);
@@ -195,17 +229,10 @@ fn change(
         git(cwd, &["merge-base", "--is-ancestor", head, "HEAD"]).map_err(|_| mismatch)?;
         verify_content(path, head, true)?;
         // Recheck ownership, checkout and branch after the potentially slow content scan.
-        if !managed_dir(path, profile)
-            || !trees(cwd)?
-                .iter()
-                .any(|t| t.branch == tree.branch && t.head == head && same_dir(&t.path, path))
-            || git(path, &["rev-parse", "--show-prefix"])?
-                .iter()
-                .any(|b| !b.is_ascii_whitespace())
-            || !git(path, &status)?.is_empty()
-        {
+        if !git(path, &status)?.is_empty() {
             return Err(mismatch);
         }
+        action.matches(cwd, profile)?;
         git(
             cwd,
             &["worktree", "remove", "--", path.to_str().ok_or(mismatch)?],
@@ -214,8 +241,9 @@ fn change(
         if !git(cwd, &["status", "--porcelain"])?.is_empty() {
             return Err(mismatch);
         }
-        verify_content(cwd, "HEAD", false)?;
+        verify_content(&action.target.path, &action.target.head, false)?;
         verify_content(path, head, false)?;
+        action.matches(cwd, profile)?;
         git(
             cwd,
             &[
@@ -259,6 +287,7 @@ fn parent(c: &Chat) -> Option<&Link> {
 impl Deck {
     pub(super) fn list_trees(&mut self) {
         self.studio.team.trees.clear();
+        self.studio.team.confirm = None;
         self.studio.team.include = None;
         let Some(profile) = self.file.clone() else {
             return;
@@ -306,16 +335,24 @@ impl Deck {
             plan.view(ui, l);
         }
         let mut change_now = None;
-        if let Some((path, _, remove)) = &team.confirm {
+        if let Some(action) = &team.confirm {
             let color = ui.theme().warning;
             ui.text(format!(
-                "{}\n{}",
-                l.t(if *remove {
+                "{}\n{}  ·  {}   →   {}  ·  {}\n{}",
+                l.t(if action.remove {
                     "desk_remove_warn"
                 } else {
                     "desk_merge_warn"
                 }),
-                path.display()
+                action.source.branch,
+                state::short(&action.source.head, 9),
+                if action.target.branch.is_empty() {
+                    l.t("desk_detached")
+                } else {
+                    &action.target.branch
+                },
+                state::short(&action.target.head, 9),
+                action.source.path.display()
             ))
             .w_fill()
             .text_color(color);
@@ -333,6 +370,7 @@ impl Deck {
                 }
             });
         }
+        let target = team.trees.iter().find(|t| t.here);
         for tree in &team.trees {
             let here = tree.here;
             let t = ui.theme();
@@ -372,16 +410,24 @@ impl Deck {
                         None => parts::badge(ui, I::Info, t.muted_foreground, l.t("desk_unknown")),
                     }
                     ui.spacer();
-                    if !here && tree.managed && tree.branch.starts_with("deckiyo/") {
+                    if !here
+                        && tree.managed
+                        && tree.branch.starts_with("deckiyo/")
+                        && let Some(target) = target
+                    {
                         for (key, remove) in [("desk_ff", false), ("desk_remove_tree", true)] {
                             if ui
                                 .button(l.t(key))
                                 .small()
                                 .outline()
-                                .disabled(busy)
+                                .disabled(busy || (!remove && target.branch.is_empty()))
                                 .clicked()
                             {
-                                team.confirm = Some((tree.path.clone(), tree.head.clone(), remove));
+                                team.confirm = Some(Change {
+                                    source: tree.clone(),
+                                    target: target.clone(),
+                                    remove,
+                                });
                             }
                         }
                     }
@@ -400,22 +446,10 @@ impl Deck {
         if let Some(path) = open {
             self.start_at(path);
             ui.close_dialog(ID);
-        } else if let Some((path, head, remove)) = change_now {
-            if self.data.chats.iter().any(|c| {
-                c.live.run.is_some()
-                    && (c.cwd.starts_with(&path)
-                        || path.starts_with(&c.cwd)
-                        || c.cwd
-                            .canonicalize()
-                            .ok()
-                            .zip(path.canonicalize().ok())
-                            .is_some_and(|(a, b)| a.starts_with(&b) || b.starts_with(&a)))
-            }) {
-                self.studio.note = l.t("rewind_files_busy").into();
-                return;
-            }
-            self.background(true, move |cwd, l| {
-                change(&cwd, &profile, &path, &head, remove)
+        } else if let Some(action) = change_now {
+            let roots = vec![action.source.path.clone(), action.target.path.clone()];
+            self.background_in(true, roots, move |cwd, l| {
+                change(&cwd, &profile, &action)
                     .map(Report::Trees)
                     .map_err(|k| l.t(k).into())
             });
@@ -827,15 +861,17 @@ fn worktree_create_review_merge_clean_and_remove() {
     commit(&root);
     assert!(create(&root, &base, "../unsafe").is_err());
     let branch = create(&root, &base, "isolated").unwrap();
-    let get_head = || {
-        trees(&root)
-            .unwrap()
-            .into_iter()
-            .find(|t| same_dir(&t.path, &branch))
-            .unwrap()
-            .head
+    let plan = |remove| {
+        let trees = trees(&root).unwrap();
+        let at = |p: &Path| trees.iter().find(|t| same_dir(&t.path, p)).unwrap().clone();
+        Change {
+            source: at(&branch),
+            target: at(&root),
+            remove,
+        }
     };
-    let old = get_head();
+    let old = plan(true);
+    let stale = plan(false);
     let fake = git(&root, &["rev-parse", "HEAD"]).unwrap();
     let id = std::str::from_utf8(&fake).unwrap().trim();
     git(
@@ -878,10 +914,7 @@ fn worktree_create_review_merge_clean_and_remove() {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(
-            change(&root, &base, listed, &old, true).err(),
-            Some("tree_hidden_edit")
-        );
+        assert_eq!(change(&root, &base, &old).err(), Some("tree_hidden_edit"));
         assert_eq!(
             fs::read_to_string(branch.join("demo.txt")).unwrap(),
             "other\n"
@@ -903,27 +936,108 @@ fn worktree_create_review_merge_clean_and_remove() {
             .changes,
         Some(1)
     );
-    assert!(change(&root, &base, &branch, &old, true).is_err());
+    assert!(change(&root, &base, &old).is_err());
     commit(&branch);
     fs::write(branch.join("settings.env"), "fixture").unwrap();
-    let head = get_head();
-    assert!(change(&root, &base, &branch, &old, false).is_err());
-    assert!(change(&root, &base, &branch, &head, true).is_err());
+    assert!(change(&root, &base, &stale).is_err());
+    let merge = plan(false);
+    let remove = plan(true);
+    assert!(change(&root, &base, &remove).is_err());
+    git(&root, &["checkout", "-b", "other-target"]).unwrap();
     assert_eq!(
-        change(&root, &base, &branch, &head, false).unwrap().len(),
-        2
+        change(&root, &base, &merge).err(),
+        Some("desk_tree_changed")
     );
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]).unwrap(), fake);
+    git(&root, &["checkout", "-"]).unwrap();
+    git(&branch, &["branch", "-m", "deckiyo/renamed"]).unwrap();
+    assert_eq!(
+        change(&root, &base, &merge).err(),
+        Some("desk_tree_changed")
+    );
+    git(&branch, &["branch", "-m", "deckiyo/isolated"]).unwrap();
+    git(&root, &["update-index", "--assume-unchanged", "demo.txt"]).unwrap();
+    fs::write(root.join("demo.txt"), "same!\n").unwrap();
+    assert_eq!(change(&root, &base, &merge).err(), Some("tree_hidden_edit"));
+    assert_eq!(fs::read(root.join("demo.txt")).unwrap(), b"same!\n");
+    git(
+        &root,
+        &["update-index", "--no-assume-unchanged", "demo.txt"],
+    )
+    .unwrap();
+    fs::write(root.join("demo.txt"), "first\n").unwrap();
+    let nested = root.join("subdirectory");
+    fs::create_dir(&nested).unwrap();
+    assert!(
+        tree_status(&nested, &base)
+            .unwrap()
+            .iter()
+            .any(|t| t.here && same_dir(&t.path, &root))
+    );
+    assert_eq!(change(&nested, &base, &merge).unwrap().len(), 2);
     assert_eq!(
         fs::read_to_string(root.join("demo.txt")).unwrap(),
         "second\n"
     );
-    assert!(change(&root, &base, listed, &head, true).is_err());
+    let fresh_remove = plan(true);
+    assert!(change(&root, &base, &fresh_remove).is_err());
     assert_eq!(
         fs::read_to_string(branch.join("settings.env")).unwrap(),
         "fixture"
     );
     fs::remove_file(branch.join("settings.env")).unwrap();
-    assert_eq!(change(&root, &base, listed, &head, true).unwrap().len(), 1);
+    assert_eq!(
+        change(&root, &base, &remove).err(),
+        Some("desk_tree_changed")
+    );
+    assert!(branch.exists());
+    assert_eq!(change(&root, &base, &fresh_remove).unwrap().len(), 1);
     assert!(!branch.exists());
     assert!(root.is_dir());
+}
+
+#[test]
+fn worktree_worker_reserves_both_roots_against_overlapping_chat_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = super::tests::sample(tmp.path());
+    let target = a.data.cwd.clone();
+    let source = tmp.path().join("other");
+    for p in [&source, &target] {
+        fs::create_dir_all(p.join("nested")).unwrap();
+        fs::create_dir_all(p.join("sibling")).unwrap();
+    }
+    a.data.cwd = target.join("nested");
+    let roots = vec![source.clone(), target.clone()];
+    let (job, _events, _) = crate::engine::Job::simulated();
+    a.data.chats[0].live.run = Some(crate::state::RunningTurn::new(job, None));
+    for p in [&source, &target] {
+        a.data.chats[0].cwd = p.join("sibling");
+        a.background_in(true, roots.clone(), |_, _| panic!("conflicting work"));
+        assert!(a.studio.worker.is_none());
+    }
+    a.data.chats[0].live.run = None;
+    a.background_in(true, roots, |_, _| Ok(Report::Trees(vec![])));
+    assert!(a.studio.worker.is_some());
+    for p in [&source, &target] {
+        assert!(a.maintenance_busy(p));
+        assert!(a.maintenance_busy(&p.join("sibling")));
+    }
+    assert!(a.maintenance_busy(tmp.path()));
+    assert!(a.maintenance_busy(&tmp.path().join("project/../other/sibling")));
+    assert!(!a.maintenance_busy(&tmp.path().join("unrelated")));
+    assert!(!a.maintenance_busy(&tmp.path().join("other-project")));
+    a.data.cwd = source.join("nested");
+    a.draft = "draft held while the checkout is in use".into();
+    a.send();
+    assert_eq!(a.notice, a.data.lang.t("rewind_files_busy"));
+    assert!(!a.draft.is_empty());
+    assert!(a.data.chats.iter().all(|c| c.live.run.is_none()));
+    let start = Instant::now();
+    while a.studio.working() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        a.poll_desk_worker();
+        thread::yield_now();
+    }
+    assert!(!a.maintenance_busy(&source));
+    assert!(!a.maintenance_busy(&target));
 }

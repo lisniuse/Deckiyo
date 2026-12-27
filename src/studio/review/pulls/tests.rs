@@ -285,6 +285,38 @@ fn creation_never_pushes_and_requires_matching_source_and_base() {
 }
 
 #[test]
+fn confirmed_write_clears_only_its_original_workspace_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = crate::studio::tests::sample(dir.path());
+    let fake = Mock::fixture();
+    let cwd = a.data.cwd.clone();
+    let other = dir.path().join("elsewhere");
+    fake.apply(&mut a, Task::Open(fake.who(), 42));
+    a.studio.pulls.draft.text = "submitted".into();
+    let write = Write::Submit(a.studio.pulls.draft.submission(&fake.detail()).unwrap());
+    a.studio.pulls.confirmation = Some(write.clone());
+    a.data.cwd = other.clone();
+    a.focus_pull_workspace();
+    assert!(a.studio.pulls.pull.is_none() && !a.studio.pulls.draft.dirty());
+    assert!(a.studio.pull_drafts[&cwd].confirmation.is_none());
+    a.studio.pulls.draft.text = "keep me".into();
+    a.accept_pull_event(Event {
+        cwd: cwd.clone(),
+        update: fake.run(Task::Write(write)).unwrap(),
+    });
+    assert!(a.studio.pulls.receipt.is_none());
+    assert_eq!(a.studio.pulls.draft.text, "keep me");
+    a.data.cwd = cwd;
+    a.focus_pull_workspace();
+    assert_eq!(a.studio.pulls.receipt.as_ref().unwrap().number, 42);
+    assert!(!a.studio.pulls.draft.dirty());
+    a.data.cwd = other;
+    a.focus_pull_workspace();
+    assert_eq!(a.studio.pulls.draft.text, "keep me");
+    assert_eq!(fake.writes.borrow().len(), 1);
+}
+
+#[test]
 fn localized_pull_desk_can_preview_an_action_without_sending() {
     use crate::tests::{click_control, click_named, preview};
     let fake = Mock::fixture();

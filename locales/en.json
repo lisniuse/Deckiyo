@@ -1292,5 +1292,15 @@
   "relay_reset_passed": "The reset time has passed. Review the conversation and continue manually.",
   "relay_reset_format": "%b %d, %Y %H:%M:%S",
   "relay_quota": "This model has reached its usage limit.",
-  "relay_supersede": "Sending will cancel the scheduled follow-up in the original chat."
+  "relay_supersede": "Sending will cancel the scheduled follow-up in the original chat.",
+  "relay_suggest": "Suggest a follow-up",
+  "relay_suggest_help": "Use the last reply, plan and tool status to suggest a draft locally. Selecting it fills the composer without sending.",
+  "relay_to_draft": "Use suggestion in draft",
+  "relay_dismiss": "Dismiss this suggestion",
+  "relay_suggest_failure": "Explain the blocked step and suggest a safe way to verify it.",
+  "relay_suggest_plan": "What is still missing from the plan, and how can I verify it?",
+  "relay_suggest_step": "Check what remains for {step} and how to verify it.",
+  "relay_suggest_delivery": "Compare the delivered files with the original request and list any gaps.",
+  "relay_suggest_review": "Review this change for regressions and missing tests.",
+  "relay_suggest_example": "Show a minimal example and a test for an edge case."
 }

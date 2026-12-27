@@ -1292,5 +1292,15 @@
   "relay_reset_passed": "重置时间已过，请核对会话后手动继续。",
   "relay_reset_format": "%Y年%m月%d日 %H:%M:%S",
   "relay_quota": "当前模型的可用额度已用尽。",
-  "relay_supersede": "发送后将取消原会话已预约的自动续接。"
+  "relay_supersede": "发送后将取消原会话已预约的自动续接。",
+  "relay_suggest": "建议下一步",
+  "relay_suggest_help": "根据最新回复、计划和工具状态，在本机生成下一步建议。点击只会填入输入框。",
+  "relay_to_draft": "将建议填入草稿",
+  "relay_dismiss": "忽略这条建议",
+  "relay_suggest_failure": "解释受阻步骤的原因，并给出安全的验证办法。",
+  "relay_suggest_plan": "计划里还有哪些步骤没完成，怎么验证？",
+  "relay_suggest_step": "核对「{step}」的剩余工作和验证方式。",
+  "relay_suggest_delivery": "对照原始需求检查交付物，并列出遗漏项。",
+  "relay_suggest_review": "检查本轮修改是否引入回归，以及还缺哪些测试。",
+  "relay_suggest_example": "给这段代码补一个最小示例和一个边界测试。"
 }

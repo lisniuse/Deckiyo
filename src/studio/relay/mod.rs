@@ -4,6 +4,7 @@ mod card;
 mod compose;
 mod failure;
 mod handoff;
+mod suggest;
 mod wait;
 
 pub(crate) use card::RecoveryCard;

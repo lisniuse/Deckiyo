@@ -73,6 +73,7 @@ pub(super) fn command(launcher: &Path, expected: &Version) -> Result<Command, &'
         .env_remove("ENV")
         .env_remove("MUSE_INTERNAL_UPDATE")
         .env_remove("MUSE_LAUNCHER_URL")
+        .env_remove("MUSE_INSTALL_DIR")
         .env("MUSE_LAUNCHER_INSTALL", "1")
         .env("MUSE_LOGIN", "0")
         .env("MUSE_CHANNEL", "muse-stable");

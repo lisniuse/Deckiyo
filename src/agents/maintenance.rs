@@ -402,8 +402,10 @@ impl Deck {
         self.agents.cli_updates.job = None;
         let label = match result {
             Ok(_) => {
-                self.agents.detect();
-                self.agents.picker = Default::default();
+                if !self.desktop.exiting {
+                    self.agents.detect();
+                    self.agents.picker = Default::default();
+                }
                 "cli_installed"
             }
             Err(reason) => reason,

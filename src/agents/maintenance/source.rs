@@ -399,11 +399,13 @@ pub(super) fn install(a: Agent, request: &RequestUpdate) -> Result<Version, &'st
     let path = &request.grant.path;
     let dir = tempfile::tempdir().map_err(|_| "cli_install_failed")?;
     let new = detect(a, path);
-    let old = releases::version(a, path).ok_or("cli_changed")?;
-    if old != request.local
-        || new.grant(a, path, &old).as_ref() != Some(&request.grant)
-        || !allowed(a, &old, &request.target)
+    if new.grant(a, path, &request.local).as_ref() != Some(&request.grant)
+        || !allowed(a, &request.local, &request.target)
     {
+        return Err("cli_changed");
+    }
+    let old = releases::version(a, path).ok_or("cli_changed")?;
+    if old != request.local {
         return Err("cli_changed");
     }
     if let Origin::Native { path, verb } = &new {

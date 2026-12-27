@@ -168,7 +168,60 @@ fn isolated_cli_lifecycle() {
     };
     assert_eq!(source::install(a, &request), Err("cli_changed"));
     request.target = Version::new(1, 1, 0);
-    assert_eq!(source::install(a, &request), Ok(request.target.clone()));
+    // Drive the same scheduler as the tray. A live CLI delays installation;
+    // cancellation and a changed selection must not leave a stale worker.
+    let mut app = Deck::new();
+    app.file = Some(base.join("profile"));
+    app.data.agents.paths.insert(a, path.clone());
+    app.data.agents.cli_updates.insert(
+        a,
+        Policy {
+            path: path.clone(),
+            install: Some(request.grant.clone()),
+        },
+    );
+    let queue = |app: &mut Deck| {
+        app.agents.cli_updates.slots.insert(
+            a,
+            Slot {
+                release: releases::Releases::fixture(
+                    a,
+                    &path,
+                    request.local.clone(),
+                    request.target.clone(),
+                ),
+                next: Some(Instant::now() + DAY),
+                automatic: true,
+                ..Default::default()
+            },
+        );
+    };
+    let wake = Waker::new(|| {});
+    let lease = Lease::using(a, &path).unwrap();
+    queue(&mut app);
+    app.tick_cli_updates(wake.clone());
+    assert!(!app.cli_updating());
+    assert!(app.agents.cli_updates.slots[&a].pending.is_some());
+    app.data.agents.paths.insert(a, base.join("alternate"));
+    app.tick_cli_updates(wake.clone());
+    assert!(app.agents.cli_updates.slots[&a].pending.is_none());
+    app.data.agents.paths.insert(a, path.clone());
+    queue(&mut app);
+    drop(lease);
+    app.tick_cli_updates(wake.clone());
+    assert!(app.cli_installing(a));
+    assert!(!app.agent_available(a));
+    assert!(app.any_running());
+    // Closing waits for confirmation but must not start another feed request.
+    app.desktop.exiting = true;
+    let start = Instant::now();
+    while app.cli_updating() && start.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(10));
+        app.tick_cli_updates(wake.clone());
+    }
+    assert!(!app.cli_updating());
+    assert_eq!(app.agents.cli_updates.slots[&a].note, Some("cli_installed"));
+    assert_eq!(releases::version(a, &path), Some(request.target.clone()));
     assert_eq!(source::install(a, &request), Err("cli_changed"));
 
     let muse = base.join(format!("muse{}", env::consts::EXE_SUFFIX));

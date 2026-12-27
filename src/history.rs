@@ -1640,6 +1640,7 @@ impl Deck {
                 self.data.agents.session_models.remove(sid);
                 self.data.agents.session_providers.remove(sid);
                 self.data.agents.session_origins.remove(sid);
+                self.data.quota_waits.remove(sid);
                 self.titles.remove(sid);
                 self.data.withdrawn.remove(sid);
                 if !self.data.hidden.contains(sid) {

@@ -103,7 +103,7 @@ impl Deck {
         }
     }
 
-    fn model_menu(&mut self, ui: &mut Ui<'_>, model: &cpui::Response) {
+    pub(crate) fn model_menu(&mut self, ui: &mut Ui<'_>, model: &cpui::Response) {
         let l = self.data.lang;
         let provider = self.effort_provider().to_owned();
         let mut manage = false;

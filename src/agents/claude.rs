@@ -176,6 +176,14 @@ impl Protocol for Claude {
                 }
             }
             "assistant" | "user" => {
+                if s(v, "type") == "assistant"
+                    && let Some(f) = crate::studio::Failure::claude(v)
+                {
+                    c.emit(Signal::Failure(f).event());
+                    if let Some(row) = v["api_error_params"].get("rate_limit_info") {
+                        c.emit(Signal::quota(row).event());
+                    }
+                }
                 for part in msg["content"].as_array().into_iter().flatten() {
                     match s(part, "type") {
                         "text"
@@ -234,7 +242,9 @@ impl Protocol for Claude {
                     c.emit(Event::Usage(self.input, self.output))
                 }
             }
-            "rate_limit_event" => c.emit(Signal::quota(&v["rate_limit_info"]).event()),
+            "rate_limit_event" if v["parent_tool_use_id"].is_null() => {
+                c.emit(Signal::quota(&v["rate_limit_info"]).event())
+            }
             "result" => {
                 if let Some(cost) = v["total_cost_usd"].as_f64() {
                     c.emit(Signal::Cost(cost).event());
@@ -255,6 +265,9 @@ impl Protocol for Claude {
                     );
                 }
                 if v["is_error"] == true || s(v, "subtype") != "success" {
+                    if let Some(f) = crate::studio::Failure::claude(v) {
+                        c.emit(Signal::Failure(f).event());
+                    }
                     return Err(v["errors"][0]
                         .as_str()
                         .or_else(|| v["result"].as_str())

@@ -205,6 +205,15 @@ impl Deck {
         self.action(ui, "prefs");
         self.show_backend_preferences(a);
     }
+    pub(crate) fn open_backend_models(&mut self, ui: &mut Ui<'_>) {
+        let agent = self.agent();
+        if agent.native() {
+            self.open_routes(ui);
+        } else {
+            self.agent_settings(ui, agent);
+            self.prefs.page = Page::Models;
+        }
+    }
     pub fn engine_settings(&mut self, ui: &mut Ui<'_>) {
         self.agent_settings(ui, Agent::CodeWhale);
     }

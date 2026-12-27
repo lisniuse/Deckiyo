@@ -23,7 +23,9 @@ impl Destination {
         let mut label = app.provider_binding_label(&binding);
         let mut models = vec![];
         if agent.native() {
-            models.extend(app.models.iter().cloned());
+            if app.routes.authenticated("") {
+                models.extend(app.routes.options("", &app.models).cloned());
+            }
             if !app.routes.active.is_empty() {
                 label = app.routes.active.clone();
             }
@@ -355,6 +357,15 @@ impl Deck {
         };
         let live = child.live.id;
         let index = self.data.chats.len();
+        // A confirmed handoff supersedes the previous one-shot continuation.
+        // Claim its cancellation on disk before starting another agent.
+        let prior = form
+            .session
+            .as_ref()
+            .and_then(|id| self.data.quota_waits.remove(id));
+        if prior.is_some() && !self.save_preferences() {
+            return Err(l.t("save_fail").into());
+        }
         self.data.chats.push(child);
         self.switch(Some(index));
         self.data.model = model;
@@ -364,6 +375,10 @@ impl Deck {
         if self.data.chats[0].live.id != live || self.current_run().is_none() {
             self.switch(Some(i));
             self.data.chats.pop();
+            if let (Some(id), Some(wait)) = (&form.session, prior) {
+                self.data.quota_waits.insert(id.clone(), wait);
+                self.save_preferences();
+            }
             (self.data.model, self.mode_override, self.effort) = previous;
             return Err(if self.notice.is_empty() {
                 l.t("relay_stale").to_owned()
@@ -499,6 +514,12 @@ impl Deck {
                         .w_fill();
                 }
                 form.editor(ui, l, chat, ((h - 423.) / 19.).clamp(4., 13.) as u32);
+                if self.quota_waiting(chat).is_some() {
+                    ui.text(l.t("relay_supersede"))
+                        .text_size(12)
+                        .text_color(t.warning)
+                        .w_fill();
+                }
                 if !form.error.is_empty() {
                     ui.text(&form.error)
                         .text_size(13)

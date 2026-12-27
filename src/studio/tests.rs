@@ -180,8 +180,11 @@ fn plans_are_structured_and_quota_is_not_fabricated() {
     let mut t = Turn::default();
     t.trace.observe(&Tool{name:"TodoWrite".into(),input:json!({"todos":[{"content":"one","status":"completed"},{"content":"two","status":"in_progress"}]}).to_string(),..Default::default()});
     assert_eq!(t.trace.plan, [("one".into(), 2), ("two".into(), 1)]);
-    assert_eq!(Signal::quota(&V::Null), Signal::Quota(vec![]));
-    let Signal::Quota(rows) =
+    assert_eq!(
+        Signal::quota(&V::Null),
+        Signal::Quota(vec![], Default::default())
+    );
+    let Signal::Quota(rows, _) =
         Signal::quota(&json!({"primary":{"usedPercent":46,"windowDurationMins":300}}))
     else {
         unreachable!()

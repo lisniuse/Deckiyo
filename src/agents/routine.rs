@@ -542,17 +542,6 @@ impl Deck {
             temporary: false,
             provider: plan.provider.clone(),
         };
-        let mut launch = self.agent_launch(agent, vec![]);
-        launch.profile.unattended = true;
-        let job = Job::start(
-            req,
-            launch,
-            None,
-            None,
-            self.desktop.waker.clone(),
-            None,
-            self.file.clone(),
-        );
         let idx = plan.chat.unwrap_or_else(|| {
             self.data.chats.push(Chat {
                 agent,
@@ -568,18 +557,7 @@ impl Deck {
             });
             self.data.chats.len() - 1
         });
-        let chat = &mut self.data.chats[idx];
-        chat.stamp = crate::history::now();
-        chat.external = false;
-        chat.live.run = Some(RunningTurn::new(job, None));
-        chat.turns.push(Turn {
-            prompt: r.prompt,
-            model: r.model,
-            mode: Mode::Read,
-            ..Default::default()
-        });
-        let id = chat.live.id;
-        self.remember_chat_origin(idx, plan.binding);
+        let id = self.start_unattended_turn(idx, req, plan.binding);
         let target = &mut self.data.agents.routines[i];
         target.session = plan.session;
         target.live = Some(id);
@@ -590,6 +568,39 @@ impl Deck {
         }
         self.search.invalidate();
         self.save();
+    }
+    pub(crate) fn start_unattended_turn(
+        &mut self,
+        idx: usize,
+        req: Request,
+        binding: ProviderBinding,
+    ) -> u64 {
+        let agent = self.data.chats[idx].agent;
+        let (prompt, model, effort) = (req.prompt.clone(), req.model.clone(), req.effort);
+        let mut launch = self.agent_launch(agent, vec![]);
+        launch.profile.unattended = true;
+        let job = Job::start(
+            req,
+            launch,
+            None,
+            None,
+            self.desktop.waker.clone(),
+            None,
+            self.file.clone(),
+        );
+        let chat = &mut self.data.chats[idx];
+        chat.stamp = crate::history::now();
+        chat.external = false;
+        chat.live.run = Some(RunningTurn::new(job, effort));
+        chat.turns.push(Turn {
+            prompt,
+            model,
+            mode: Mode::Read,
+            ..Default::default()
+        });
+        let id = chat.live.id;
+        self.remember_chat_origin(idx, binding);
+        id
     }
     fn local_source_label(&self, task: &Routine) -> String {
         let l = self.data.lang;

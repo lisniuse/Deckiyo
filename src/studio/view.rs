@@ -384,11 +384,11 @@ impl Deck {
         };
         let l = self.data.lang;
         let prompt = crate::attachments::user_text(t);
-        let reason = state::short(&t.error, 360);
+        let reason = l.t(crate::conversation::failure_key(t));
         let summary = state::short(&t.answer, 1400);
         let body = l
             .t("desk_continue_prompt")
-            .replace("{reason}", &reason)
+            .replace("{reason}", reason)
             .replace("{summary}", &summary)
             .replace("{prompt}", prompt);
         self.append_draft(&body);

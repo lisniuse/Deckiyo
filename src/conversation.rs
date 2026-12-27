@@ -47,52 +47,18 @@ pub(crate) fn cancelled(turn: &state::Turn) -> bool {
         .iter()
         .any(|lang| turn.error == lang.t("cancelled"))
 }
-fn failure_key(turn: &state::Turn) -> &'static str {
+pub(crate) fn failure_key(turn: &state::Turn) -> &'static str {
     if turn.accounting_failed() {
         return "cost_save_error";
     }
     if zen_client_error(&turn.error) {
         return "jc_zen_client_only";
     }
-    let message = state::short(&turn.error, 1024).to_ascii_lowercase();
-    for (key, clues) in [
-        (
-            "desk_error_auth",
-            [
-                "unauthorized",
-                "invalid api key",
-                "invalid_api_key",
-                "status: 401",
-            ],
-        ),
-        (
-            "desk_error_limit",
-            [
-                "rate limit",
-                "rate_limit",
-                "too many requests",
-                "status: 429",
-            ],
-        ),
-        (
-            "desk_error_timeout",
-            ["timed out", "timeout", "deadline exceeded", "time out"],
-        ),
-        (
-            "desk_error_offline",
-            [
-                "connection refused",
-                "connection reset",
-                "failed to connect",
-                "could not connect",
-            ],
-        ),
-    ] {
-        if clues.iter().any(|needle| message.contains(needle)) {
-            return key;
-        }
+    let failure = crate::studio::Failure::get(turn);
+    if failure == crate::studio::Failure::Quota && turn.trace.reset_time().is_some() {
+        return "relay_quota";
     }
-    "desk_error_generic"
+    failure.message()
 }
 
 pub(crate) fn turn_error(
@@ -177,6 +143,7 @@ impl Deck {
             "studio",
             "chat-origin",
             "handoff",
+            "quota-confirm",
             "rename-chat",
             "attachment-preview",
             "directory",
@@ -409,7 +376,10 @@ impl Deck {
         let t = ui.theme();
         let busy = self.current_run().is_some();
         let style = self.data.fonts.chat(l);
-        let chat = &mut self.data.chats[self.selected.unwrap()];
+        let index = self.selected.unwrap();
+        let mut recovery = crate::studio::RecoveryCard::new(self, index);
+        let chat = &mut self.data.chats[index];
+        let live = chat.live.id;
         if let Some(notice) = chat.history_notice(l, self.syncing.is_some()) {
             let retry = ui.column().w_fill().h(h).gap(10).p(22).children(|ui| {
                 if notice.loading {
@@ -586,7 +556,11 @@ impl Deck {
                                             activity::compaction(ui, l);
                                         }
                                         if !turn.error.is_empty() {
-                                            turn_error(ui, turn, chat.agent, l);
+                                            if !busy && idx + 1 == count && !cancelled(turn) {
+                                                recovery.draw(ui, turn, chat.agent, l, w);
+                                            } else {
+                                                turn_error(ui, turn, chat.agent, l);
+                                            }
                                         } else if !running
                                             && !turn.trace.jcode_bg_warning.is_empty()
                                         {
@@ -712,6 +686,7 @@ impl Deck {
             run.job.cancel();
             ui.request_repaint();
         }
+        recovery.dispatch(self, ui, live);
         if let Some((idx, kind)) = extra {
             match kind {
                 0 => self.quote_turn(idx),

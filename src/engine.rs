@@ -217,6 +217,7 @@ pub enum Event {
     ActualModel(String),
     AcpOptions(Box<crate::agents::Capabilities>),
     Child(u32),
+    ChildControl(crate::agents::children::Change),
     Interrupted(String, usize),
     Usage(u64, u64),
     Error(String),

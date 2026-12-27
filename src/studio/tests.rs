@@ -670,7 +670,18 @@ fn worker_rows_and_pending_counts_route_to_their_own_session() {
             .activity
             .append(crate::background::task(&id, label, status, output).unwrap());
     }
-    let (job, tx, _) = Job::simulated();
+    let (mut job, tx, parent_stop) = Job::simulated();
+    let (tx_req, rx_req) = std::sync::mpsc::channel();
+    job.replies = tx_req;
+    tx.send(Event::ChildControl(
+        crate::agents::children::Change::Register {
+            agent: Agent::Codex,
+            session: first.session.clone(),
+            key: "agent:0".into(),
+            ticket: 7,
+        },
+    ))
+    .unwrap();
     senders.push(tx);
     first.live.run = Some(RunningTurn::new(job, None));
     a.data.cwd = first.cwd.clone();
@@ -711,6 +722,14 @@ fn worker_rows_and_pending_counts_route_to_their_own_session() {
         ctx.frame(&mut canvas, &mut a);
     }
     preview(&canvas, "worker-detail");
+    click_control(&mut ctx, &mut canvas, &mut a, "child_stop");
+    assert!(rx_req.try_recv().is_err());
+    click_control(&mut ctx, &mut canvas, &mut a, "child_stop_yes");
+    assert!(matches!(
+        rx_req.try_recv(),
+        Ok(crate::questions::Reply::StopChild(7))
+    ));
+    assert!(!parent_stop.load(std::sync::atomic::Ordering::Relaxed));
     ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
     for _ in 0..6 {
         ctx.frame(&mut canvas, &mut a);

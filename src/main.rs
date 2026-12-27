@@ -539,6 +539,8 @@ impl App for Deck {
         }
         let modal = [
             "scheduled-approval",
+            "handoff",
+            "quota-confirm",
             "rewind",
             "rewind-review",
             "studio",

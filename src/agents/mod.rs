@@ -1,6 +1,7 @@
 //! Desktop/backend boundary. Only CodeWhale owns the shared scheduler.
 mod acp;
 pub(crate) mod builtin_acp;
+pub(crate) mod children;
 pub(crate) mod credentials;
 mod features;
 mod muse;

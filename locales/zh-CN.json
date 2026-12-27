@@ -1482,5 +1482,10 @@
   "runs_catch_up": "补跑",
   "runs_original_time": "原计划时间 {time}",
   "runs_legacy": "旧版只记录最近一次执行时间，可打开关联会话查看完整对话。",
-  "runs_more": "加载更早的记录（还剩 {n} 条）"
+  "runs_more": "加载更早的记录（还剩 {n} 条）",
+  "child_stop_failed": "后端未确认停止，请核对子任务状态后再试。",
+  "child_stop": "停止子任务",
+  "child_stop_ask": "确定停止这个子任务？主任务可继续运行，已写入的文件变更会保留。",
+  "child_stop_yes": "确认停止",
+  "child_stop_wait": "等待后端确认…"
 }

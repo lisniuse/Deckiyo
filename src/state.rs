@@ -57,6 +57,7 @@ impl Turn {
 // The receiver travels with its conversation even before CodeWhale assigns
 // a session ID. Moving a row to the top must never redirect a stream.
 pub struct RunningTurn {
+    pub(crate) children: crate::agents::children::Controls,
     pub files: Vec<Attachment>,
     pub original: Option<String>,
     pub job: Job,
@@ -72,6 +73,7 @@ impl RunningTurn {
     pub fn new(job: Job, effort: Option<crate::effort::Effort>) -> Self {
         Self {
             job,
+            children: Default::default(),
             pid: None,
             questions: vec![],
             started: Instant::now(),
@@ -1321,6 +1323,11 @@ impl Deck {
                         chat.session = Some(s);
                     }
                     Event::Child(pid) => run.pid = Some(pid),
+                    Event::ChildControl(change) => {
+                        if run.children.update(change) {
+                            self.notice = self.data.lang.t("child_stop_failed").into();
+                        }
+                    }
                     Event::Tool(mut call) => {
                         turn.trace.observe(&call);
                         if !chat.agent.native() {

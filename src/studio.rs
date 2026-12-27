@@ -444,6 +444,7 @@ impl Deck {
         self.studio.query.clear();
         self.studio.note.clear();
         self.studio.selected_task = None;
+        self.studio.inbox.confirm = None;
         if page != Page::Review {
             self.studio.selecting = None;
         }

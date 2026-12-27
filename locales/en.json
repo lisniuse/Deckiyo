@@ -1482,5 +1482,10 @@
   "runs_catch_up": "Catch-up",
   "runs_original_time": "Originally scheduled for {time}",
   "runs_legacy": "Earlier versions kept only the last run time. Open the linked chat for the full conversation.",
-  "runs_more": "Load older runs ({n} left)"
+  "runs_more": "Load older runs ({n} left)",
+  "child_stop_failed": "The agent did not confirm this stop. Check the child task before trying again.",
+  "child_stop": "Stop child task",
+  "child_stop_ask": "Stop this child task? The parent can continue. File changes will remain.",
+  "child_stop_yes": "Stop this task",
+  "child_stop_wait": "Waiting for confirmation…"
 }

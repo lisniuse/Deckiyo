@@ -10,6 +10,7 @@ pub(super) struct Filters {
     completed: BTreeSet<u64>,
     more: usize,
     notices: usize,
+    pub(super) confirm: Option<(u64, usize, usize, String)>,
 }
 fn toggle<T: Ord>(set: &mut BTreeSet<T>, key: T) {
     if !set.remove(&key) {
@@ -376,6 +377,8 @@ impl Deck {
             .clicked()
         {
             self.studio.selected_task = None;
+            self.studio.inbox.confirm = None;
+            return;
         }
         let Some((c, t, call)) = self
             .data
@@ -391,6 +394,10 @@ impl Deck {
             return;
         };
         let mut jump = false;
+        let mut stop = false;
+        let guard = (id, idx, j, call.id.clone());
+        let mut armed = self.studio.inbox.confirm.as_ref() == Some(&guard)
+            && crate::agents::children::can_stop_child(c, idx, j);
         parts::card(ui, |ui| {
             ui.row().w_fill().gap(9).items_center().children(|ui| {
                 ui.image(c.agent.icon(ui.theme().is_dark())).size(18, 18);
@@ -416,12 +423,42 @@ impl Deck {
                 .text_size(16)
                 .w_fill()
                 .selectable();
-            jump = ui
-                .button(l.t("desk_jump"))
-                .icon(I::ExternalLink)
-                .outline()
-                .small()
-                .clicked();
+            ui.row().w_fill().gap(7).items_center().children(|ui| {
+                jump = ui
+                    .button(l.t("desk_jump"))
+                    .icon(I::ExternalLink)
+                    .outline()
+                    .small()
+                    .clicked();
+                ui.spacer();
+                if crate::agents::children::child_stop_pending(c, idx, j) {
+                    ui.spinner().size(14);
+                    ui.text(l.t("child_stop_wait")).muted().text_size(12);
+                } else if !armed
+                    && crate::agents::children::can_stop_child(c, idx, j)
+                    && ui
+                        .button(l.t("child_stop"))
+                        .icon(I::Stop)
+                        .small()
+                        .outline()
+                        .clicked()
+                {
+                    armed = true
+                }
+            });
+            if armed {
+                let warning = ui.theme().warning;
+                ui.text(l.t("child_stop_ask"))
+                    .w_fill()
+                    .text_size(13)
+                    .text_color(warning);
+                ui.row().w_fill().gap(7).justify_end().children(|ui| {
+                    if ui.button(l.t("cancel")).ghost().small().clicked() {
+                        armed = false;
+                    }
+                    stop = ui.button(l.t("child_stop_yes")).danger().small().clicked();
+                });
+            }
         });
         if !call.input.is_empty() {
             let formatted = serde_json::from_str::<V>(&call.input)
@@ -458,6 +495,10 @@ impl Deck {
                 .font_medium();
                 ui.text(&call.output).w_fill().selectable().text_size(13);
             });
+        }
+        self.studio.inbox.confirm = (armed && !stop && !jump).then_some(guard);
+        if stop {
+            self.stop_child(id, idx, j);
         }
         if jump {
             self.visit_chat(id, Some(idx));

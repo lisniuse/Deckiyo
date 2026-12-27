@@ -3,6 +3,7 @@ use crate::manage::{runtime::Api, segment};
 pub(super) enum Report {
     Files(Vec<PathBuf>),
     Review(review::Review),
+    Pull(Box<review::pulls::Event>),
     Trees(Vec<team::Tree>),
     Created(PathBuf),
     Metrics(Vec<Signal>),
@@ -124,6 +125,7 @@ impl Deck {
         match result {
             Ok(Report::Files(paths)) if matches => self.studio.paths = paths,
             Ok(Report::Review(v)) if matches => self.studio.reviews = v,
+            Ok(Report::Pull(event)) => self.accept_pull_event(*event),
             Ok(Report::Trees(v)) if matches => self.studio.team.trees = v,
             Ok(Report::Created(p)) => {
                 self.studio.note = format!("{}  {}", l.t("desk_created"), p.display());

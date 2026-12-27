@@ -231,6 +231,10 @@ impl Review {
         let file = &self.files[active];
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             if icon(ui, I::ArrowLeft, l.t("desk_return")) {
+                if !self.text.trim().is_empty() {
+                    ui.toast(l.t("diff_unsaved"));
+                    return;
+                }
                 self.active = None;
                 self.selected = None;
                 self.tail = None;
@@ -296,7 +300,8 @@ impl Review {
                 .text_size(12);
         }
         let height = (ui.window_size().1 - if self.selected.is_some() { 395. } else { 308. })
-            .clamp(146., 408.);
+            .clamp(146., 408.)
+            .min(27. * file.lines.len() as f32);
         let shift = ui.input().shift;
         let anchor = self
             .selected

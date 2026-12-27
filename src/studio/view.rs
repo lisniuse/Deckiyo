@@ -38,6 +38,7 @@ fn symbol(p: Page) -> I {
         Page::Context => I::Cube,
         Page::Stats => I::Receipt,
         Page::Review => I::Code,
+        Page::Pulls => I::Link,
         Page::Team => I::SplitView,
         Page::Tree => I::Files,
     }
@@ -151,6 +152,7 @@ impl Deck {
                                 Page::Context => self.context_view(ui),
                                 Page::Stats => self.stats_view(ui),
                                 Page::Review => self.review_view(ui),
+                                Page::Pulls => self.pull_view(ui),
                                 Page::Tree => self.tree_view(ui),
                                 Page::Team => self.team_view(ui),
                             });

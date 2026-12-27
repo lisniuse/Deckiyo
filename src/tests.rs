@@ -1001,7 +1001,7 @@ fn chat_outline() {
     preview(&small, "outlinesmall");
 }
 
-fn drag(
+pub(crate) fn drag(
     ctx: &mut Context,
     canvas: &mut Offscreen,
     app: &mut Deck,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::{click, preview};
+use crate::tests::{click, drag, preview};
 use cpui::{Context, Offscreen};
 fn fixture(root: &std::path::Path, l: Lang) -> Deck {
     let mut a = Deck::new();
@@ -184,4 +184,93 @@ fn split_routes_input_and_attachments_to_the_active_job_only() {
             .all(|c| !c.live.run.as_ref().unwrap().job.stopping())
     );
     assert!(receivers.iter().all(|r| r.try_recv().is_err()));
+}
+
+#[test]
+fn drag_dividers_and_restore_resized_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    for stacked in [false, true] {
+        let mut a = fixture(tmp.path(), Lang::Zh);
+        a.switch(Some(0));
+        a.split_with(1, stacked);
+        let mut theme = crate::theme(false);
+        theme.motion = 0.;
+        let mut ctx = Context::new(theme);
+        let mut canvas = Offscreen::new(1440., 928., 1.).unwrap();
+        for _ in 0..6 {
+            ctx.frame(&mut canvas, &mut a);
+        }
+        let rect = ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .filter(|(_, node)| node.role() == cpui::accesskit::Role::Splitter)
+            .filter_map(|(_, node)| node.bounds())
+            .find(|r| r.x0 > 275. || r.y0 > 250.)
+            .expect("conversation divider");
+        let point = (
+            ((rect.x0 + rect.x1) / 2.) as f32,
+            ((rect.y0 + rect.y1) / 2.) as f32,
+        );
+        let dest = if stacked {
+            (point.0, point.1 + 78.)
+        } else {
+            (point.0 + 96., point.1)
+        };
+        drag(&mut ctx, &mut canvas, &mut a, point, dest);
+        assert!(
+            a.panes.ratio > 0.56 && a.panes.ratio < 0.61,
+            "ratio {}",
+            a.panes.ratio
+        );
+        assert_eq!(a.selected, Some(0));
+        a.save_layout();
+        let mut b = fixture(tmp.path(), Lang::Zh);
+        b.read_layout(tmp.path());
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut b);
+        }
+        assert!(b.panes.open());
+        assert_eq!(b.panes.stacked, stacked);
+        assert!((a.panes.ratio - b.panes.ratio).abs() < 0.001);
+    }
+}
+
+#[test]
+fn keys_cycle_matches_without_sending_draft() {
+    use cpui::Key;
+    use cpui::{Context, Offscreen, Shortcut};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut deck = fixture(tmp.path(), Lang::En);
+    deck.switch(Some(0));
+    deck.split_with(1, false);
+    deck.draft = "stay in composer".into();
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1150., 750., 1.).unwrap();
+    deck.data.chats[0].turns[0].prompt = "alpha alpha alpha".into();
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut deck);
+    }
+    ctx.input.push_shortcut(Shortcut::command('f'));
+    ctx.frame(&mut canvas, &mut deck);
+    ctx.input.text = "alpha".into();
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut deck);
+    }
+    assert_eq!(deck.data.chats[0].live.find.position().1, 3);
+    let enter = Shortcut::new(Key::Enter);
+    for (key, index) in [
+        (enter, 1),
+        (enter.shift(), 0),
+        (enter.shift(), 2),
+        (enter, 0),
+    ] {
+        ctx.input.push_shortcut(key);
+        ctx.frame(&mut canvas, &mut deck);
+        assert_eq!(deck.data.chats[0].live.find.position().0, index);
+        assert_eq!(deck.draft, "stay in composer");
+        assert!(!deck.any_running());
+    }
 }

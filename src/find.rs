@@ -258,6 +258,10 @@ impl Find {
     pub fn visible(&self) -> bool {
         self.open
     }
+    #[cfg(test)]
+    pub fn position(&self) -> (usize, usize) {
+        (self.current, self.hits.len())
+    }
     fn refresh(&mut self, turns: &[Turn]) -> bool {
         use std::hash::{Hash, Hasher};
         if self.query.trim().is_empty() {
@@ -330,8 +334,16 @@ impl Find {
             if self.focus {
                 ui.focus(&field)
             }
-            if field.focused() && ui.input().preedit.is_empty() && ui.take_key(Key::Enter) {
-                next = if ui.input().shift { -1 } else { 1 };
+            // Read modifiers from the key event before take_key removes it.
+            // Shift may already be released when this frame is painted.
+            if field.focused() && ui.input().preedit.is_empty() {
+                let backward = ui
+                    .input()
+                    .shortcuts
+                    .contains(&cpui::Shortcut::new(Key::Enter).shift());
+                if ui.take_key(Key::Enter) {
+                    next = if backward { -1 } else { 1 };
+                }
             }
             let changed = self.refresh(turns);
             self.focus = false;

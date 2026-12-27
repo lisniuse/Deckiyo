@@ -5,6 +5,7 @@ pub(super) enum Report {
     Review(review::Review),
     Trees(Vec<team::Tree>),
     Created(PathBuf),
+    Include(team::include::Plan),
     Metrics(Vec<Signal>),
     Balance(Vec<String>),
     Compacted(Vec<Signal>),
@@ -125,6 +126,7 @@ impl Deck {
             Ok(Report::Files(paths)) if matches => self.studio.paths = paths,
             Ok(Report::Review(v)) if matches => self.studio.reviews = v,
             Ok(Report::Trees(v)) if matches => self.studio.team.trees = v,
+            Ok(Report::Include(v)) if matches => self.studio.team.include = Some(v),
             Ok(Report::Created(p)) => {
                 self.studio.note = format!("{}  {}", l.t("desk_created"), p.display());
                 if matches {

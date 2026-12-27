@@ -1,8 +1,10 @@
 use super::*;
+pub(super) mod include;
 use super::{review::git, tools::Report};
 #[derive(Default)]
 pub(super) struct Team {
     pub trees: Vec<Tree>,
+    pub(super) include: Option<include::Plan>,
     folder: PathBuf,
     branch: String,
     assign: BTreeMap<Agent, String>,
@@ -45,7 +47,7 @@ fn trees(root: &Path) -> Result<Vec<Tree>, &'static str> {
 }
 // Git resolves temporary-directory aliases (including /var on macOS and
 // short Windows paths). Keep Git's original spelling when passing it back.
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b
         || a.canonicalize()
             .ok()
@@ -268,6 +270,7 @@ fn parent(c: &Chat) -> Option<&Link> {
 impl Deck {
     pub(super) fn list_trees(&mut self) {
         self.studio.team.trees.clear();
+        self.studio.team.include = None;
         let Some(profile) = self.file.clone() else {
             return;
         };
@@ -304,6 +307,15 @@ impl Deck {
                 .clicked();
             refresh = icon(ui, I::Refresh, l.t("desk_refresh"));
         });
+        let scan = ui
+            .button(l.t("tree_include_pick"))
+            .ghost()
+            .small()
+            .disabled(busy)
+            .clicked();
+        if let Some(plan) = &mut team.include {
+            plan.view(ui, l);
+        }
         let mut change_now = None;
         if let Some((path, _, remove)) = &team.confirm {
             let color = ui.theme().warning;
@@ -420,10 +432,14 @@ impl Deck {
             });
         } else if create_now {
             let name = team.branch.trim().to_owned();
-            self.background(true, move |cwd, l| {
-                create(&cwd, &profile, &name)
-                    .map(Report::Created)
-                    .map_err(|k| l.t(k).into())
+            let plan = team.include.take().unwrap_or_default();
+            self.background(true, move |cwd, l| plan.create(&cwd, &profile, &name, l));
+        } else if scan {
+            team.include = None;
+            self.background(false, |cwd, l| {
+                include::Plan::scan(&cwd)
+                    .map(Report::Include)
+                    .map_err(|key| l.t(key).into())
             });
         } else if refresh {
             self.list_trees();

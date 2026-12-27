@@ -1246,5 +1246,12 @@
   "opencode_build": "Use the CLI build mode and respond to its permission prompts.",
   "tree_check_failed": "Could not verify all files. The worktree was kept.",
   "tree_has_submodule": "This worktree contains submodules. Inspect their changes and remove the worktree manually when safe.",
-  "tree_hidden_edit": "A fresh comparison with HEAD found local files or hidden changes. The worktree was kept."
+  "tree_hidden_edit": "A fresh comparison with HEAD found local files or hidden changes. The worktree was kept.",
+  "tree_include_pick": "Choose ignored files from .worktreeinclude…",
+  "tree_include_failed": "Cannot safely read the selection. Use regular files only, up to 512 files and 32 MiB in total.",
+  "tree_include_changed": "Files changed after the preview. Review the selection again.",
+  "tree_include_missing": "Add .worktreeinclude at the repository root using .gitignore patterns.",
+  "tree_include_help": "Only checked files will be copied. They may contain secrets. Remove local copies manually before deleting the worktree.",
+  "tree_include_empty": "No ignored files matched the rules.",
+  "tree_include_partial": "Worktree created, but copying stopped. Check the new directory before use."
 }

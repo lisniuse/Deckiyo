@@ -1246,5 +1246,12 @@
   "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。",
   "tree_check_failed": "无法核实全部文件，已保留工作树。",
   "tree_has_submodule": "此工作树包含子模块。请先检查子模块的本地修改，确认安全后再手动移除工作树。",
-  "tree_hidden_edit": "重新与 HEAD 比较时发现本地文件或隐藏修改，已保留工作树。"
+  "tree_hidden_edit": "重新与 HEAD 比较时发现本地文件或隐藏修改，已保留工作树。",
+  "tree_include_pick": "选择 .worktreeinclude 匹配的文件…",
+  "tree_include_failed": "无法安全读取所选文件。仅支持普通文件，最多 512 个，合计不超过 32 MiB。",
+  "tree_include_changed": "预览后文件发生变化，请重新选择。",
+  "tree_include_missing": "请在仓库根目录添加 .worktreeinclude，使用 .gitignore 规则指定文件。",
+  "tree_include_help": "只复制勾选的文件，文件可能包含密钥。移除工作树前请手动清理这些副本。",
+  "tree_include_empty": "没有符合规则的 Git 忽略文件。",
+  "tree_include_partial": "工作树已创建，复制未完成。请检查新目录后再使用。"
 }

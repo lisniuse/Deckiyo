@@ -89,7 +89,12 @@ fn main() {
                     effort = true;
                     reply(5, &options("ultra"));
                 } else if line.contains("session/prompt") {
-                    assert!(!discovery && confirmed && effort);
+                    assert!(confirmed);
+                    if discovery {
+                        assert!(line.contains("Reply with OK only."));
+                    } else {
+                        assert!(effort);
+                    }
                     if line.contains("/compact") {
                         update(
                             r#"{"sessionUpdate":"tool_call","toolCallId":"cmp","status":"in_progress","_meta":{"dev.muse":{"compaction":{}}}}"#,

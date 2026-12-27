@@ -232,7 +232,7 @@ fn isolated_cli_lifecycle() {
 
     let muse = base.join(format!("muse{}", env::consts::EXE_SUFFIX));
     fs::copy(&mock, &muse).unwrap();
-    let options = builtin_acp::history::options(Agent::Muse, &muse, base, "").unwrap();
+    let options = builtin_acp::history::options(Agent::Muse, &muse, base, "", "").unwrap();
     assert_eq!(options.model, "fixture/code");
     assert_eq!(options.models, ["fixture/code"]);
     assert_eq!(options.levels, ["low", "medium", "ultra"]);

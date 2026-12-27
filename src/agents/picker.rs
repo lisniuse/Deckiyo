@@ -73,6 +73,22 @@ fn valid_model(s: &str) -> bool {
 }
 
 impl Catalog {
+    fn jcode_route<'a>(&'a self, model: &str, provider: &str) -> Option<&'a str> {
+        if !valid_model(model) || !self.models.iter().any(|id| id == model) {
+            return None;
+        }
+        let routes = self.sources.get(model)?;
+        let route = if provider.is_empty() {
+            let [only] = routes.as_slice() else {
+                return None;
+            };
+            only
+        } else {
+            routes.iter().find(|row| row.id == provider)?
+        };
+        (!credentials::zen_client_only(&route.id, model)).then_some(&route.id)
+    }
+
     fn parse(report: Value) -> Option<Self> {
         let selected = report["selected_model"].as_str()?.trim();
         if !valid_model(selected) {
@@ -518,7 +534,7 @@ impl Query {
             return Some(catalog);
         }
         if let Some(caps) =
-            builtin_acp::history::options(self.agent, &self.path, &self.cwd, &self.model)
+            builtin_acp::history::options(self.agent, &self.path, &self.cwd, &self.model, "")
         {
             if self.agent == Agent::Antigravity && !caps.models.is_empty() {
                 let mut distinct = std::collections::BTreeSet::new();
@@ -550,7 +566,7 @@ impl Query {
         let _lease = maintenance::Lease::using(self.agent, &self.path)?;
         if self.agent == Agent::Muse {
             let caps =
-                builtin_acp::history::options(self.agent, &self.path, &self.cwd, &self.model)?;
+                builtin_acp::history::options(self.agent, &self.path, &self.cwd, &self.model, "")?;
             let mut catalog = Catalog::default();
             for model in caps.models {
                 if valid_model(&model) && !catalog.models.contains(&model) {
@@ -646,6 +662,7 @@ impl Query {
             })
             .filter_map(|r| r["model"].as_str().map(str::to_owned))
             .collect::<std::collections::HashSet<_>>();
+        let mut reported = report["available_efforts"].is_array();
         let mut sources = credentials.filter(&mut report);
         let mut catalog = Catalog::parse(report)?;
         if !self.provider.is_empty() {
@@ -671,13 +688,13 @@ impl Query {
         }
         // An explicit --provider narrows Jcode's entire catalog. Query only
         // the effort metadata on that route, retaining the other providers.
+        catalog.sources = sources;
         let selected_provider = if self.legacy_selection {
-            match sources.get(&self.model).map(Vec::as_slice) {
+            match catalog.sources.get(&self.model).map(Vec::as_slice) {
                 Some([only]) => &only.id,
                 _ => {
                     catalog.levels.clear();
                     catalog.current = None;
-                    catalog.sources = sources;
                     return Some(catalog);
                 }
             }
@@ -690,16 +707,48 @@ impl Query {
         } else if !selected_provider.is_empty() && base_model.is_empty() && !self.model.is_empty() {
             catalog.levels.clear();
             catalog.current = None;
-            if let Some(detail) = self
-                .jcode_json(&args, selected_provider, &self.model)
-                .and_then(Catalog::parse)
-                && detail.selected == self.model
+            // Older Jcode builds omit effort fields on every route. Avoid
+            // another full provider refresh before their private ACP probe.
+            if reported
+                && let Some(route) = catalog.jcode_route(&self.model, selected_provider)
+                && let Some(detail) = self.jcode_json(&args, route, &self.model)
+                && detail["selected_model"] == self.model
             {
-                catalog.levels = detail.levels;
-                catalog.current = detail.current;
+                reported = detail["available_efforts"].is_array();
+                if let Some(detail) = Catalog::parse(detail) {
+                    catalog.selected = detail.selected;
+                    catalog.levels = detail.levels;
+                    catalog.current = detail.current;
+                }
             }
         }
-        catalog.sources = sources;
+        if !reported {
+            let model = if self.model.is_empty() {
+                &catalog.selected
+            } else {
+                &self.model
+            };
+            let provider = if selected_provider.is_empty() {
+                &self.provider
+            } else {
+                selected_provider
+            };
+            if let Some(route) = catalog.jcode_route(model, provider)
+                && let Some(caps) =
+                    builtin_acp::history::options(self.agent, &self.path, &self.cwd, model, route)
+                && caps.reported_options
+                && caps.model == *model
+            {
+                catalog.selected = caps.model;
+                catalog.levels = caps
+                    .levels
+                    .iter()
+                    .filter_map(|s| Effort::agent_parse(s))
+                    .collect();
+                catalog.current = Effort::agent_parse(&caps.effort)
+                    .filter(|level| catalog.levels.contains(level));
+            }
+        }
         Some(catalog)
     }
 
@@ -1398,6 +1447,7 @@ pub(super) fn check_private_profile(exe: &Path, cwd: &Path) {
     };
     let catalog = query.fetch().expect("temporary named profile catalog");
     assert!(catalog.models.iter().any(|id| id == "claude-opus-4-6"));
+    assert!(catalog.levels.contains(&Effort::High), "{catalog:?}");
     assert!(
         catalog
             .sources
@@ -1423,6 +1473,19 @@ pub(super) fn check_catalog(agent: Agent, exe: &Path, cwd: &Path) {
         ..Default::default()
     };
     let catalog = q.fetch().expect("model list");
+    if agent == Agent::Jcode {
+        assert_eq!(catalog.selected, q.model);
+        assert_eq!(catalog.jcode_route(&q.model, ""), Some("anthropic-api"));
+        let selected = Query {
+            selected_provider: "anthropic-api".into(),
+            ..q.clone()
+        }
+        .fetch()
+        .expect("selected Jcode model");
+        assert_eq!(selected.selected, q.model);
+        assert!(selected.levels.contains(&Effort::High), "{selected:?}");
+        assert_eq!(selected.sources, catalog.sources);
+    }
     if agent == Agent::OpenCode {
         assert!(catalog.models.iter().any(|id| id == "decktest/local-test"));
         assert!(catalog.levels.contains(&Effort::High));
@@ -1507,6 +1570,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(c.models, ["valid"]);
+    }
+    #[test]
+    fn jcode_effort_probes_need_an_authenticated_unambiguous_route() {
+        let mut c = sample();
+        c.models.extend(["demo".into(), "other-free".into()]);
+        let source = |id: &str| credentials::Source {
+            id: id.into(),
+            provider: id.into(),
+            auth: "api key",
+        };
+        c.sources.insert("demo".into(), vec![source("a")]);
+        c.sources
+            .insert("other-free".into(), vec![source("opencode")]);
+        assert_eq!(c.jcode_route("demo", ""), Some("a"));
+        assert_eq!(c.jcode_route("other", "a"), None);
+        assert_eq!(c.jcode_route("demo", "b"), None);
+        assert_eq!(c.jcode_route("other-free", "opencode"), None);
+        c.sources.get_mut("demo").unwrap().push(source("b"));
+        assert_eq!(c.jcode_route("demo", ""), None);
+        assert_eq!(c.jcode_route("demo", "b"), Some("b"));
     }
     #[test]
     fn jcode_presets_require_a_matching_route_and_keep_zen_filtering() {

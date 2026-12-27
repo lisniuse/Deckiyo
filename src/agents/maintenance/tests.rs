@@ -71,6 +71,7 @@ fn npm_requires_verified_location_and_installed_package_and_compatible_version()
         };
         let grant = slot.bind(a, &path).unwrap();
         assert_eq!(grant.source, name);
+        assert!(grant.pinned());
         assert_eq!(grant.root, dir.path().canonicalize().unwrap());
         let request = slot.update(&grant).unwrap();
         assert_eq!(request.target, Version::new(1, 1, 0));
@@ -172,7 +173,7 @@ fn isolated_cli_lifecycle() {
         local,
         target: Version::new(2, 0, 0),
     };
-    assert_eq!(source::install(a, &request), Err("cli_changed"));
+    assert_eq!(source::install(a, &request, true), Err("cli_changed"));
     request.target = Version::new(1, 1, 0);
     // Drive the same scheduler as the tray. A live CLI delays installation;
     // cancellation and a changed selection must not leave a stale worker.
@@ -228,7 +229,7 @@ fn isolated_cli_lifecycle() {
     assert!(!app.cli_updating());
     assert_eq!(app.agents.cli_updates.slots[&a].note, Some("cli_installed"));
     assert_eq!(releases::version(a, &path), Some(request.target.clone()));
-    assert_eq!(source::install(a, &request), Err("cli_changed"));
+    assert_eq!(source::install(a, &request, true), Err("cli_changed"));
 
     let muse = base.join(format!("muse{}", env::consts::EXE_SUFFIX));
     fs::copy(&mock, &muse).unwrap();
@@ -371,4 +372,169 @@ fn confirmation_is_required_and_cancel_drops_the_pending_install() {
         click(&mut page, Role::Switch, "cli_daily", None);
         assert!(!page.0.data.agents.cli_updates.contains_key(&a));
     }
+}
+
+#[test]
+fn unpinned_and_managed_clis_cannot_inherit_automatic_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp
+        .path()
+        .join(format!("fixture{}", env::consts::EXE_SUFFIX));
+    put(&exe, b"fixture");
+    let version = Version::new(1, 0, 1);
+    for a in [Agent::CodeWhale, Agent::Jcode, Agent::Acp] {
+        let origin = source::detect(a, &exe);
+        assert!(origin.grant(a, &exe, &version).is_none());
+    }
+    for (agent, name, pinned) in [
+        (Agent::CodeWhale, "update", false),
+        (Agent::Jcode, "update", false),
+        (Agent::Claude, "update", false),
+        (Agent::Antigravity, "update", false),
+        (Agent::Codex, "update", false),
+        (Agent::Muse, "muse-stable", false),
+        (Agent::OpenCode, "upgrade", true),
+        (Agent::OpenCode, "update", false),
+        (Agent::Codex, "@anthropic-ai/claude-code", false),
+    ] {
+        let grant = Grant {
+            agent,
+            path: exe.clone(),
+            root: exe.clone(),
+            source: name.into(),
+            major: 1,
+        };
+        let saved = Policy {
+            path: exe.clone(),
+            install: Some(grant.clone()),
+        };
+        assert_eq!(saved.automatic().is_some(), pinned);
+        if pinned {
+            continue;
+        }
+        let mut app = Deck::new();
+        app.file = Some(tmp.path().into());
+        app.data.agents.paths.insert(agent, exe.clone());
+        app.data.agents.cli_updates.insert(agent, saved);
+        let request = RequestUpdate {
+            grant,
+            local: version.clone(),
+            target: Version::new(1, 1, 0),
+        };
+        assert_eq!(source::install(agent, &request, true), Err("cli_changed"));
+        if matches!(agent, Agent::CodeWhale | Agent::Jcode) {
+            continue;
+        }
+        app.agents.cli_updates.slots.insert(
+            agent,
+            Slot {
+                next: Some(Instant::now() + DAY),
+                automatic: true,
+                pending: Some(request),
+                ..Default::default()
+            },
+        );
+        app.tick_cli_updates(Waker::new(|| {}));
+        assert!(app.agents.cli_updates.slots[&agent].pending.is_none());
+        assert!(!app.cli_updating());
+    }
+}
+
+#[test]
+fn manual_vendor_confirmation_warns_that_the_target_may_change() {
+    use cpui::{Context, Offscreen};
+    struct Page(Deck);
+    impl crate::App for Page {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column()
+                .w_fill()
+                .children(|ui| self.0.cli_update_panel(ui, Agent::Claude));
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp
+        .path()
+        .join(format!("claude{}", env::consts::EXE_SUFFIX));
+    put(&exe, b"fixture");
+    let a = Agent::Claude;
+    for lang in [Lang::En, Lang::Zh] {
+        let mut page = Page(Deck::new());
+        page.0.data.lang = lang;
+        page.0.data.agents.paths.insert(a, exe.clone());
+        let local = Version::new(2, 0, 0);
+        let other = Version::new(2, 0, 1);
+        let origin = Origin::Native {
+            path: exe.clone(),
+            verb: "update",
+        };
+        let grant = origin.grant(a, &exe, &local).unwrap();
+        assert!(!grant.pinned());
+        page.0.data.agents.cli_updates.insert(
+            a,
+            Policy {
+                path: exe.clone(),
+                install: Some(grant.clone()),
+            },
+        );
+        page.0.agents.cli_updates.slots.insert(
+            a,
+            Slot {
+                release: releases::Releases::fixture(a, &exe, local.clone(), other.clone()),
+                origin: Some((exe.clone(), origin)),
+                confirmation: Some(Confirmation::Install(RequestUpdate {
+                    grant,
+                    local,
+                    target: other,
+                })),
+                ..Default::default()
+            },
+        );
+        let mut ctx = Context::new(crate::theme(false));
+        let mut canvas = Offscreen::new(960., 900., 1.).unwrap();
+        ctx.frame(&mut canvas, &mut page);
+        let nodes = ctx.accessibility().nodes;
+        let seen = |text: &str| {
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
+        };
+        assert!(!seen(lang.t("cli_auto_install")));
+        assert!(seen(lang.t("cli_native_confirm")));
+        assert!(seen(lang.t("cli_manual_only")));
+        assert!(seen(lang.t("cli_confirm")));
+        assert!(!page.0.cli_updating());
+    }
+}
+
+#[test]
+fn tray_collects_codewhale_checks_without_starting_an_installer() {
+    let mut app = Deck::new();
+    let a = Agent::CodeWhale;
+    let tmp = tempfile::tempdir().unwrap();
+    app.file = Some(tmp.path().into());
+    app.data.exe = tmp.path().join("fake-codewhale");
+    app.version = "0.10.6".into();
+    app.data.agents.cli_updates.insert(
+        a,
+        Policy {
+            path: app.data.exe.clone(),
+            install: None,
+        },
+    );
+    app.agents.cli_updates.slots.insert(
+        a,
+        Slot {
+            next: Some(Instant::now() + DAY),
+            automatic: true,
+            ..Default::default()
+        },
+    );
+    let (tx, rx) = mpsc::channel();
+    app.updates = crate::updates::Updates::Checking(rx);
+    tx.send(Some(Version::new(0, 10, 7))).unwrap();
+    app.tick_cli_updates(Waker::new(|| {}));
+    assert!(matches!(app.updates, crate::updates::Updates::Available(_)));
+    assert!(app.notice.contains("0.10.7"));
+    assert!(!app.cli_updating());
+    assert!(!app.agents.cli_updates.slots[&a].automatic);
 }

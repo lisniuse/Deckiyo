@@ -39,6 +39,15 @@ fn packages(a: Agent) -> &'static [&'static str] {
     }
 }
 
+impl Grant {
+    // A stable channel is not a version pin. Older preferences may contain
+    // approvals for launchers that resolve their own target at run time.
+    pub(super) fn pinned(&self) -> bool {
+        packages(self.agent).contains(&self.source.as_str())
+            || (self.agent == Agent::OpenCode && self.source == "upgrade")
+    }
+}
+
 fn manifest(dir: &Path, name: &str) -> Option<Version> {
     let path = dir.join("package.json");
     let meta = fs::symlink_metadata(&path).ok()?;
@@ -268,6 +277,11 @@ pub(super) fn detect(a: Agent, exe: &Path) -> Origin {
                     .is_ok_and(|d| file.parent() == Some(d.as_path()))
         })
     });
+    // The OpenCode curl installer owns ~/.opencode/bin. A separate copy in
+    // ~/.local/bin may select a different package manager or another binary.
+    if a == Agent::OpenCode && path != home.join(".opencode/bin").join(&binary) {
+        return manual;
+    }
     if linked_claude || known_path || local == path {
         return Origin::Native {
             path,
@@ -410,11 +424,34 @@ fn run(mut cmd: Command, dir: &Path, help: bool) -> Result<String, &'static str>
     }
 }
 
-pub(super) fn install(a: Agent, request: &RequestUpdate) -> Result<Version, &'static str> {
+fn advertises_update(output: &str, verb: &str) -> bool {
+    output.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        let first = words.next();
+        let action = if first == Some("opencode") {
+            words.next()
+        } else {
+            first
+        };
+        action == Some(verb)
+            && (verb != "upgrade"
+                || matches!(
+                    words.next(),
+                    Some("[target]" | "<target>" | "[version]" | "<version>")
+                ))
+    })
+}
+
+pub(super) fn install(
+    a: Agent,
+    request: &RequestUpdate,
+    automatic: bool,
+) -> Result<Version, &'static str> {
     let path = &request.grant.path;
     let dir = tempfile::tempdir().map_err(|_| "cli_install_failed")?;
     let new = detect(a, path);
-    if new.grant(a, path, &request.local).as_ref() != Some(&request.grant)
+    if (automatic && !request.grant.pinned())
+        || new.grant(a, path, &request.local).as_ref() != Some(&request.grant)
         || !allowed(a, &request.local, &request.target)
     {
         return Err("cli_changed");
@@ -428,10 +465,7 @@ pub(super) fn install(a: Agent, request: &RequestUpdate) -> Result<Version, &'st
         builtin_acp::environment(&mut help, a);
         help.env("DISABLE_AUTOUPDATER", "1").arg("--help");
         let output = run(help, dir.path(), true)?;
-        if !output
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some(verb))
-        {
+        if !advertises_update(&output, verb) {
             return Err("cli_native_unsupported");
         }
     }
@@ -443,17 +477,45 @@ pub(super) fn install(a: Agent, request: &RequestUpdate) -> Result<Version, &'st
     };
     run(cmd, dir.path(), false)?;
     let after = releases::version(a, path).ok_or("cli_install_unverified")?;
-    if matches!(&new, Origin::Npm(_))
-        && (after != request.target
-            || !matches!(detect(a,path),Origin::Npm(pkg) if pkg.version==after))
-    {
-        return Err("cli_install_unverified");
-    }
-    if compare(a, &after, &old).is_le()
-        || after.major != old.major
-        || compare(a, &after, &request.target).is_lt()
+    if after != request.target
+        || (matches!(&new, Origin::Npm(_))
+            && !matches!(detect(a,path),Origin::Npm(pkg) if pkg.version==after))
     {
         return Err("cli_install_unverified");
     }
     Ok(after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_requires_explicit_target_support() {
+        for help in [
+            "opencode upgrade [target]  Upgrade",
+            " upgrade <version>  Upgrade",
+        ] {
+            assert!(advertises_update(help, "upgrade"));
+        }
+        for help in [
+            "upgrade  Get the latest",
+            "update [target]",
+            "help upgrade [target]",
+        ] {
+            assert!(!advertises_update(help, "upgrade"));
+        }
+        assert!(advertises_update(" update     Check and install", "update"));
+        let origin = Origin::Native {
+            path: "fixture".into(),
+            verb: "upgrade",
+        };
+        let command = origin
+            .command(&Version::new(2, 1, 7), Path::new("."))
+            .unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["upgrade", "v2.1.7"]
+        );
+    }
 }

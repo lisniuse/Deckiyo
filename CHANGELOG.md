@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/lisniuse/Deckiyo/releases/tag/v0.4.0) — 2026-12-27
+
+- Open two conversations side by side or stacked. Resize the panes, switch between independent drafts and restore the layout after restarting. Reopen a closed chat view with Ctrl + Shift + T or Command + Shift + T.
+- Hand work to another agent in the same folder. Review and edit the text, model, permissions and optional paths before sharing. Keep both conversations linked.
+- Recover from interrupted turns with actions specific to the failure. For eligible Codex and Claude chats, switch models for one message or confirm one read-only or plan-mode continuation after a reported quota reset.
+- Track child tasks and pending questions in the sidebar. Inspect reported usage and stop a verified child task independently when supported. Group scheduled runs by date.
+- Search inside collapsed tool output, reasoning summaries and code. Choose a send shortcut, expand long questions, keep image loading from shifting the chat and optionally show local follow-up suggestions.
+- Review verified changes below a reply, comment across multiple lines and restore matching files. Use an authenticated GitHub CLI to review, create and merge pull requests after confirmation.
+- Recheck both Git worktrees before merging or removing them, including hidden edits. Use `.worktreeinclude` to preview and copy selected files ignored by both checkouts.
+- Add Muse Code via ACP and improve Jcode reasoning options and incremental history imports. Configure daily CLI checks per backend and optional idle updates for verified installations that support exact target versions.
+
 ## [0.3.1](https://github.com/lisniuse/Deckiyo/releases/tag/v0.3.1) — 2026-12-24
 
 - Add Pi as a built-in backend via native RPC. Select available models and thinking levels, set permissions, test models and check the CLI version.

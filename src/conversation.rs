@@ -2,6 +2,71 @@ use super::*;
 use chrono::{DateTime, Local, Utc};
 use cpui::Key;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SendKey {
+    #[default]
+    Enter,
+    Command,
+    Shift,
+}
+impl SendKey {
+    pub fn label(self, l: Lang) -> &'static str {
+        l.t(match self {
+            Self::Enter => "prefs_enter",
+            Self::Command if cfg!(target_os = "macos") => "send_cmd",
+            Self::Command => "send_ctrl",
+            Self::Shift => "prefs_shift_enter",
+        })
+    }
+    pub fn newline(self, l: Lang) -> &'static str {
+        if self == Self::Enter {
+            l.t("prefs_shift_enter")
+        } else {
+            l.t("prefs_enter")
+        }
+    }
+    pub fn steer(self, l: Lang) -> String {
+        let key = Self::Command.label(l);
+        if self == Self::Command {
+            key.replace("Enter", "Shift + Enter")
+        } else {
+            key.to_owned()
+        }
+    }
+    pub fn hint(self, l: Lang, busy: bool) -> String {
+        if busy {
+            l.t("input_busy_keys")
+                .replace("{send}", self.label(l))
+                .replace("{steer}", &self.steer(l))
+        } else {
+            l.t("input_action_keys")
+                .replace("{send}", self.label(l))
+                .replace("{newline}", self.newline(l))
+        }
+    }
+    fn keys(self, ui: &mut Ui<'_>, busy: bool) -> (bool, bool) {
+        let enter = Shortcut::new(Key::Enter);
+        let cmd = Shortcut::command(Key::Enter);
+        let send = match self {
+            Self::Enter => enter,
+            Self::Shift => enter.shift(),
+            Self::Command => cmd,
+        };
+        let steer = if self == Self::Command {
+            cmd.shift()
+        } else {
+            cmd
+        };
+        let inject = busy && ui.input().shortcuts.contains(&steer);
+        let submit = ui.input().shortcuts.contains(&send);
+        if (submit || inject) && ui.input().preedit.is_empty() && ui.take_key(Key::Enter) {
+            (submit && !inject, inject)
+        } else {
+            (false, false)
+        }
+    }
+}
 fn output_rate(output: u64, elapsed_ms: Option<u64>, l: Lang) -> Option<String> {
     let ms = elapsed_ms.filter(|&ms| ms > 0)?;
     if output == 0 {
@@ -198,18 +263,13 @@ impl Deck {
             || self
                 .selected
                 .is_some_and(|i| self.data.chats[i].live.flow.editing());
-        let steer = busy
-            && self.focused
-            && !modal
-            && ui.input().preedit.is_empty()
-            && ui.shortcut_pressed(Shortcut::command(Key::Enter));
-        let enter = self.focused
-            && !modal
-            && ui.input().preedit.is_empty()
-            && !ui.input().shift
-            && ui.input().shortcuts.contains(&Shortcut::new(Key::Enter))
-            && ui.take_key(Key::Enter);
-        let mut send = enter;
+        let key = self.data.send_key;
+        let (mut send, steer) = if self.focused && !modal {
+            key.keys(ui, busy)
+        } else {
+            (false, false)
+        };
+        let hint_keys = key.hint(l, busy);
         let hovering = !modal && ui.files_hovering();
         let over = hovering && ui.local_mut("drag-over-composer", || false, |state| *state);
         let (_, composer) = ui
@@ -254,9 +314,9 @@ impl Deck {
                                 .multiline(if compact { 2 } else { 3 })
                                 .max_rows(if compact { 3 } else { 6 })
                                 .placeholder(if busy {
-                                    l.t("desk_busy_hint").to_string()
+                                    hint_keys.clone()
                                 } else {
-                                    format!("{hint}   ·   {}", l.t("keys"))
+                                    format!("{hint}   ·   {hint_keys}")
                                 })
                                 .aria_label(hint)
                                 .unframed()
@@ -343,7 +403,7 @@ impl Deck {
                         button
                             .icon_only()
                             .large()
-                            .tooltip(l.t(if busy { "stop" } else { "keys" }))
+                            .tooltip(if busy { l.t("stop") } else { &hint_keys })
                             .clicked()
                     });
                     if clicked && let Some(run) = self.current_run() {

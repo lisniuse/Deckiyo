@@ -1256,5 +1256,15 @@
   "tree_include_partial": "Worktree created, but copying stopped. Check the new directory before use.",
   "find_everywhere": "Search messages, tools and errors",
   "find_prev": "Previous match (Shift + Enter)",
-  "find_next": "Next match (Enter)"
+  "find_next": "Next match (Enter)",
+  "input_action_keys": "{send} to send, {newline} for a new line",
+  "input_busy_keys": "{send} to queue · {steer} to steer when supported",
+  "send_ctrl": "Ctrl + Enter",
+  "send_cmd": "⌘ + Enter",
+  "send_key": "Send or queue message",
+  "input_steer": "Steer a running task",
+  "prefs_navigation": "In conversations",
+  "reopen_chat": "Reopen closed chat",
+  "ask_read": "View question",
+  "ask_read_tip": "Read the question while keeping your place in the answer"
 }

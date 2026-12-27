@@ -1256,5 +1256,15 @@
   "tree_include_partial": "工作树已创建，复制未完成。请检查新目录后再使用。",
   "find_everywhere": "搜索消息、工具和错误",
   "find_prev": "上一处匹配（Shift + Enter）",
-  "find_next": "下一处匹配（Enter）"
+  "find_next": "下一处匹配（Enter）",
+  "input_action_keys": "{send} 发送，{newline} 换行",
+  "input_busy_keys": "{send} 加入队列 · {steer} 立即追加（需后端支持）",
+  "send_ctrl": "Ctrl + Enter",
+  "send_cmd": "⌘ + Enter",
+  "send_key": "发送或加入队列",
+  "input_steer": "立即追加指令",
+  "prefs_navigation": "会话导航",
+  "reopen_chat": "重新打开已关闭的会话",
+  "ask_read": "查看原问题",
+  "ask_read_tip": "回看原问题，保留当前回答和滚动位置"
 }

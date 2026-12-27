@@ -797,11 +797,42 @@ impl Deck {
                 }
             }
             Page::Shortcuts => {
+                use crate::conversation::SendKey;
                 let cmd = if cfg!(target_os = "macos") {
                     "⌘"
                 } else {
                     "Ctrl"
                 };
+                if matches(
+                    q,
+                    &[
+                        "send_key",
+                        "send",
+                        "prefs_input",
+                        "prefs_newline",
+                        "input_steer",
+                    ],
+                ) {
+                    found = true;
+                    group(ui, l.t("prefs_input"), |ui| {
+                        field(ui, l.t("send_key"), "", |ui| {
+                            let items = [SendKey::Enter, SendKey::Command, SendKey::Shift]
+                                .map(|s| (s, s.label(l)));
+                            if ui.select(&mut self.data.send_key, &items).w(200).changed() {
+                                self.save_preferences();
+                            }
+                        });
+                        for (key, label) in [
+                            ("prefs_newline", self.data.send_key.newline(l).to_owned()),
+                            ("input_steer", self.data.send_key.steer(l)),
+                        ] {
+                            line(ui);
+                            field(ui, l.t(key), "", |ui| {
+                                ui.text(label).mono().text_size(12);
+                            });
+                        }
+                    });
+                }
                 for (key, items) in [
                     (
                         "prefs_app",
@@ -813,10 +844,10 @@ impl Deck {
                         ],
                     ),
                     (
-                        "prefs_input",
+                        "prefs_navigation",
                         vec![
-                            ("send", l.t("prefs_enter").into()),
-                            ("prefs_newline", l.t("prefs_shift_enter").into()),
+                            ("desk_find", format!("{cmd} + F")),
+                            ("reopen_chat", format!("{cmd} + Shift + T")),
                         ],
                     ),
                 ] {

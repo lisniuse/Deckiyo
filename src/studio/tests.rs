@@ -605,3 +605,38 @@ fn find_opens_nested_details_without_changing_manual_disclosure() {
     ctx.frame(&mut canvas, &mut app);
     assert!(!app.data.chats[0].live.find.visible());
 }
+
+#[test]
+fn selected_send_key_queues_once_and_plain_enter_can_insert_lines() {
+    use crate::conversation::SendKey;
+    use cpui::Key;
+    for (key, send) in [
+        (SendKey::Enter, Shortcut::new(Key::Enter)),
+        (SendKey::Shift, Shortcut::new(Key::Enter).shift()),
+        (SendKey::Command, Shortcut::command(Key::Enter)),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = sample(d.path());
+        a.data.send_key = key;
+        let (job, _tx, _) = Job::simulated();
+        a.data.chats[0].live.run = Some(RunningTurn::new(job, None));
+        a.draft = "First".into();
+        a.focus = true;
+        let mut theme = crate::theme(false);
+        theme.motion = 0.;
+        let mut ctx = Context::new(theme);
+        let mut canvas = Offscreen::new(1100., 800., 1.).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut a);
+        }
+        if key != SendKey::Enter {
+            ctx.input.push_shortcut(Shortcut::new(Key::Enter));
+            ctx.frame(&mut canvas, &mut a);
+            assert!(a.draft.contains('\n'));
+        }
+        ctx.input.push_shortcut(send);
+        ctx.frame(&mut canvas, &mut a);
+        assert!(a.draft.is_empty(), "{key:?}");
+        assert_eq!(a.data.chats[0].live.flow.queue.len(), 1);
+    }
+}

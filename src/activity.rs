@@ -804,10 +804,10 @@ fn tools(
                     for (index, tool) in calls.iter_mut().enumerate() {
                         ui.key(index, |ui| {
                             tool.draw(ui, l, mark.and_then(|h| h.tool(index, 1)));
-                            if tool.status == Status::Success
+                            if matches!(tool.status, Status::Running | Status::Success)
                                 && let Some(path) = &tool.image
                             {
-                                pictures.thumbnail(ui, path, l);
+                                pictures.thumbnail(ui, path, l, tool.status == Status::Success);
                             }
                         });
                     }

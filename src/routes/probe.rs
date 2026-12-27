@@ -83,7 +83,7 @@ fn run(
         return Err("route_invalid");
     }
     let start = Instant::now();
-    let mut locate = command(exe);
+    let mut locate = codewhale_command(exe);
     locate.args(["--no-project-config", "config", "path"]);
     let (ok, location) = capture(locate, stop, start)?;
     if !ok || !path.is_absolute() || path.is_symlink() || Path::new(location.trim()) != path {
@@ -114,7 +114,7 @@ fn run(
     if stop.load(Ordering::Acquire) {
         return Err(UNVERIFIED);
     }
-    let mut cmd = command(exe);
+    let mut cmd = codewhale_command(exe);
     cmd.current_dir(dir.path())
         .arg("--no-project-config")
         .arg("--config")

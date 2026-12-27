@@ -73,10 +73,34 @@ pub(crate) fn command(exe: &Path) -> Command {
     cmd.env("NO_COLOR", "1").env("CODEWHALE_TELEMETRY", "0");
     cmd
 }
+// CodeWhale may apply a previously staged update during ordinary commands,
+// including app-server and stream-json. Keep that out of managed processes
+// without changing the CLI configuration or the parent environment.
+pub(crate) fn codewhale_command(exe: &Path) -> Command {
+    let mut cmd = command(exe);
+    cmd.env("CODEWHALE_UPDATE_MODE", "off");
+    cmd
+}
+
+#[test]
+fn managed_codewhale_disables_staged_updates_only_in_the_child() {
+    let exe = Path::new("fixture");
+    let mode = |cmd: &Command| {
+        cmd.get_envs()
+            .find(|(key, _)| *key == "CODEWHALE_UPDATE_MODE")
+            .and_then(|(_, value)| value)
+            .map(|s| s.to_owned())
+    };
+    assert!(mode(&command(exe)).is_none());
+    for cmd in [codewhale_command(exe), generation_command(exe, None)] {
+        assert_eq!(mode(&cmd).as_deref(), Some(std::ffi::OsStr::new("off")));
+    }
+}
+
 // The engine reads the output ceiling from its own process environment.
 // Leave discovery, configuration commands and the parent process untouched.
 pub(crate) fn generation_command(exe: &Path, limit: Option<std::num::NonZeroU32>) -> Command {
-    let mut cmd = command(exe);
+    let mut cmd = codewhale_command(exe);
     if let Some(n) = limit {
         cmd.env("CODEWHALE_MAX_OUTPUT_TOKENS", n.to_string());
     }
@@ -90,7 +114,7 @@ pub struct Probe {
 }
 pub fn probe(exe: &Path) -> Probe {
     let run = |args: &[&str]| {
-        command(exe)
+        codewhale_command(exe)
             .arg("--no-project-config")
             .args(args)
             .stdin(Stdio::null())

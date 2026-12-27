@@ -96,7 +96,7 @@ fn label(v: &V) -> String {
     }
 }
 fn raw(exe: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let o = engine::command(exe)
+    let o = engine::codewhale_command(exe)
         .current_dir(cwd)
         .args(args)
         .stdin(Stdio::null())

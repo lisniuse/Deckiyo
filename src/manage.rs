@@ -101,7 +101,7 @@ fn action(verb: &'static str, item: &V) -> Action {
 fn mcp(exe: &Path, cwd: &Path, action: &Action, l: Lang) -> Result<V, String> {
     let fail = || l.t("mcp_error").to_owned();
     let execute = |args: &[&str]| -> Result<String, String> {
-        let out = engine::command(exe)
+        let out = engine::codewhale_command(exe)
             .current_dir(cwd)
             .args(["--no-project-config", "mcp"])
             .args(args)

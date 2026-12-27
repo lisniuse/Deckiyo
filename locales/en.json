@@ -1472,5 +1472,15 @@
   "cli_managed_jcode": "Jcode manages stable, preview and source builds separately. Update it through the original Jcode channel.",
   "cli_via_muse": "Verified Muse stable channel. Updates use the local Meta launcher.",
   "cli_muse_confirm": "Deckiyo verifies the local launcher against Meta before using it to update Muse. The download may exceed 500 MB. Close other copies first.",
-  "cli_muse_refresh": "The launcher or release changed. Check the version again or refresh the launcher using the official installer."
+  "cli_muse_refresh": "The launcher or release changed. Check the version again or refresh the launcher using the official installer.",
+  "runs_latest": "Latest run",
+  "runs_earlier": "Earlier runs ({n})",
+  "runs_no_time": "Time unavailable",
+  "runs_interrupted": "Interrupted",
+  "runs_scheduled": "Scheduled",
+  "runs_manual": "Manual",
+  "runs_catch_up": "Catch-up",
+  "runs_original_time": "Originally scheduled for {time}",
+  "runs_legacy": "Earlier versions kept only the last run time. Open the linked chat for the full conversation.",
+  "runs_more": "Load older runs ({n} left)"
 }

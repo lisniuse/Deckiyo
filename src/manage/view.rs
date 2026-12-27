@@ -377,15 +377,7 @@ fn card(ui: &mut Ui<'_>, l: Lang, page: &str, item: &V, busy: bool) -> Option<Ac
         });
     picked
 }
-fn detail(
-    ui: &mut Ui<'_>,
-    l: Lang,
-    verb: &'static str,
-    data: &V,
-    open: &mut Option<delivery::Target>,
-    inbox: &approvals::Inbox,
-    retry: &mut bool,
-) {
+fn detail(ui: &mut Ui<'_>, l: Lang, verb: &'static str, data: &V) {
     ui.scroll().fill().p(22).gap(12).children(|ui| match verb {
         "skill_read" => {
             ui.text(val(data, "name")).font_semibold().text_size(18);
@@ -405,77 +397,6 @@ fn detail(
                 }
                 for warning in rows(&row["warnings"]).iter().filter_map(V::as_str) {
                     ui.text(warning).w_fill();
-                }
-                line(ui);
-            }
-        }
-        "task_runs" => {
-            if rows(data).is_empty() {
-                ui.text(l.t("task_none")).muted();
-            }
-            for run in rows(data) {
-                let since = inbox.for_turn(run);
-                let state = match val(run, "status") {
-                    _ if since.is_some() => "task_waiting",
-                    "completed" => "task_completed",
-                    "failed" => "task_failed",
-                    "running" => "task_running",
-                    "queued" => "task_queued",
-                    _ => "cancelled",
-                };
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text(l.t(state)).font_medium();
-                    ui.spacer();
-                    let at = val(run, "scheduled_for");
-                    let local = chrono::DateTime::parse_from_rfc3339(at)
-                        .map(|d| {
-                            d.with_timezone(&chrono::Local)
-                                .format("%Y-%m-%d %H:%M")
-                                .to_string()
-                        })
-                        .unwrap_or_else(|_| at.to_owned());
-                    ui.text(local).text_size(12).muted();
-                });
-                approvals::timing(ui, run, since, l);
-                if matches!(
-                    val(run, "status"),
-                    "failed" | "cancelled" | "canceled" | "interrupted"
-                ) {
-                    ui.key(val(run, "id"), |ui| {
-                        if ui
-                            .button(l.t("task_retry"))
-                            .small()
-                            .outline()
-                            .icon(I::Play)
-                            .disabled(rows(data).iter().any(approvals::active))
-                            .clicked()
-                        {
-                            *retry = true;
-                        }
-                    });
-                }
-                if let Some(target) = delivery::Target::from_run(run) {
-                    ui.key(&target.run, |ui| {
-                        let text = val(run, "_answer");
-                        if !text.is_empty() {
-                            markdown_view::draw(ui, text, l);
-                        } else {
-                            ui.text(l.t("task_result_missing"))
-                                .text_size(12)
-                                .muted()
-                                .w_fill();
-                        }
-                        if ui
-                            .button(l.t("task_follow"))
-                            .icon(I::MessageCircle)
-                            .small()
-                            .clicked()
-                        {
-                            *open = Some(target.clone());
-                        }
-                    });
-                } else if let Some(id) = run["task_id"].as_str() {
-                    ui.text(id).muted().text_size(12).selectable();
                 }
                 line(ui);
             }
@@ -733,7 +654,14 @@ impl Deck {
             }
         } else if let Some((verb, data)) = &c.detail {
             let mut retry = false;
-            detail(ui, l, verb, data, &mut open, &c.inbox, &mut retry);
+            if *verb == "task_runs" {
+                let api = c.runtime.as_ref().and_then(|s| s.api.as_ref());
+                ui.scroll().fill().p(22).gap(12).children(|ui| {
+                    run_history::native(ui, l, data, &mut open, &c.inbox, &mut retry, api)
+                });
+            } else {
+                detail(ui, l, verb, data);
+            }
             if retry
                 && !busy
                 && let Some(task) = &c.run_task

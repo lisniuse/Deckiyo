@@ -34,6 +34,8 @@ const ID: &str = "studio";
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Trace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled: Option<crate::manage::run_history::Occurrence>,
     dismissed: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) jcode_bg_warning: String,

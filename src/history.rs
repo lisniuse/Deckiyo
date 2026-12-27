@@ -1393,12 +1393,15 @@ impl Deck {
     pub fn history_tree(&mut self, ui: &mut Ui<'_>) {
         let mut event = TreeEvent::default();
         let agent = self.agent();
+        let routines = self.schedule_rows(agent);
+        let mut local_task = None;
         let mut folders = groups(&self.data.chats, &self.data.projects, agent);
         let separate = |i: usize| {
-            self.data.chats[i]
-                .session
-                .as_ref()
-                .is_some_and(|id| self.data.task_sessions.contains(id))
+            self.archived_run(&self.data.chats[i], &routines)
+                || self.data.chats[i]
+                    .session
+                    .as_ref()
+                    .is_some_and(|id| self.data.task_sessions.contains(id))
         };
         folders.retain_mut(|g| {
             if self.workspaces.managed(&g.path) {
@@ -1427,11 +1430,15 @@ impl Deck {
             Child(usize, f32),
             Chat(usize),
             Task(usize),
+            Routine(usize),
             Empty,
         }
         let mut tree = Vec::new();
         for key in ["pinned", "projects", "schedule_chats", "recent"] {
-            if key == "schedule_chats" && (!agent.native() || self.center.feed.is_empty()) {
+            if key == "schedule_chats"
+                && routines.is_empty()
+                && (!agent.native() || self.center.feed.is_empty())
+            {
                 continue;
             }
             tree.push(Row::Header(key));
@@ -1439,7 +1446,11 @@ impl Deck {
                 continue;
             }
             if key == "schedule_chats" {
-                tree.extend((0..self.center.feed.len()).map(Row::Task));
+                if agent.native() {
+                    tree.extend((0..self.center.feed.len()).map(Row::Task));
+                } else {
+                    tree.extend(routines.iter().copied().map(Row::Routine));
+                }
                 continue;
             }
             if key != "projects" {
@@ -1518,6 +1529,11 @@ impl Deck {
                             ui.text(l.t("no_history")).text_size(13).muted();
                         });
                     }
+                    Row::Routine(i) => {
+                        if let Some(history) = self.routine_row(ui, i) {
+                            local_task = Some((i, history));
+                        }
+                    }
                     Row::Task(i) => {
                         let task = &self.center.feed[i];
                         ui.key(&task.id, |ui| {
@@ -1536,6 +1552,11 @@ impl Deck {
                                     .children_with_response(|ui| {
                                         if task.running {
                                             ui.spinner().size(13);
+                                        } else if matches!(
+                                            task.recent,
+                                            Some((_, "task_failed" | "runs_interrupted"))
+                                        ) {
+                                            ui.icon(I::Error).size(14).text_color(t.danger);
                                         } else {
                                             ui.icon(I::Clock).size(14).text_color(if task.paused {
                                                 t.muted_foreground
@@ -1549,9 +1570,24 @@ impl Deck {
                                         }
                                     })
                                     .1;
-                                ui.tooltip(&r, &task.name);
+                                let caption = task.recent.map_or_else(
+                                    || task.name.clone(),
+                                    |(time, status)| {
+                                        format!(
+                                            "{}\n{} · {}",
+                                            task.name,
+                                            l.t(status),
+                                            crate::manage::run_history::label(l, time)
+                                        )
+                                    },
+                                );
+                                ui.tooltip(&r, &caption);
                                 if hit(ui, r) {
-                                    if let Some(target) = &task.latest {
+                                    if let Some(target) = &task.latest
+                                        && task
+                                            .recent
+                                            .is_some_and(|(_, status)| status == "task_completed")
+                                    {
                                         open_task = Some(target.clone());
                                     } else {
                                         show_runs = Some(task.id.clone());
@@ -1582,6 +1618,9 @@ impl Deck {
             }
         } else if let Some(anchor) = crate::layout::Anchor::read(ui, &sidebar_area) {
             self.layout.sidebar = Some(anchor);
+        }
+        if let Some((i, history)) = local_task {
+            self.visit_routine(i, history);
         }
         if let Some(target) = open_task {
             self.open_scheduled(ui, target);

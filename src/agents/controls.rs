@@ -225,6 +225,7 @@ impl Deck {
         }
         self.agents.scheduler.copy = false;
         self.agents.scheduler.edit = None;
+        self.agents.scheduler.history = None;
         self.agents.scheduler.confirm = None;
     }
     pub(super) fn reset_model_check(&mut self, a: Agent) {

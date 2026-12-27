@@ -1,4 +1,6 @@
+mod archive;
 use super::*;
+use crate::manage::run_history::Source;
 use crate::{
     I, Ui,
     engine::Job,
@@ -44,6 +46,8 @@ impl MissedReason {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Routine {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    group: String,
     pub agent: Agent,
     label: String,
     folder: PathBuf,
@@ -75,6 +79,11 @@ impl Routine {
         // An editor can stay open across a scheduled run. Preserve the current
         // occurrence and never silently arm an already consumed one-shot again.
         self.missed = previous.missed;
+        self.group = if self.agent == previous.agent && previous.folder == folder {
+            previous.group.clone()
+        } else {
+            String::new()
+        };
         if previous.repeat == Repeat::Once && previous.next != self.next && !previous.enabled {
             self.enabled = false;
         }
@@ -173,6 +182,7 @@ pub struct Scheduler {
     pub(crate) copy: bool,
     pub edit: Option<(usize, Routine, String)>,
     pub(crate) confirm: Option<usize>,
+    pub(crate) history: Option<usize>,
     wake: Option<Instant>,
     started: Option<i64>,
 }
@@ -308,6 +318,7 @@ impl Deck {
             let binding = self.current_provider_binding(agent);
             let scheduler = &mut self.agents.scheduler;
             scheduler.confirm = None;
+            scheduler.history = None;
             scheduler.backend = agent;
             if let Some((_, r, _)) = &mut scheduler.edit
                 && r.agent != agent
@@ -508,7 +519,7 @@ impl Deck {
                 continue;
             }
             if let Ok(plan) = plan {
-                self.start_local_run(i, plan);
+                self.start_local_run(i, plan, Source::Scheduled);
             }
         }
     }
@@ -518,16 +529,21 @@ impl Deck {
             self.notice = self.data.lang.t("multi_task_blocked").into();
             return;
         };
+        let source = self.data.agents.routines[i]
+            .missed
+            .map_or(Source::Manual, |m| Source::CatchUp(m.at));
         if let Some(missed) = self.data.agents.routines[i].missed.take()
             && !self.save_preferences()
         {
             self.data.agents.routines[i].missed = Some(missed);
             return;
         }
-        self.start_local_run(i, plan);
+        self.start_local_run(i, plan, source);
     }
 
-    fn start_local_run(&mut self, i: usize, plan: LocalRun) {
+    fn start_local_run(&mut self, i: usize, plan: LocalRun, source: Source) {
+        let when = Local::now();
+        let scheduled = self.data.agents.routines[i].occurrence(when.timestamp_millis(), source);
         let r = self.data.agents.routines[i].clone();
         let agent = r.agent;
         let req = Request {
@@ -559,10 +575,13 @@ impl Deck {
             self.data.chats.len() - 1
         });
         let id = self.start_unattended_turn(idx, req, plan.binding);
+        if let Some(turn) = self.data.chats[idx].turns.last_mut() {
+            turn.trace.scheduled = scheduled;
+        }
         let target = &mut self.data.agents.routines[i];
         target.session = plan.session;
         target.live = Some(id);
-        target.last = Local::now().timestamp();
+        target.last = when.timestamp();
         target.failed = false;
         if self.syncing.take().is_some() {
             self.refresh_pending = true
@@ -713,6 +732,19 @@ impl Deck {
     }
 
     pub(super) fn routines_ui(&mut self, ui: &mut Ui<'_>, a: Agent) {
+        if let Some(i) = self.agents.scheduler.history {
+            if self
+                .data
+                .agents
+                .routines
+                .get(i)
+                .is_some_and(|r| r.agent == a)
+            {
+                self.routine_history(ui, i);
+                return;
+            }
+            self.agents.scheduler.history = None;
+        }
         let l = self.data.lang;
         ui.text(l.t("multi_local_help"))
             .w_fill()
@@ -948,6 +980,10 @@ impl Deck {
                             ui.text(&r.label).font_semibold().w_fill().truncate();
                             if busy {
                                 ui.spinner().size(14);
+                            }
+                            if crate::icon(ui, I::History, l.t("task_runs")) {
+                                self.agents.scheduler.history = Some(i);
+                                self.agents.scheduler.confirm = None;
                             }
                             let cannot_enable = !r.enabled
                                 && (blocked || (r.repeat == Repeat::Once && r.missed.is_some()));

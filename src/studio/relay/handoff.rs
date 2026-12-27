@@ -164,26 +164,52 @@ impl Handoff {
         if scope == self.scope && files == self.include_files {
             return;
         }
-        let next = if let Some(i) = self
-            .alternatives
-            .iter()
-            .position(|(s, f, _)| *s == scope && *f == files)
-        {
-            self.alternatives.swap_remove(i).2
-        } else if let Some(text) = compose::compose(chat, scope, files, l) {
-            text
-        } else {
-            self.error = l.t("relay_overflow").into();
-            return;
-        };
-        self.alternatives.push((
-            self.scope,
-            self.include_files,
-            std::mem::replace(&mut self.text, next),
-        ));
-        self.scope = scope;
-        self.include_files = files;
         self.error.clear();
+        if scope != self.scope {
+            let (included, next) =
+                if let Some(i) = self.alternatives.iter().position(|(s, _, _)| *s == scope) {
+                    let (_, included, next) = self.alternatives.swap_remove(i);
+                    (included, next)
+                } else if let Some(text) = compose::compose(chat, scope, false, l) {
+                    (false, text)
+                } else {
+                    self.error = l.t("relay_overflow").into();
+                    return;
+                };
+            self.alternatives.push((
+                self.scope,
+                self.include_files,
+                std::mem::replace(&mut self.text, next),
+            ));
+            self.scope = scope;
+            self.include_files = included;
+        }
+        // Never regenerate an edited body to toggle paths. The user may
+        // already have removed sensitive text from this exact preview.
+        if files != self.include_files {
+            let mut appendix = String::new();
+            compose::files(&mut appendix, chat, l);
+            if files {
+                if appendix.is_empty() {
+                    self.error = l.t("relay_no_paths").into();
+                    return;
+                }
+                if self.text.len() + appendix.len() > LIMIT {
+                    self.error = l.t("relay_overflow").into();
+                    return;
+                }
+                self.text.push_str(&appendix);
+            } else if !appendix.is_empty() {
+                if let Some(pos) = self.text.rfind(&appendix) {
+                    self.text.replace_range(pos..pos + appendix.len(), "");
+                } else {
+                    // The user may have redacted the paths or replaced the entire
+                    // message. Keep their work, uncheck the option and flag it.
+                    self.error = l.t("relay_edited_paths").into();
+                }
+            }
+            self.include_files = files;
+        }
     }
 
     fn target_row(&mut self, ui: &mut Ui<'_>, app: &Deck, chat: &Chat) {
@@ -267,6 +293,7 @@ impl Handoff {
                 &mut scope,
                 &[
                     (Scope::Recent, l.t("relay_recent")),
+                    (Scope::Requests, l.t("relay_requests")),
                     (Scope::Full, l.t("relay_full")),
                     (Scope::Custom, l.t("relay_custom")),
                 ],
@@ -669,6 +696,35 @@ mod tests {
         app.switch(Some(1));
         assert_eq!(app.draft, "Unsent draft");
         assert_eq!(app.agent(), Agent::Codex);
+    }
+
+    #[test]
+    fn toggling_file_paths_never_undoes_preview_redactions() {
+        let d = tempfile::tempdir().unwrap();
+        let mut app = fixture(d.path());
+        let chat = &mut app.data.chats[0];
+        chat.turns[0].prompt = "private example".into();
+        chat.turns[0].activity.tools.push(crate::activity::Tool {
+            name: "edit".into(),
+            status: crate::activity::Status::Success,
+            input: json!({"path":"src/view.rs"}).to_string(),
+            ..Default::default()
+        });
+        let c = &app.data.chats[0];
+        let mut h = Handoff::new(&app, c, Agent::Claude);
+        h.text = "reviewed".into();
+        h.select_scope(Scope::Recent, true, c, Lang::En);
+        assert!(h.text.contains("src/view.rs") && !h.text.contains("private"));
+        h.text.insert_str(0, "safe ");
+        h.select_scope(Scope::Custom, false, c, Lang::En);
+        h.select_scope(Scope::Recent, false, c, Lang::En);
+        assert_eq!(h.text, "safe reviewed");
+        assert!(!h.include_files);
+        h.select_scope(Scope::Recent, true, c, Lang::En);
+        h.text = "manually rewritten".into();
+        h.select_scope(Scope::Recent, false, c, Lang::En);
+        assert_eq!(h.text,"manually rewritten");
+        assert!(!h.include_files && !h.error.is_empty());
     }
 
     #[test]

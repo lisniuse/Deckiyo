@@ -8,6 +8,7 @@ pub(super) const LIMIT: usize = 64 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
     Recent,
+    Requests,
     Full,
     Custom,
 }
@@ -42,7 +43,7 @@ fn quote(out: &mut String, text: &str, budget: usize, l: Lang) -> bool {
     true
 }
 
-fn files(out: &mut String, c: &Chat, l: Lang) {
+pub(super) fn files(out: &mut String, c: &Chat, l: Lang) {
     let mut files = BTreeSet::new();
     for tool in c
         .turns
@@ -100,6 +101,38 @@ fn files(out: &mut String, c: &Chat, l: Lang) {
     }
 }
 
+// Keep user instructions verbatim and in order. Do not infer decisions from
+// earlier assistant replies, tool results or private approval forms.
+fn earlier_requests(text: &mut String, c: &Chat, l: Lang) {
+    let older = &c.turns[1..c.turns.len() - 3];
+    let mut items = Vec::new();
+    let mut space = 12 * 1024;
+    let mut partial = false;
+    for (n, turn) in older.iter().enumerate().rev() {
+        let input = std::iter::once(crate::attachments::user_text(turn))
+            .chain(turn.trace.steers.iter().map(String::as_str));
+        for line in input.rev().filter(|s| !s.trim().is_empty()) {
+            let mut entry = format!("{} · {}\n", l.t("relay_user"), n + 2);
+            if !quote(&mut entry, line, 1400, l) || entry.len() > space {
+                partial = true;
+                break;
+            }
+            space -= entry.len();
+            items.push(entry);
+        }
+        if partial {
+            break;
+        }
+    }
+    let _ = writeln!(text, "\n{}", l.t("relay_earlier"));
+    if partial {
+        let _ = writeln!(text, "{}", l.t("relay_skipped"));
+    }
+    for item in items.into_iter().rev() {
+        text.push_str(&item);
+    }
+}
+
 pub(super) fn compose(c: &Chat, scope: Scope, include_files: bool, l: Lang) -> Option<String> {
     let mut text = format!(
         "{}\n\n{}\n",
@@ -109,7 +142,7 @@ pub(super) fn compose(c: &Chat, scope: Scope, include_files: bool, l: Lang) -> O
     if scope == Scope::Custom {
         return Some(format!("{text}\n{}\n", l.t("relay_notes")));
     }
-    let recent = scope == Scope::Recent;
+    let recent = matches!(scope, Scope::Recent | Scope::Requests);
     let len = c.turns.len();
     let mut skipped = false;
     for (i, turn) in c.turns.iter().enumerate() {
@@ -119,7 +152,11 @@ pub(super) fn compose(c: &Chat, scope: Scope, include_files: bool, l: Lang) -> O
             continue;
         }
         if std::mem::take(&mut skipped) {
-            let _ = writeln!(text, "\n{}", l.t("relay_skipped"));
+            if scope == Scope::Requests {
+                earlier_requests(&mut text, c, l);
+            } else {
+                let _ = writeln!(text, "\n{}", l.t("relay_skipped"));
+            }
         }
         let _ = writeln!(text, "\n{} · {}", l.t("relay_user"), i + 1);
         if !quote(
@@ -130,7 +167,16 @@ pub(super) fn compose(c: &Chat, scope: Scope, include_files: bool, l: Lang) -> O
         ) {
             return None;
         }
-        for steer in &turn.trace.steers {
+        let steers = &turn.trace.steers;
+        let start = if recent {
+            steers.len().saturating_sub(3)
+        } else {
+            0
+        };
+        if start > 0 {
+            let _ = writeln!(text, "{}", l.t("relay_skipped"));
+        }
+        for steer in &steers[start..] {
             if !quote(&mut text, steer, if recent { 1000 } else { LIMIT }, l) {
                 return None;
             }
@@ -213,6 +259,46 @@ mod tests {
                 .contains("scale")
         );
     }
+    #[test]
+    fn requests_preserve_earlier_user_constraints_and_omit_old_assistant_text() {
+        let mut c = source();
+        for i in 0..8 {
+            c.turns.push(Turn {
+                prompt: format!("user {i}"),
+                answer: format!("assistant {i}"),
+                ..Default::default()
+            });
+        }
+        c.turns[2].trace.steers.push("Use the local cache".into());
+        c.turns[2].trace.steers.push("Do not publish".into());
+        c.turns[2]
+            .trace
+            .steers
+            .push("[Attached image: hidden.png]".into());
+        let s = compose(&c, Scope::Requests, false, Lang::En).unwrap();
+        let mut rest = s.as_str();
+        for item in [
+            "user 0",
+            "user 2",
+            "Use the local cache",
+            "Do not publish",
+            "user 3",
+            "user 7",
+            "assistant 7",
+        ] {
+            rest = rest.split_once(item).unwrap().1;
+        }
+        assert!(!s.contains("hidden.png") && !s.contains("assistant 2"));
+        c.turns[4].trace.steers = vec!["长".repeat(550); 80];
+        let s = compose(&c, Scope::Requests, false, Lang::Zh).unwrap();
+        assert!(
+            s.contains("user 0")
+                && s.contains("user 7")
+                && s.contains(Lang::Zh.t("relay_skipped"))
+                && s.len() <= LIMIT
+        );
+    }
+
     #[test]
     fn long_transfer_has_explicit_bounds_and_keeps_first_and_last_requests() {
         let mut c = source();

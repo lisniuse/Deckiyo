@@ -1505,5 +1505,9 @@
   "cli_vendor_update": "运行官方更新程序",
   "cli_vendor_caption": "允许 {agent} 的更新程序自行选择版本吗？Deckiyo 检测到 v{version}。",
   "cli_opencode_confirm": "OpenCode 会通过安装程序请求指定版本。请先关闭其他使用它的程序。",
-  "cli_manual_only": "此安装程序无法锁定版本，每次更新均需手动确认。"
+  "cli_manual_only": "此安装程序无法锁定版本，每次更新均需手动确认。",
+  "relay_requests": "目标、较早的用户要求与最近几轮",
+  "relay_earlier": "较早的用户要求摘录",
+  "relay_no_paths": "最近的执行记录里没有可确认的修改路径。",
+  "relay_edited_paths": "路径列表已被编辑。请核对正文，手动删除不想发送的路径。"
 }

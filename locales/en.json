@@ -1505,5 +1505,9 @@
   "cli_vendor_update": "Run the vendor updater",
   "cli_vendor_caption": "Let the {agent} updater choose the release? Deckiyo found v{version}.",
   "cli_opencode_confirm": "OpenCode will request the specified version from its installer. Close other copies first.",
-  "cli_manual_only": "This installer cannot lock the version. Confirm each update manually."
+  "cli_manual_only": "This installer cannot lock the version. Confirm each update manually.",
+  "relay_requests": "Goal, earlier instructions and recent turns",
+  "relay_earlier": "Excerpts from earlier user requests",
+  "relay_no_paths": "No verified edit paths were found in recent activity.",
+  "relay_edited_paths": "The paths were edited. Review the text and remove any unwanted paths manually."
 }

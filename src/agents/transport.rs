@@ -61,17 +61,20 @@ pub(super) fn image(path: &Path, l: Lang) -> Result<(String, String), String> {
     ))
 }
 pub(super) fn tool(c: &Context<'_>, id: &str, name: &str, input: &V, output: &V, status: Status) {
+    c.emit(Event::Tool(tool_record(id, name, input, output, status)))
+}
+pub(super) fn tool_record(id: &str, name: &str, input: &V, output: &V, status: Status) -> Tool {
     fn detail(v: &V) -> String {
         crate::short(&crate::activity::pretty(v.clone()), 16000)
     }
-    c.emit(Event::Tool(Tool {
+    Tool {
         id: id.into(),
         name: name.into(),
         input: detail(input),
         output: detail(output),
         status,
         ..Default::default()
-    }))
+    }
 }
 // The protocol loop must stay responsive even if the CLI stops reading stdin.
 // One writer preserves line ordering; the protocol loop owns the process and

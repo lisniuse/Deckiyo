@@ -6,6 +6,9 @@ use std::collections::BTreeSet;
 pub(super) struct Children {
     root: String,
     calls: BTreeSet<String>,
+    // Result receipts often arrive after task_notification retired a grant.
+    // A matching result must never be evidence for issuing a new stop ticket.
+    awaiting_usage: BTreeSet<String>,
     pending: BTreeMap<String, (u64, Instant)>,
 }
 
@@ -33,6 +36,24 @@ impl Children {
 }
 
 impl Tracker {
+    pub(in crate::agents) fn claude_owner(&self, v: &V) -> bool {
+        !self.claude.root.is_empty()
+            && v["session_id"] == self.claude.root.as_str()
+            && v["parent_tool_use_id"].is_null()
+    }
+    pub(in crate::agents) fn claude_result<'a>(
+        &mut self,
+        v: &'a V,
+    ) -> Option<(&'a str, usage::Usage)> {
+        if !self.claude_owner(v) {
+            return None;
+        }
+        let (id, receipt) = usage::claude_result(v)?;
+        self.claude
+            .awaiting_usage
+            .remove(id)
+            .then_some((id, receipt))
+    }
     pub(in crate::agents) fn claude(&mut self, c: &Context<'_>, v: &V) {
         let kind = s(v, "type");
         let sub = s(v, "subtype");
@@ -61,7 +82,7 @@ impl Tracker {
             return;
         }
         let owner = s(v, "session_id");
-        if owner.is_empty() || owner != self.claude.root || !v["parent_tool_use_id"].is_null() {
+        if !self.claude_owner(v) {
             return;
         }
         if kind == "assistant" {
@@ -73,6 +94,9 @@ impl Tracker {
                     && clean(id)
                 {
                     self.claude.calls.insert(id.into());
+                    if self.claude.awaiting_usage.len() < MAX_CHILDREN {
+                        self.claude.awaiting_usage.insert(id.into());
+                    }
                 }
             }
             return;

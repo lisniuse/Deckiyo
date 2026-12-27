@@ -1489,5 +1489,13 @@
   "child_stop_yes": "确认停止",
   "child_stop_wait": "等待后端确认…",
   "relay_allow_wait": "允许预约额度恢复后续接一次",
-  "relay_allow_help": "Codex 和 Claude 每次都需要你确认。关闭会取消所有已预约的续接。"
+  "relay_allow_help": "Codex 和 Claude 每次都需要你确认。关闭会取消所有已预约的续接。",
+  "worker_task_tokens": "任务快照",
+  "worker_response_tokens": "子任务末次响应",
+  "worker_thread_tokens": "子线程累计",
+  "worker_run_tokens": "子任务已报告用量",
+  "worker_partial_tokens": "子任务已报告小计 · 部分用量缺失",
+  "worker_cache_read": "缓存读取",
+  "worker_cache_write": "缓存写入",
+  "worker_includes": "（含{cache}）"
 }

@@ -52,6 +52,7 @@ impl Watch {
             session: req.session.clone(),
             output: out.clone(),
             active: Default::default(),
+            settled: Default::default(),
         };
         let api = api.clone();
         let wake = wake.cloned();
@@ -140,6 +141,7 @@ struct Child {
     origin: Origin,
     ticket: u64,
     pending: Option<Instant>,
+    usage: Option<usage::Usage>,
 }
 struct Runs {
     owner: String,
@@ -147,6 +149,7 @@ struct Runs {
     session: Option<String>,
     output: Sender<Event>,
     active: BTreeMap<String, Child>,
+    settled: BTreeMap<String, (Origin, usage::Usage)>,
 }
 fn status(row: &V) -> Option<Status> {
     match row["status"].as_str()? {
@@ -205,7 +208,10 @@ impl Runs {
             .as_str()
             .or_else(|| row["latest_message"].as_str())
             .unwrap_or_default();
-        if let Some(task) = crate::background::task(&format!("agent:{run}"), label, state, detail) {
+        if let Some(mut task) =
+            crate::background::task(&format!("agent:{run}"), label, state, detail)
+        {
+            task.child_usage = usage::whale(row).map(Box::new);
             let _ = self.output.send(Event::Tool(task));
         }
     }
@@ -215,6 +221,11 @@ impl Runs {
                 self.signal(Change::Refused(old.ticket));
             }
             self.signal(Change::Remove(old.ticket));
+            if let Some(receipt) = usage::whale(row)
+                && self.settled.len() < MAX_CHILDREN
+            {
+                self.settled.insert(run.into(), (old.origin, receipt));
+            }
             self.report(row, run, state);
         }
     }
@@ -239,15 +250,40 @@ impl Runs {
                     self.retire(&run, state, row);
                     changed = true;
                 } else {
-                    if c.pending.is_some_and(|t| t.elapsed() >= ACK) {
+                    let overdue = c.pending.is_some_and(|t| t.elapsed() >= ACK);
+                    let ticket = c.ticket;
+                    if overdue {
                         c.pending = None;
-                        let ticket = c.ticket;
+                    }
+                    let usage = usage::whale(row);
+                    if usage.is_some() && usage != c.usage {
+                        c.usage = usage;
+                        self.report(row, &run, state);
+                        changed = true;
+                    }
+                    if overdue {
                         self.signal(Change::Refused(ticket));
                         changed = true;
                     }
                     observed.insert(run);
                 }
-            } else if state == Status::Running && self.active.len() < MAX_CHILDREN {
+            } else if state != Status::Running {
+                // Short tasks can finish between polls. A terminal receipt is
+                // display-only, even when it is the first record we observe.
+                if let Some(receipt) = usage::whale(row) {
+                    let update = self
+                        .settled
+                        .get(&run)
+                        .map_or(self.settled.len() < MAX_CHILDREN, |(old, before)| {
+                            old == &origin && *before != receipt
+                        });
+                    if update {
+                        self.report(row, &run, state);
+                        self.settled.insert(run, (origin, receipt));
+                        changed = true;
+                    }
+                }
+            } else if self.active.len() < MAX_CHILDREN && !self.settled.contains_key(&run) {
                 let ticket = next();
                 self.report(row, &run, state);
                 self.signal(Change::Register {
@@ -262,6 +298,7 @@ impl Runs {
                         origin,
                         ticket,
                         pending: None,
+                        usage: usage::whale(row),
                     },
                 );
                 observed.insert(run);
@@ -333,6 +370,7 @@ mod tests {
             turn: "turn".into(),
             session: None,
             active: Default::default(),
+            settled: Default::default(),
             output: mpsc::channel().0,
         };
         let row = json!({
@@ -396,6 +434,78 @@ mod tests {
         assert!(
             rx.try_iter()
                 .any(|e| matches!(e,Event::Tool(t) if t.status==Status::Stopped))
+        );
+        assert!(runs.active.is_empty());
+    }
+    #[test]
+    fn short_completed_runs_are_metered_without_creating_a_stop_grant() {
+        let (mut runs, mut row) = fixture();
+        let (tx, rx) = mpsc::channel();
+        runs.output = tx;
+        row["status"] = json!("completed");
+        row["usage"] =
+            json!({"status":"reported","input_tokens":17,"output_tokens":4,"total_tokens":21});
+        let mut other = row.clone();
+        other["runtime_origin_turn_id"] = json!("foreign-turn");
+        assert!(!runs.sync(&[other]));
+        assert!(runs.sync(std::slice::from_ref(&row)));
+        assert!(!runs.sync(std::slice::from_ref(&row)));
+        assert!(runs.active.is_empty());
+        let mut turn = crate::state::Turn::default();
+        let events = rx.try_iter().collect::<Vec<_>>();
+        assert_eq!(events.len(), 1);
+        for event in events {
+            let Event::Tool(t) = event else {
+                panic!("unexpected control")
+            };
+            turn.activity.append_native(t);
+        }
+        turn.save_calls(Agent::CodeWhale);
+        let mut restored: crate::state::Turn =
+            serde_json::from_value(serde_json::to_value(&turn).unwrap()).unwrap();
+        restored.restore_calls(Agent::CodeWhale);
+        let t = &restored.activity.tools[0];
+        assert_eq!(t.background_id(), Some("agent:run-456"));
+        assert!(
+            t.child_usage
+                .as_ref()
+                .unwrap()
+                .label(crate::Lang::En)
+                .contains("21 tokens")
+        );
+        assert!(restored.usage.is_none());
+    }
+    #[test]
+    fn repeated_worker_polls_update_only_changed_usage_and_retain_the_stop_ticket() {
+        let (mut runs, mut row) = fixture();
+        let (tx, rx) = mpsc::channel();
+        runs.output = tx;
+        assert!(runs.sync(std::slice::from_ref(&row)));
+        let ticket = runs.active["run-456"].ticket;
+        row["usage"] = json!({"status":"reported","total_tokens":54});
+        assert!(runs.sync(std::slice::from_ref(&row)));
+        assert!(!runs.sync(std::slice::from_ref(&row)));
+        row["usage"]["total_tokens"] = json!(63);
+        assert!(runs.sync(std::slice::from_ref(&row)));
+        assert_eq!(runs.active["run-456"].ticket, ticket);
+        row["status"] = json!("completed");
+        assert!(runs.sync(std::slice::from_ref(&row)));
+        assert!(!runs.sync(std::slice::from_ref(&row)));
+        let mut activity = crate::activity::Activity::default();
+        for e in rx.try_iter() {
+            if let Event::Tool(t) = e {
+                activity.append_native(t);
+            }
+        }
+        assert_eq!(activity.tools.len(), 1);
+        let t = &activity.tools[0];
+        assert_eq!(t.status, Status::Success);
+        assert!(
+            t.child_usage
+                .as_ref()
+                .unwrap()
+                .label(crate::Lang::En)
+                .contains("63 tokens")
         );
         assert!(runs.active.is_empty());
     }

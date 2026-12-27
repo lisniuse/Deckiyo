@@ -35,6 +35,7 @@ pub struct Tool {
     pub output: String,
     pub status: Status,
     pub ms: Option<u64>,
+    pub(crate) child_usage: Option<Box<crate::agents::children::usage::Usage>>,
     pub open: bool,
 }
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -280,6 +281,9 @@ impl Activity {
             }
             previous.status = t.status;
             previous.ms = t.ms.or(previous.ms);
+            if t.child_usage.is_some() {
+                previous.child_usage = t.child_usage.take();
+            }
             if previous.input.is_empty() {
                 previous.input = t.input.clone();
             }
@@ -313,6 +317,12 @@ impl Activity {
                     call.input = t.input;
                 }
                 call.ms = t.ms;
+                if t.child_usage.is_some()
+                    && matches!(call.name.as_str(), "Agent" | "Task")
+                    && !t.id.is_empty()
+                {
+                    call.child_usage = t.child_usage;
+                }
                 call.output = t.output;
                 if !t.presented.is_empty() {
                     call.name = "present".into();
@@ -388,6 +398,14 @@ impl Activity {
                 });
             if let Some(i) = found {
                 let current = &mut self.tools[i];
+                // A positional match can hydrate text, never metering data.
+                if current.child_usage.is_none()
+                    && !call.id.is_empty()
+                    && current.id == call.id
+                    && current.name == call.name
+                {
+                    current.child_usage = call.child_usage;
+                }
                 if current.id.is_empty() {
                     current.id = call.id;
                 }

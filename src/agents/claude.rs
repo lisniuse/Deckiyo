@@ -104,7 +104,9 @@ impl Protocol for Claude {
                     "task_started" | "task_progress" | "task_notification"
                 ) =>
             {
-                if let Some(task) = crate::background::claude(v) {
+                if self.children.claude_owner(v)
+                    && let Some(task) = crate::background::claude(v)
+                {
                     c.emit(Event::Tool(task));
                 }
             }
@@ -189,6 +191,7 @@ impl Protocol for Claude {
                         c.emit(Signal::quota(row).event());
                     }
                 }
+                let receipt = self.children.claude_result(v);
                 for part in msg["content"].as_array().into_iter().flatten() {
                     match s(part, "type") {
                         "text"
@@ -210,25 +213,34 @@ impl Protocol for Claude {
                             &V::Null,
                             Status::Running,
                         ),
-                        "tool_result" => tool(
-                            c,
-                            s(part, "tool_use_id"),
-                            "tool",
-                            &V::Null,
-                            &part["content"],
-                            if part["is_error"] == true {
-                                Status::Failed
-                            } else {
-                                Status::Success
-                            },
-                        ),
+                        "tool_result" => {
+                            let id = s(part, "tool_use_id");
+                            let mut record = transport::tool_record(
+                                id,
+                                "tool",
+                                &V::Null,
+                                &part["content"],
+                                if part["is_error"] == true {
+                                    Status::Failed
+                                } else {
+                                    Status::Success
+                                },
+                            );
+                            record.child_usage = receipt
+                                .filter(|(call, _)| *call == id)
+                                .map(|(_, u)| Box::new(u));
+                            c.emit(Event::Tool(record));
+                        }
                         _ => {}
                     }
                 }
-                if let (Some(i), Some(o)) = (
-                    msg["usage"]["input_tokens"].as_u64(),
-                    msg["usage"]["output_tokens"].as_u64(),
-                ) {
+                if v["type"] == "assistant"
+                    && self.children.claude_owner(v)
+                    && let (Some(i), Some(o)) = (
+                        msg["usage"]["input_tokens"].as_u64(),
+                        msg["usage"]["output_tokens"].as_u64(),
+                    )
+                {
                     let current = i
                         .saturating_add(
                             msg["usage"]["cache_read_input_tokens"]

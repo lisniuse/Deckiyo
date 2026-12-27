@@ -636,6 +636,15 @@ impl Transcript {
                     self.cwd = d.into()
                 }
                 self.message(&row["message"]);
+                if self.details
+                    && let Some((id, usage)) = children::usage::claude_result(row)
+                    && let Some(t) = self.turns.last_mut()
+                    && let Some(tool) = t.activity.tools.iter_mut().find(|tool| {
+                        tool.id == id && matches!(tool.name.as_str(), "Agent" | "Task")
+                    })
+                {
+                    tool.child_usage = Some(Box::new(usage));
+                }
             }
             return Some(());
         }
@@ -1154,6 +1163,8 @@ pub(crate) struct SavedCall {
     task_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     task_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child_usage: Option<Box<children::usage::Usage>>,
     offset: usize,
     status: Status,
     ms: Option<u64>,
@@ -1187,7 +1198,12 @@ impl Turn {
                         self.tools.push(tool.name.clone());
                         let task = tool.background_id().is_some();
                         self.calls.push(SavedCall {
-                            task_id: if task { tool.id.clone() } else { String::new() },
+                            task_id: if task || tool.child_usage.is_some() {
+                                tool.id.clone()
+                            } else {
+                                String::new()
+                            },
+                            child_usage: tool.child_usage.clone(),
                             task_title: if task {
                                 tool.target.clone()
                             } else {
@@ -1213,6 +1229,9 @@ impl Turn {
         }
     }
     pub(crate) fn restore_calls(&mut self, agent: Agent) {
+        if agent.native() && !self.calls.iter().any(|c| c.child_usage.is_some()) {
+            return;
+        }
         let legacy = agent == Agent::Jcode && self.answer.contains("[Jcode: ");
         if self.calls.is_empty() && !legacy || self.calls.len() != self.tools.len() {
             return;
@@ -1234,6 +1253,7 @@ impl Turn {
                 name: name.clone(),
                 status: call.status,
                 ms: call.ms,
+                child_usage: call.child_usage.clone(),
                 input: call.input.clone(),
                 output: call.output.clone(),
                 presented: if name == "present" {
@@ -1259,6 +1279,45 @@ impl Turn {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn claude_history_matches_only_agent_calls_and_round_trips_typed_usage() {
+        for name in ["Task", "Agent", "Read"] {
+            let mut t = Transcript {
+                details: true,
+                ..Default::default()
+            };
+            for row in [
+                json!({"type":"user","sessionId":"s","message":{"role":"user","content":"Review"}}),
+                json!({"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[
+                    {"type":"tool_use","id":"tool-1","name":name,"input":{}}]}}),
+                json!({"type":"user","sessionId":"s","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"tool-1","content":"test output"}]},
+                    "toolUseResult":{"status":"completed","agentId":"agent-1","totalTokens":37,
+                        "usage":{"input_tokens":8,"output_tokens":5,"cache_read_input_tokens":24},
+                        "prompt":"unrelated raw metadata"}}),
+            ] {
+                t.line(Agent::Claude, "s", &row).unwrap();
+            }
+            let mut turn = t.turns.pop().unwrap();
+            assert!(turn.usage.is_none());
+            let expected = turn.activity.tools[0].child_usage.clone();
+            assert_eq!(expected.is_some(), name != "Read");
+            turn.save_calls(Agent::Claude);
+            let mut value = serde_json::to_value(&turn).unwrap();
+            assert!(!value.to_string().contains("unrelated raw metadata"));
+            let mut restored: Turn = serde_json::from_value(value.clone()).unwrap();
+            restored.restore_calls(Agent::Claude);
+            assert_eq!(restored.activity.tools[0].child_usage, expected);
+            value["calls"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("child_usage");
+            let mut old: Turn = serde_json::from_value(value).unwrap();
+            old.restore_calls(Agent::Claude);
+            assert!(old.activity.tools[0].child_usage.is_none());
+        }
+    }
+
     const POKE: &str = "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 1 incomplete todo. Keep working on them.\nActionable todos:\n- \"Check docs\"\n</system-reminder>";
 
     #[test]

@@ -3,6 +3,7 @@
 mod claude;
 mod codex;
 mod opencode;
+pub(crate) mod usage;
 pub(crate) mod whale;
 
 use super::{Agent, Channel, Context, Event};

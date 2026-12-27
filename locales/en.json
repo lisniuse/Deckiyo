@@ -1489,5 +1489,13 @@
   "child_stop_yes": "Stop this task",
   "child_stop_wait": "Waiting for confirmation…",
   "relay_allow_wait": "Allow a one-time continuation after a quota reset",
-  "relay_allow_help": "Codex and Claude require confirmation for each request. Turning this off cancels all scheduled continuations."
+  "relay_allow_help": "Codex and Claude require confirmation for each request. Turning this off cancels all scheduled continuations.",
+  "worker_task_tokens": "Task snapshot",
+  "worker_response_tokens": "Last child response",
+  "worker_thread_tokens": "Child thread total",
+  "worker_run_tokens": "Reported for this worker",
+  "worker_partial_tokens": "Reported subtotal · incomplete",
+  "worker_cache_read": "cache read",
+  "worker_cache_write": "cache write",
+  "worker_includes": " (includes {cache})"
 }

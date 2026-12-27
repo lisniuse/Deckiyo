@@ -574,9 +574,7 @@ impl Deck {
             for chat in &mut chats {
                 crate::agents::pi::scope_legacy(chat);
                 for turn in &mut chat.turns {
-                    if !chat.agent.native() {
-                        turn.restore_calls(chat.agent);
-                    }
+                    turn.restore_calls(chat.agent);
                     if !turn.delivered.is_empty()
                         && !turn.activity.tools.iter().any(|t| !t.presented.is_empty())
                     {
@@ -1363,7 +1361,11 @@ impl Deck {
                     }
                     Event::End(stopped) => {
                         turn.activity.finish(stopped);
-                        if !chat.agent.native() && !self.workspaces.temporary(&chat.cwd) {
+                        // CodeWhale's agent-run receipts are not part of its native transcript.
+                        if (!chat.agent.native()
+                            || turn.activity.tools.iter().any(|t| t.child_usage.is_some()))
+                            && !self.workspaces.temporary(&chat.cwd)
+                        {
                             turn.save_calls(chat.agent);
                         }
                         if stopped {

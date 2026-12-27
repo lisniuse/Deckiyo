@@ -1266,5 +1266,14 @@
   "prefs_navigation": "会话导航",
   "reopen_chat": "重新打开已关闭的会话",
   "ask_read": "查看原问题",
-  "ask_read_tip": "回看原问题，保留当前回答和滚动位置"
+  "ask_read_tip": "回看原问题，保留当前回答和滚动位置",
+  "pane_menu": "会话布局",
+  "pane_sides": "左右分屏",
+  "pane_stack": "上下分屏",
+  "pane_focus": "切换到另一个会话",
+  "pane_close": "关闭会话视图",
+  "pane_right": "在右侧打开",
+  "pane_below": "在下方打开",
+  "pane_compose": "点击这里输入回复…",
+  "no_closed_chats": "没有最近关闭的会话。"
 }

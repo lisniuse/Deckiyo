@@ -1,0 +1,187 @@
+use super::*;
+use crate::tests::{click, preview};
+use cpui::{Context, Offscreen};
+fn fixture(root: &std::path::Path, l: Lang) -> Deck {
+    let mut a = Deck::new();
+    a.file = Some(root.to_owned());
+    a.version = "0.10.5".into();
+    a.data.lang = l;
+    a.data.cwd = "Atlas".into();
+    let zh = l == Lang::Zh;
+    for (n, agent) in [Agent::CodeWhale, Agent::Codex].into_iter().enumerate() {
+        let (title, prompt, answer, model) = match (n, zh) {
+            (0, true) => (
+                "修复搜索结果错乱",
+                "搜索为什么偶尔退回上一次的结果？",
+                "## 旧请求覆盖了新结果\n\n在发起请求时记录序号，只有最后一次请求可以更新列表。\n\n~~~ts\nconst id = ++latest;\nconst items = await search(query);\nif (id === latest) update(items);\n~~~\n\n已覆盖两次请求逆序返回的场景。",
+                "deepseek-flash",
+            ),
+            (0, false) => (
+                "Fix stale search results",
+                "Why does search show an older result?",
+                "## A stale response wins\n\nAllow only the latest request to update the list.\n\n~~~ts\nconst id = ++latest;\nconst items = await search(query);\nif (id === latest) update(items);\n~~~",
+                "deepseek-flash",
+            ),
+            (_, true) => (
+                "审查搜索逻辑",
+                "帮我审查上次的修改，还要注意哪些边界？",
+                "## 建议补充两项测试\n\n1. 清空输入框时，旧请求不能重新填入搜索结果。\n2. 离开页面后，未完成的请求应取消。\n\n**建议**　将序号校验也用于错误和加载状态。",
+                "gpt-5.4",
+            ),
+            (_, false) => (
+                "Review search changes",
+                "What edge cases should we test?",
+                "## Two cases to cover\n\n1. Clear the input while a request is running.\n2. Close the page before the response arrives.\n\n**Recommendation** Check errors and loading states too.",
+                "gpt-5.4",
+            ),
+        };
+        a.data.chats.push(state::Chat {
+            agent,
+            local_pin: false,
+            live: Default::default(),
+            stamp: n as u64,
+            provider: String::new(),
+            external: false,
+            title: title.into(),
+            session: Some(format!("session-{n}")),
+            cwd: a.data.cwd.clone(),
+            turns: vec![state::Turn {
+                prompt: prompt.into(),
+                answer: answer.into(),
+                model: model.into(),
+                ..Default::default()
+            }],
+        });
+    }
+    a
+}
+#[test]
+fn split_can_swap_independent_drafts_and_restore_the_saved_pair() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (lang, tag, w, h, stacked) in [
+        (Lang::Zh, "split-zh", 1370., 800., false),
+        (Lang::En, "split-en", 1320., 810., false),
+        (Lang::Zh, "split-stack", 1070., 886., true),
+        (Lang::En, "split-small", 740., 550., false),
+    ] {
+        let mut a = fixture(tmp.path(), lang);
+        a.switch(Some(0));
+        a.draft = if lang == Lang::Zh {
+            "再检查一下加载状态。"
+        } else {
+            "Check loading states too."
+        }
+        .into();
+        let original = a.draft.clone();
+        a.data.chats[1].live.draft = if lang == Lang::Zh {
+            "补上这两个测试。"
+        } else {
+            "Add tests for both."
+        }
+        .into();
+        let other = a.data.chats[1].live.draft.clone();
+        a.split_with(1, stacked);
+        let mut theme = crate::theme(false);
+        theme.motion = 0.;
+        let mut ctx = Context::new(theme);
+        let mut canvas = Offscreen::new(w, h, 1.).unwrap();
+        for _ in 0..8 {
+            ctx.frame(&mut canvas, &mut a);
+        }
+        preview(&canvas, tag);
+        click(&mut ctx, &mut canvas, &mut a, w - 170., h - 54.);
+        assert_eq!(a.selected, Some(1), "{tag}");
+        assert_eq!(a.other_chat(), Some(0));
+        assert_eq!(a.draft, other);
+        assert_eq!(a.data.chats[0].live.draft, original);
+        a.panes.ratio = 0.58;
+        a.save_layout();
+        let mut b = fixture(tmp.path(), lang);
+        b.read_layout(tmp.path());
+        for _ in 0..5 {
+            ctx.frame(&mut canvas, &mut b);
+        }
+        assert_eq!(b.selected, Some(1));
+        assert_eq!(b.other_chat(), Some(0));
+        assert_eq!(b.panes.stacked, stacked);
+        assert!(b.panes.second);
+        assert!((b.panes.ratio - 0.58).abs() < 0.001);
+        a.close_current();
+        assert!(!a.panes.open());
+        assert_eq!(a.selected, Some(0));
+        assert_eq!(a.draft, original);
+        ctx.input.push_shortcut(Shortcut::command('t').shift());
+        ctx.frame(&mut canvas, &mut a);
+        assert_eq!(a.selected, Some(1));
+        assert_eq!(a.draft, other);
+    }
+}
+#[test]
+fn split_draft_follows_its_own_agent_and_no_grants_are_transferred() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = fixture(tmp.path(), Lang::En);
+    a.switch(Some(0));
+    a.draft = "primary".to_string();
+    a.mode_override = Some(Mode::Yolo);
+    a.split_with(0, false);
+    assert!(a.selected.is_none());
+    a.select_agent(Agent::Codex);
+    a.draft = "other".into();
+    a.swap_panes();
+    assert_eq!(a.selected, Some(0));
+    assert_eq!(a.draft, "primary");
+    assert!(a.mode_override.is_none());
+    a.swap_panes();
+    assert!(a.selected.is_none());
+    assert_eq!(a.agent(), Agent::Codex);
+    assert_eq!(a.draft, "other");
+    a.close_current();
+    assert_eq!(a.selected, Some(0));
+    assert_eq!(a.draft, "primary");
+}
+
+#[test]
+fn split_routes_input_and_attachments_to_the_active_job_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = fixture(tmp.path(), Lang::En);
+    a.switch(Some(0));
+    let mut senders = vec![];
+    let mut receivers = vec![];
+    for c in &mut a.data.chats {
+        let (mut job, tx, _) = crate::engine::Job::simulated();
+        let (out, rx) = std::sync::mpsc::channel();
+        job.replies = out;
+        c.live.run = Some(state::RunningTurn::new(job, None));
+        senders.push(tx);
+        receivers.push(rx);
+    }
+    a.split_with(1, false);
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1140., 750., 1.).unwrap();
+    let path = tmp.path().join("local-note.txt");
+    std::fs::write(&path, "note").unwrap();
+    a.attach_paths(vec![path]);
+    for _ in 0..6 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    click(&mut ctx, &mut canvas, &mut a, 920., 660.);
+    assert_eq!(a.selected, Some(1));
+    assert_eq!(a.data.chats[0].live.files.len(), 1);
+    assert!(a.files.is_empty());
+    ctx.input.text = "review my changes".into();
+    ctx.frame(&mut canvas, &mut a);
+    assert_eq!(a.draft, "review my changes");
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Enter));
+    ctx.frame(&mut canvas, &mut a);
+    assert_eq!(a.data.chats[1].live.flow.queue.len(), 1);
+    assert!(a.data.chats[0].live.flow.queue.is_empty());
+    assert!(
+        a.data
+            .chats
+            .iter()
+            .all(|c| !c.live.run.as_ref().unwrap().job.stopping())
+    );
+    assert!(receivers.iter().all(|r| r.try_recv().is_err()));
+}

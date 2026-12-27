@@ -383,8 +383,12 @@ impl Deck {
                 .icon(I::ShieldCheck)
                 .icon_end(I::ChevronDown)
                 .tooltip(l.t("agent_managed_hint"))
-                .disabled(busy)
-                .response();
+                .disabled(busy);
+            let trigger = if w < 456. {
+                trigger.icon_only().response()
+            } else {
+                trigger.response()
+            };
             let mut choice = None;
             ui.dropdown_menu(&trigger).children(|ui| {
                 for (id, name) in &caps.modes {
@@ -422,8 +426,12 @@ impl Deck {
             .small()
             .ghost()
             .icon(I::ShieldCheck)
-            .tooltip(l.t("agent_managed_hint"))
-            .response();
+            .tooltip(l.t("agent_managed_hint"));
+        let trigger = if w < 456. {
+            trigger.icon_only().response()
+        } else {
+            trigger.response()
+        };
         ui.popover(&trigger).side(Side::Top).w(252).children(|ui| {
             ui.text(l.t("agent_managed_hint")).w_fill().text_size(13);
         });

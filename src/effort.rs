@@ -182,7 +182,9 @@ impl Deck {
             self.model()
         }
         .to_owned();
-        let max = if w < 600. {
+        let max = if w < 410. {
+            7
+        } else if w < 600. {
             if external { 10 } else { 16 }
         } else if w < 690. {
             22

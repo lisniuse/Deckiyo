@@ -23,6 +23,7 @@ mod manage;
 mod markdown_view;
 mod notifications;
 mod outline;
+mod panes;
 mod permissions;
 mod preferences;
 mod questions;
@@ -372,6 +373,7 @@ impl Deck {
                 } else {
                     ui.spacer();
                 }
+                self.split_menu(ui);
                 self.task_alerts(ui);
                 self.studio_header(ui);
                 self.jobs_button(ui);
@@ -565,6 +567,9 @@ impl App for Deck {
             .iter()
             .any(|k| ui.is_dialog_open(*k))
         {
+            if ui.shortcut_pressed(Shortcut::command('t').shift()) {
+                self.reopen_chat();
+            }
             if ui.shortcut_pressed(Shortcut::command('f'))
                 && self.selected.is_some()
                 && self.hub.page.is_empty()
@@ -588,6 +593,7 @@ impl App for Deck {
             }
         }
         let (width, h) = ui.window_size();
+        self.check_peer();
         let show = !self.collapsed && width >= 875.;
         let side = self.sidebar_size(width);
         let slide = ui.animate_with(
@@ -667,6 +673,17 @@ impl App for Deck {
                                     });
                                 }
                                 self.hub.view(ui, &self.data, &self.models);
+                            } else if self.panes.open() {
+                                let top = if self.native_bar {
+                                    34.
+                                } else {
+                                    ui.title_bar_insets().height.max(40.)
+                                };
+                                self.split_view(
+                                    ui,
+                                    (width - rail - 12.).max(300.),
+                                    (h - top - 14.).max(200.),
+                                );
                             } else if self.selected.is_none() {
                                 self.welcome(ui, w, h);
                             } else {

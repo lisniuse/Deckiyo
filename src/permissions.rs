@@ -131,6 +131,9 @@ impl Deck {
                     .w(190)
                     .aria_label(l.t("default_permission"))
                     .response(),
+                Scope::Session if self.panes.compact() => {
+                    button.small().icon_only().ghost().response()
+                }
                 Scope::Session => button.ghost().response(),
             }
         });

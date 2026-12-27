@@ -410,15 +410,24 @@ impl Deck {
                 }
             }
         }
-        let Some(chat) = self.selected.and_then(|i| self.data.chats.get(i)) else {
+        let visible = [self.selected, self.other_chat()];
+        for index in visible.into_iter().flatten() {
+            if let Some(c) = self.data.chats.get(index)
+                && !c.live.needs_details
+                && c.external
+                && c.live.revision.is_some()
+            {
+                self.keep_recent_details(c.live.id);
+            }
+        }
+        let Some(chat) = visible
+            .into_iter()
+            .flatten()
+            .filter_map(|i| self.data.chats.get(i))
+            .find(|c| c.live.needs_details)
+        else {
             return;
         };
-        if !chat.live.needs_details {
-            if chat.external && chat.live.revision.is_some() {
-                self.keep_recent_details(chat.live.id);
-            }
-            return;
-        }
         if self.syncing.is_some() || self.details.is_some() {
             return;
         }

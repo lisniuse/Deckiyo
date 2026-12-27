@@ -369,6 +369,7 @@ pub fn short(s: &str, n: usize) -> String {
     }
 }
 pub struct Deck {
+    pub(crate) panes: crate::panes::Panes,
     pub(crate) studio: crate::studio::Studio,
     pub(crate) rewind: crate::rewind::Manager,
     pub agents: crate::agents::Manager,
@@ -481,6 +482,7 @@ impl Deck {
     }
     pub fn new() -> Self {
         Self {
+            panes: Default::default(),
             studio: Default::default(),
             rewind: Default::default(),
             data: Store::default(),
@@ -699,7 +701,7 @@ impl Deck {
         self.new_drafts
             .insert((agent, self.data.cwd.clone()), draft);
     }
-    fn take_new_draft(&mut self) -> (String, Vec<Attachment>) {
+    pub(crate) fn take_new_draft(&mut self) -> (String, Vec<Attachment>) {
         self.new_drafts
             .remove(&(self.agent(), self.data.cwd.clone()))
             .unwrap_or_default()
@@ -711,6 +713,7 @@ impl Deck {
         }
     }
     pub fn switch(&mut self, idx: Option<usize>) {
+        let peer_anchor = idx.and_then(|i| self.before_switch_pane(i));
         self.layout.pending = false;
         self.layout.jump = None;
         if let Some(i) = self.selected {
@@ -776,6 +779,12 @@ impl Deck {
         });
         self.focus = true;
         self.end = true;
+        if let Some(anchor) = peer_anchor
+            && let Some(i) = idx
+        {
+            self.layout.jump = Some((self.data.chats[i].live.id, anchor));
+            self.end = false;
+        }
     }
     pub fn change_workspace(&mut self, path: PathBuf) {
         // A new-chat draft can be moved to another project. A follow-up

@@ -1266,5 +1266,14 @@
   "prefs_navigation": "In conversations",
   "reopen_chat": "Reopen closed chat",
   "ask_read": "View question",
-  "ask_read_tip": "Read the question while keeping your place in the answer"
+  "ask_read_tip": "Read the question while keeping your place in the answer",
+  "pane_menu": "Chat layout",
+  "pane_sides": "Split side by side",
+  "pane_stack": "Split top and bottom",
+  "pane_focus": "Focus the other chat",
+  "pane_close": "Close chat view",
+  "pane_right": "Open on the right",
+  "pane_below": "Open below",
+  "pane_compose": "Click to write a reply…",
+  "no_closed_chats": "No recently closed chats."
 }

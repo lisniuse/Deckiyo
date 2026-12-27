@@ -918,6 +918,8 @@ pub(crate) fn groups(chats: &[Chat], projects: &[PathBuf], agent: Agent) -> Vec<
 
 #[derive(Default)]
 struct TreeEvent {
+    split: Option<(usize, bool)>,
+    close: bool,
     pick: Option<usize>,
     action: Option<HistoryAction>,
     pin_chat: Option<usize>,
@@ -1121,6 +1123,14 @@ impl Deck {
             ui.context_menu(&resp).children(|ui| {
                 if pin_item(ui, l, pinned) {
                     event.pin_chat = Some(i);
+                }
+                for (stacked, key) in [(false, "pane_right"), (true, "pane_below")] {
+                    if ui.menu_item(l.t(key)).icon(I::SplitView).clicked() {
+                        event.split = Some((i, stacked));
+                    }
+                }
+                if selected && ui.menu_item(l.t("pane_close")).icon(I::Close).clicked() {
+                    event.close = true;
                 }
                 if ui
                     .menu_item(l.t("rename_chat"))
@@ -1514,7 +1524,11 @@ impl Deck {
         if event.refresh {
             self.sync_history();
         }
-        if let Some(action) = event.action {
+        if let Some((i, stacked)) = event.split {
+            self.split_with(i, stacked);
+        } else if event.close {
+            self.close_current();
+        } else if let Some(action) = event.action {
             self.begin_history_action(ui, action);
         } else if let Some(i) = event.pick {
             self.switch(Some(i));

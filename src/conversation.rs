@@ -311,8 +311,20 @@ impl Deck {
                             let before = self.draft.clone();
                             let field = ui
                                 .textarea(&mut self.draft)
-                                .multiline(if compact { 2 } else { 3 })
-                                .max_rows(if compact { 3 } else { 6 })
+                                .multiline(if self.panes.open() && compact {
+                                    1
+                                } else if compact {
+                                    2
+                                } else {
+                                    3
+                                })
+                                .max_rows(if self.panes.open() && compact {
+                                    2
+                                } else if compact {
+                                    3
+                                } else {
+                                    6
+                                })
                                 .placeholder(if busy {
                                     hint_keys.clone()
                                 } else {
@@ -464,13 +476,23 @@ impl Deck {
         }
     }
     pub fn conversation(&mut self, ui: &mut Ui<'_>, w: f32, h: f32) {
+        self.conversation_at(ui, w, h, self.selected.unwrap(), true);
+    }
+    pub(crate) fn conversation_at(
+        &mut self,
+        ui: &mut Ui<'_>,
+        w: f32,
+        h: f32,
+        index: usize,
+        active: bool,
+    ) {
         let l = self.data.lang;
         let t = ui.theme();
-        let busy = self.current_run().is_some();
         let style = self.data.fonts.chat(l);
-        let chat = &mut self.data.chats[self.selected.unwrap()];
+        let chat = &mut self.data.chats[index];
+        let busy = chat.live.run.is_some();
         if let Some(notice) = chat.history_notice(l, self.syncing.is_some()) {
-            let retry = ui.column().w_fill().h(h).gap(10).p(22).children(|ui| {
+            let retry = ui.column().fill().gap(10).p(22).children(|ui| {
                 if notice.loading {
                     ui.row().gap(8).items_center().children(|ui| {
                         ui.spinner().size(16);
@@ -498,10 +520,13 @@ impl Deck {
         let stopping = chat.live.run.as_ref().is_some_and(|r| r.job.stopping());
         let compacting = !stopping && chat.live.run.as_ref().is_some_and(|r| r.compacting);
         let count = chat.turns.len();
-        let find = chat
-            .live
-            .find
-            .bar(ui, &chat.turns, &mut chat.live.jump, l, w);
+        let find = if active {
+            chat.live
+                .find
+                .bar(ui, &chat.turns, &mut chat.live.jump, l, w)
+        } else {
+            None
+        };
         let mut recall = false;
         let mut extra = None;
         let mut rewind = None;
@@ -686,6 +711,15 @@ impl Deck {
                                             });
                                         }
                                         if !running {
+                                            if w < 580.
+                                                && show_time
+                                                && turn.error.is_empty()
+                                                && let Some(text) = turn
+                                                    .completed_ms
+                                                    .and_then(|ms| completed_at(ms, l))
+                                            {
+                                                ui.text(text).muted().text_size(12).truncate();
+                                            }
                                             ui.row().w_fill().gap(6).children(|ui| {
                                                 if !turn.answer.is_empty()
                                                     && icon(ui, I::Copy, l.t("copy"))
@@ -714,6 +748,7 @@ impl Deck {
                                                     extra = Some((idx, 3));
                                                 }
                                                 if show_time
+                                                    && w >= 580.
                                                     && turn.error.is_empty()
                                                     && let Some(text) = turn
                                                         .completed_ms
@@ -722,7 +757,28 @@ impl Deck {
                                                     ui.text(text).muted().text_size(12).truncate();
                                                 }
                                                 ui.spacer();
-                                                if let Some((a, b)) = turn.usage {
+                                                if let Some((a, b)) = turn.usage
+                                                    && w < 580.
+                                                {
+                                                    let rate = output_rate(b, turn.duration_ms, l)
+                                                        .unwrap_or_else(|| {
+                                                            format!("{} {}", b, l.t("tokens"))
+                                                        });
+                                                    let tooltip = format!(
+                                                        "{} {} · {} {} {}\n{}",
+                                                        l.t("token_in"),
+                                                        a,
+                                                        l.t("token_out"),
+                                                        b,
+                                                        l.t("tokens"),
+                                                        l.t("token_rate_hint")
+                                                    );
+                                                    ui.text(rate)
+                                                        .text_size(12)
+                                                        .muted()
+                                                        .truncate()
+                                                        .tooltip(tooltip);
+                                                } else if let Some((a, b)) = turn.usage {
                                                     if let Some(rate) =
                                                         output_rate(b, turn.duration_ms, l)
                                                     {
@@ -757,7 +813,9 @@ impl Deck {
                         });
                     });
             });
-        if let Some(row) = chat.live.jump.take() {
+        if !active {
+            self.panes.track(ui, &area, chat);
+        } else if let Some(row) = chat.live.jump.take() {
             ui.set_top_row(&area, row, 0.);
             self.end = false;
         } else if let Some((id, anchor)) = self.layout.jump
@@ -789,6 +847,9 @@ impl Deck {
             run.job.cancel();
             ui.request_repaint();
         }
+        if !active && (extra.is_some() || rewind.is_some()) {
+            self.switch(Some(index));
+        }
         if let Some((idx, kind)) = extra {
             match kind {
                 0 => self.quote_turn(idx),
@@ -802,6 +863,9 @@ impl Deck {
         if let Some((idx, edit)) = rewind {
             self.begin_rewind(idx, edit, ui);
         }
+        if !active || self.selected != Some(index) {
+            return;
+        }
         ui.column()
             .w(w)
             .pt(6)
@@ -809,7 +873,7 @@ impl Deck {
             .gap(8)
             .items_center()
             .children(|ui| {
-                let chat = &mut self.data.chats[self.selected.unwrap()];
+                let chat = &mut self.data.chats[index];
                 if waiting
                     && let Some(run) = &mut chat.live.run
                     && let Some(form) = run.questions.first_mut()

@@ -282,7 +282,7 @@ impl Form {
                     ui.key(&self.id, |ui| {
                         ui.scroll()
                             .w_fill()
-                            .max_h((h * 0.43).clamp(135., 360.))
+                            .max_h((h * 0.43).clamp(65., 360.).min((h - 125.).max(60.)))
                             .pr(6)
                             .gap(9)
                             .children(|ui| {
@@ -427,7 +427,7 @@ impl Form {
                 ui.key((&self.id, page), |ui| {
                     ui.scroll()
                         .w_fill()
-                        .max_h((h * 0.45).clamp(155., 410.))
+                        .max_h((h * 0.45).clamp(65., 410.).min((h - 125.).max(60.)))
                         .pr(6)
                         .gap(8)
                         .children(|ui| q.draw(ui, l, locked));

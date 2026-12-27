@@ -30,6 +30,7 @@ impl Agent {
             (Self::Jcode, true) => mark!("jcode-dark"),
             (Self::Antigravity, _) => mark!("antigravity"),
             (Self::OpenCode, _) => mark!("opencode"),
+            (Self::Muse, _) => mark!("muse"),
             (Self::Pi, false) => mark!("pi"),
             (Self::Pi, true) => mark!("pi-dark"),
             (Self::Acp, false) => mark!("acp"),
@@ -120,6 +121,9 @@ impl Change<'_> {
         let mut next = deck.data.agents.clone();
         match self {
             Self::Program(form) => {
+                if deck.cli_installing(a) {
+                    return Err("cli_installing");
+                }
                 let path = PathBuf::from(form.path.trim().trim_matches('"'));
                 if path.as_os_str().is_empty() {
                     next.paths.remove(&a);
@@ -127,6 +131,9 @@ impl Change<'_> {
                     next.paths.insert(a, path);
                 } else {
                     return Err("agent_bad_path");
+                }
+                if next.paths.get(&a) != deck.data.agents.paths.get(&a) {
+                    next.cli_updates.remove(&a);
                 }
                 if a == Agent::Acp {
                     next.args = serde_json::from_str(&form.args).map_err(|_| "agent_bad_args")?;
@@ -222,7 +229,9 @@ pub(super) fn valid(p: &Path) -> bool {
 
 impl Deck {
     pub fn agent_available(&self, a: Agent) -> bool {
-        a.valid_path(self.agent_path(a)) && !self.data.agents.disabled.contains(&a)
+        !self.cli_installing(a)
+            && a.valid_path(self.agent_path(a))
+            && !self.data.agents.disabled.contains(&a)
     }
     pub fn agent_picker(&mut self, ui: &mut Ui<'_>, w: f32) {
         let l = self.data.lang;
@@ -383,8 +392,12 @@ impl Deck {
                 .icon(I::ShieldCheck)
                 .icon_end(I::ChevronDown)
                 .tooltip(l.t("agent_managed_hint"))
-                .disabled(busy)
-                .response();
+                .disabled(busy);
+            let trigger = if w < 456. {
+                trigger.icon_only().response()
+            } else {
+                trigger.response()
+            };
             let mut choice = None;
             ui.dropdown_menu(&trigger).children(|ui| {
                 for (id, name) in &caps.modes {
@@ -422,8 +435,12 @@ impl Deck {
             .small()
             .ghost()
             .icon(I::ShieldCheck)
-            .tooltip(l.t("agent_managed_hint"))
-            .response();
+            .tooltip(l.t("agent_managed_hint"));
+        let trigger = if w < 456. {
+            trigger.icon_only().response()
+        } else {
+            trigger.response()
+        };
         ui.popover(&trigger).side(Side::Top).w(252).children(|ui| {
             ui.text(l.t("agent_managed_hint")).w_fill().text_size(13);
         });
@@ -635,6 +652,7 @@ impl Deck {
             Agent::Antigravity => "prefs-agy-file",
             Agent::OpenCode => "prefs-oc-file",
             Agent::Pi => "prefs-pi-file",
+            Agent::Muse => "prefs-muse-file",
             Agent::Acp => "prefs-acp-file",
             Agent::CodeWhale => return,
         };
@@ -660,7 +678,14 @@ impl Deck {
                         != Some(&self.data.agents.args))
         };
         group(ui, l.t("prefs_executable"), |ui| {
-            edit.releases.draw(ui, a, &edit.program(&detected), l);
+            if dirty || a == Agent::Acp {
+                edit.releases.draw(ui, a, &edit.program(&detected), l);
+            } else {
+                self.cli_update_panel(ui, a);
+            }
+            if a == Agent::Muse {
+                ui.text(l.t("muse_setup")).muted().text_size(12).w_fill();
+            }
             line(ui);
             ui.column().w_fill().py(12).gap(8).children(|ui| {
                 ui.row().w_fill().items_center().gap(6).children(|ui| {
@@ -676,6 +701,7 @@ impl Deck {
                     {
                         self.agents.detect();
                         edit.releases = Default::default();
+                        self.clear_cli_release(a);
                         ui.request_repaint();
                     }
                 });
@@ -919,6 +945,7 @@ mod tests {
             (Agent::Antigravity, "prefs-antigravity"),
             (Agent::OpenCode, "prefs-opencode"),
             (Agent::Pi, "prefs-pi"),
+            (Agent::Muse, "prefs-muse"),
         ] {
             click_named(&mut ctx, &mut canvas, &mut app, &name(agent));
             for _ in 0..3 {
@@ -940,6 +967,8 @@ mod tests {
                 &canvas,
                 if agent == Agent::Pi {
                     "pi-models"
+                } else if agent == Agent::Muse {
+                    "muse-models"
                 } else if agent == Agent::OpenCode {
                     "oc-models"
                 } else {

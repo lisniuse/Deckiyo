@@ -40,7 +40,7 @@ fn diagnosis(success: bool, text: &str) -> Body {
 }
 
 fn doctor(exe: &Path, cwd: &Path) -> Body {
-    let Ok(out) = engine::command(exe)
+    let Ok(out) = engine::codewhale_command(exe)
         .current_dir(cwd)
         .args(["config", "doctor"])
         .stdin(Stdio::null())

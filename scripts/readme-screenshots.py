@@ -28,6 +28,13 @@ def export(lang):
 
     # Crop dialogs to keep small controls readable on the repository page.
     standard = (1180, 790)
+    split = (1320, 810) if lang == "en" else (1370, 800)
+    shot("split", f"split-{lang}", split)
+    shot("handoff", f"handoff-{lang}", (1180, 800), (252, 54, 928, 746))
+    pull = (900, 690) if lang == "en" else standard
+    crop = (24, 30, 876, 660) if lang == "en" else (80, 45, 1100, 745)
+    shot("pull-request", f"pull-overview-{lang}", pull, crop)
+    shot("cli-updates", f"cli-daily-{lang}", (534, 498), (0, 0, 534, 248))
     for name in ("backends", "fonts", "settings", "output", "themes", "updates"):
         shot(name, f"guide{name}{lang}", standard)
     for name in ("chat", "search"):

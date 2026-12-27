@@ -60,7 +60,12 @@ pub(crate) fn click_named(ctx: &mut Context, canvas: &mut Offscreen, app: &mut D
         &[Role::Button, Role::CheckBox, Role::Switch],
     );
 }
-fn click_menu_item(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, key: &'static str) {
+pub(crate) fn click_menu_item(
+    ctx: &mut Context,
+    canvas: &mut Offscreen,
+    app: &mut Deck,
+    key: &'static str,
+) {
     click_role(
         ctx,
         canvas,
@@ -996,7 +1001,7 @@ fn chat_outline() {
     preview(&small, "outlinesmall");
 }
 
-fn drag(
+pub(crate) fn drag(
     ctx: &mut Context,
     canvas: &mut Offscreen,
     app: &mut Deck,
@@ -1380,7 +1385,7 @@ fn recent_menus() {
     }
     preview(&canvas, "chathover");
     assert_eq!(folder_hover, canvas.snapshot().pixels[476 * 1180 + 290]);
-    click(&mut ctx, &mut canvas, &mut app, 190., 476.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "rename_chat");
     preview(&canvas, "rename");
     assert!(matches!(
         app.history_action,
@@ -1397,7 +1402,7 @@ fn recent_menus() {
     app.switch(Some(2));
     app.draft = "保留我的草稿".into();
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 425.);
-    click(&mut ctx, &mut canvas, &mut app, 186., 511.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "delete_now");
     preview(&canvas, "confirmchat");
     assert!(matches!(
         app.history_action,
@@ -1719,6 +1724,18 @@ fn cli_lifecycle() {
     app.desktop.waker = Some(cpui::Waker::new(move || {
         let _ = tx.send(());
     }));
+    // Wakers are shared with asynchronous history, metadata and UI events.
+    // A wake is a chance to drain events, not proof that the turn has ended.
+    let wait_for_end = |app: &mut Deck, seconds| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+        while app.any_running() {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "CLI turn did not finish in time");
+            rx.recv_timeout(remaining)
+                .expect("missing wake while turn was active");
+            app.poll();
+        }
+    };
     let mut t = theme(false);
     t.motion = 0.;
     let mut ctx = Context::new(t);
@@ -1735,8 +1752,7 @@ fn cli_lifecycle() {
     }
     assert!(app.data.cwd.join("in_progress").exists());
     click(&mut ctx, &mut canvas, &mut app, 1067., 132.);
-    rx.recv_timeout(Duration::from_secs(4)).unwrap();
-    app.poll();
+    wait_for_end(&mut app, 4);
     assert!(!app.any_running());
     assert_eq!(app.draft, request);
     assert!(app.data.chats.is_empty());
@@ -1747,8 +1763,7 @@ fn cli_lifecycle() {
     app.draft = "save when hidden".into();
     app.send();
     app.desktop.hidden = true;
-    rx.recv_timeout(Duration::from_secs(15)).unwrap();
-    app.poll();
+    wait_for_end(&mut app, 15);
     assert!(!app.any_running());
     let saved: Vec<state::Chat> =
         serde_json::from_slice(&std::fs::read(temp.path().join("history.json")).unwrap()).unwrap();
@@ -1768,8 +1783,7 @@ fn cli_lifecycle() {
     assert!(marker.exists());
     app.data.chats[0].live.run.as_mut().unwrap().recalling = true;
     app.current_run().unwrap().job.cancel();
-    rx.recv_timeout(Duration::from_secs(4)).unwrap();
-    app.poll();
+    wait_for_end(&mut app, 4);
     assert_eq!(app.draft, "withdraw follow-up");
     app.merge_history(history::scan(&app.data.cwd.join("state/sessions")));
     assert_eq!(app.data.chats.len(), 1);

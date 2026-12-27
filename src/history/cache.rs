@@ -4,10 +4,18 @@ use super::*;
 use std::{collections::HashSet, time::SystemTime};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Revision(SystemTime, u64);
+pub(crate) struct Revision(SystemTime, u64, Option<(SystemTime, u64)>);
 impl Revision {
     pub(crate) fn from(m: &fs::Metadata) -> Option<Self> {
-        m.is_file().then_some(Self(m.modified().ok()?, m.len()))
+        m.is_file()
+            .then_some(Self(m.modified().ok()?, m.len(), None))
+    }
+    pub(crate) fn transcript(agent: Agent, path: &Path, m: &fs::Metadata) -> Option<Self> {
+        let mut revision = Self::from(m)?;
+        if agent == Agent::Jcode {
+            revision.2 = crate::agents::history::journal::revision(path);
+        }
+        Some(revision)
     }
 }
 #[derive(Default)]
@@ -156,7 +164,11 @@ impl Deck {
         let acp: Vec<_> = imported
             .iter()
             .copied()
-            .filter(|a| a.builtin_acp() && !settings.disabled.contains(a))
+            .filter(|a| {
+                a.builtin_acp()
+                    && !settings.disabled.contains(a)
+                    && !roots.iter().any(|(agent, _)| agent == a)
+            })
             .map(|a| (a, self.agent_path(a).to_owned()))
             .collect();
         self.sessions_dir.clone_from(&dir);
@@ -189,7 +201,7 @@ impl Deck {
                             {
                                 return;
                             }
-                            let Some(revision) = Revision::from(meta) else {
+                            let Some(revision) = Revision::transcript(agent, path, meta) else {
                                 return;
                             };
                             if known.get(&key) == Some(&revision) {
@@ -231,7 +243,7 @@ impl Deck {
                         if owned.contains(key) || hidden.contains(key) {
                             continue;
                         }
-                        let revision = Revision(SystemTime::UNIX_EPOCH, chat.stamp);
+                        let revision = Revision(SystemTime::UNIX_EPOCH, chat.stamp, None);
                         if chat.stamp != 0 && known.get(key) == Some(&revision) {
                             batch.retained.insert(key.clone());
                         } else {
@@ -336,7 +348,7 @@ impl Deck {
                             && c.session.as_ref() == Some(&job.session)
                             && c.live.revision == Some(job.revision)
                     }) {
-                        if chat.agent.builtin_acp() {
+                        if chat.agent.builtin_acp() && chat.live.transcript.is_none() {
                             chat.live.needs_details = false;
                             if let Ok(Some(mut full)) = result {
                                 remove_withdrawn(&mut full, &self.data.withdrawn);
@@ -410,15 +422,24 @@ impl Deck {
                 }
             }
         }
-        let Some(chat) = self.selected.and_then(|i| self.data.chats.get(i)) else {
+        let visible = [self.selected, self.other_chat()];
+        for index in visible.into_iter().flatten() {
+            if let Some(c) = self.data.chats.get(index)
+                && !c.live.needs_details
+                && c.external
+                && c.live.revision.is_some()
+            {
+                self.keep_recent_details(c.live.id);
+            }
+        }
+        let Some(chat) = visible
+            .into_iter()
+            .flatten()
+            .filter_map(|i| self.data.chats.get(i))
+            .find(|c| c.live.needs_details)
+        else {
             return;
         };
-        if !chat.live.needs_details {
-            if chat.external && chat.live.revision.is_some() {
-                self.keep_recent_details(chat.live.id);
-            }
-            return;
-        }
         if self.syncing.is_some() || self.details.is_some() {
             return;
         }
@@ -435,7 +456,7 @@ impl Deck {
         });
         let agent = chat.agent;
         let cwd = chat.cwd.clone();
-        if agent.builtin_acp() {
+        if agent.builtin_acp() && chat.live.transcript.is_none() {
             let exe = self.agent_path(agent).to_owned();
             thread::spawn(move || {
                 let _ = tx.send(crate::agents::builtin_acp::history::load(
@@ -458,7 +479,7 @@ impl Deck {
             } else {
                 fs::symlink_metadata(&path)
                     .ok()
-                    .filter(|m| Revision::from(m) == Some(revision))
+                    .filter(|m| Revision::transcript(agent, &path, m) == Some(revision))
                     .and_then(|m| {
                         crate::agents::history::parse(
                             agent,
@@ -473,7 +494,7 @@ impl Deck {
             .filter(|_| {
                 fs::symlink_metadata(&path)
                     .ok()
-                    .and_then(|m| Revision::from(&m))
+                    .and_then(|m| Revision::transcript(agent, &path, &m))
                     == Some(revision)
             });
             let _ = tx.send(data);

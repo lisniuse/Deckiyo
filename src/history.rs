@@ -1,5 +1,6 @@
 //! Read CodeWhale snapshots. Tool details stay in memory and are never serialized.
 mod cache;
+pub(crate) mod workers;
 use super::state::{Chat, Deck, Turn, short};
 use crate::activity::{Activity, Status, Tool, pretty};
 use crate::agents::Agent;
@@ -918,7 +919,13 @@ pub(crate) fn groups(chats: &[Chat], projects: &[PathBuf], agent: Agent) -> Vec<
 
 #[derive(Default)]
 struct TreeEvent {
+    worker: Option<(u64, usize, usize)>,
+    fold: Option<(usize, bool, usize, bool)>,
+    all: bool,
+    split: Option<(usize, bool)>,
+    close: bool,
     pick: Option<usize>,
+    handoff: Option<u64>,
     action: Option<HistoryAction>,
     pin_chat: Option<usize>,
     pin_folder: Option<String>,
@@ -994,7 +1001,7 @@ impl Deck {
                     .data
                     .chats
                     .iter()
-                    .filter(|c| c.live.run.is_some())
+                    .filter(|c| c.agent == self.agent() && c.live.run.is_some())
                     .count();
                 if count > 0 {
                     ui.text(l.t("running_chats").replace("{n}", &count.to_string()))
@@ -1017,13 +1024,19 @@ impl Deck {
             }
         });
     }
-    fn chat_row(&self, ui: &mut Ui<'_>, i: usize, event: &mut TreeEvent) {
+    fn chat_row(&self, ui: &mut Ui<'_>, i: usize, event: &mut TreeEvent, project: bool) {
         let chat = &self.data.chats[i];
         let l = self.data.lang;
         let t = ui.theme();
         let pinned = self.pinned(i);
         let busy = chat.live.run.is_some();
         let selected = self.hub.page.is_empty() && self.selected == Some(i);
+        let auto = project
+            || self.workspaces.managed(&chat.cwd)
+            || self.data.closed_folders.contains(&identity(&chat.cwd))
+            || self.data.closed_sections.contains("projects");
+        let workers = workers::Workers::for_chat(chat, project, auto);
+        let quota = self.quota_waiting(chat);
         ui.key(chat.live.id, |ui| {
             let hovered = ui.local_mut("quick-pin", || false, |v| *v);
             let mut clicked = false;
@@ -1041,13 +1054,34 @@ impl Deck {
                 })
                 .hover(|s| s.bg(t.muted))
                 .children_with_response(|ui| {
-                    if chat
+                    if let Some(at) = quota {
+                        let label = workers::remaining(at, l);
+                        ui.icon(I::Clock)
+                            .size(13)
+                            .text_color(t.warning)
+                            .tooltip(l.t("worker_quota"));
+                        ui.text(&label).text_size(11).text_color(t.warning);
+                        ui.request_repaint_after(std::time::Duration::from_secs(1));
+                    } else if let Some(q) = chat
                         .live
                         .run
                         .as_ref()
-                        .is_some_and(|r| !r.questions.is_empty() && !r.job.stopping())
+                        .filter(|r| !r.job.stopping())
+                        .and_then(|r| r.questions.iter().find(|q| !q.sending))
                     {
-                        ui.icon(I::MessageCircle).size(15).text_color(t.ring);
+                        ui.icon(if q.approval() {
+                            I::ShieldCheck
+                        } else {
+                            I::MessageCircle
+                        })
+                        .size(15)
+                        .text_color(t.warning)
+                        .tooltip(q.status(l));
+                    } else if crate::studio::inbox::waiting(chat) {
+                        ui.icon(I::Clock)
+                            .size(14)
+                            .text_color(t.warning)
+                            .tooltip(l.t("desk_paused"));
                     } else if busy {
                         ui.spinner().size(12);
                     } else if crate::studio::inbox::failed(chat) {
@@ -1067,6 +1101,9 @@ impl Deck {
                         .text_color(if selected { t.ring } else { t.foreground })
                         .w_fill()
                         .truncate();
+                    if let Some(tasks) = &workers {
+                        tasks.button(ui, i, project, l, event);
+                    }
                     if hovered {
                         clicked = ui
                             .button(l.t(if pinned { "unpin" } else { "pin" }))
@@ -1087,11 +1124,19 @@ impl Deck {
                 ui.local_mut("quick-pin", || false, |v| *v = resp.hovered());
                 ui.request_repaint();
             }
+            if event
+                .fold
+                .is_some_and(|(idx, where_, _, _)| i == idx && where_ == project)
+            {
+                return;
+            }
             if clicked {
                 event.pin_chat = Some(i);
                 return;
             }
-            let status = if let Some(run) = &chat.live.run {
+            let status = if quota.is_some() {
+                Some(l.t("worker_quota"))
+            } else if let Some(run) = &chat.live.run {
                 Some(if run.recalling {
                     l.t("recall_pending")
                 } else if !run.questions.is_empty() {
@@ -1122,6 +1167,22 @@ impl Deck {
                 if pin_item(ui, l, pinned) {
                     event.pin_chat = Some(i);
                 }
+                for (stacked, key) in [(false, "pane_right"), (true, "pane_below")] {
+                    if ui.menu_item(l.t(key)).icon(I::SplitView).clicked() {
+                        event.split = Some((i, stacked));
+                    }
+                }
+                if selected && ui.menu_item(l.t("pane_close")).icon(I::Close).clicked() {
+                    event.close = true;
+                }
+                if ui
+                    .menu_item(l.t("relay_title"))
+                    .icon(I::ArrowRight)
+                    .disabled(busy || chat.turns.is_empty())
+                    .clicked()
+                {
+                    event.handoff = Some(chat.live.id);
+                }
                 if ui
                     .menu_item(l.t("rename_chat"))
                     .icon(I::Edit)
@@ -1148,6 +1209,9 @@ impl Deck {
             if hit(ui, resp) && !selected {
                 event.pick = Some(i);
             }
+            if let Some(tasks) = &workers {
+                tasks.rows(ui, chat, l, event);
+            }
         });
     }
     fn folder_row(&mut self, ui: &mut Ui<'_>, group: &Group, event: &mut TreeEvent) {
@@ -1162,6 +1226,22 @@ impl Deck {
         let hover_key = ("quick-new", &group.key, pinned);
         let hovered = ui.local_mut(hover_key, || false, |v| *v);
         let mut create = false;
+        let mut wanted: Vec<_> = group
+            .indices
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let c = &self.data.chats[i];
+                self.quota_waiting(c).is_none() && crate::studio::inbox::attention(c)
+            })
+            .collect();
+        wanted.sort_by_key(|&i| {
+            (
+                !crate::studio::inbox::waiting(&self.data.chats[i]),
+                self.selected == Some(i),
+            )
+        });
+        let mut jump = false;
         let folder = ui
             .row()
             .h(33)
@@ -1188,7 +1268,23 @@ impl Deck {
                     .font_medium()
                     .text_size(t.font_size - 1.)
                     .truncate();
-                if !open && busy {
+                if !wanted.is_empty() {
+                    let title = l
+                        .t("worker_needed")
+                        .replace("{n}", &wanted.len().to_string());
+                    let mut badge = t;
+                    badge.foreground = t.warning;
+                    badge.control_height_sm = 22.;
+                    jump = ui.with_theme(badge, |ui| {
+                        ui.button(wanted.len().to_string())
+                            .aria_label(&title)
+                            .small()
+                            .ghost()
+                            .icon(I::Bell)
+                            .tooltip(&title)
+                            .clicked()
+                    });
+                } else if !open && busy {
                     ui.spinner().size(12);
                 } else if !open
                     && group
@@ -1215,6 +1311,10 @@ impl Deck {
         if folder.hovered() != hovered {
             ui.local_mut(hover_key, || false, |v| *v = folder.hovered());
             ui.request_repaint();
+        }
+        if jump {
+            event.pick = wanted.first().copied();
+            return;
         }
         if create {
             event.start_in = Some(group.path.clone());
@@ -1293,12 +1393,15 @@ impl Deck {
     pub fn history_tree(&mut self, ui: &mut Ui<'_>) {
         let mut event = TreeEvent::default();
         let agent = self.agent();
+        let routines = self.schedule_rows(agent);
+        let mut local_task = None;
         let mut folders = groups(&self.data.chats, &self.data.projects, agent);
         let separate = |i: usize| {
-            self.data.chats[i]
-                .session
-                .as_ref()
-                .is_some_and(|id| self.data.task_sessions.contains(id))
+            self.archived_run(&self.data.chats[i], &routines)
+                || self.data.chats[i]
+                    .session
+                    .as_ref()
+                    .is_some_and(|id| self.data.task_sessions.contains(id))
         };
         folders.retain_mut(|g| {
             if self.workspaces.managed(&g.path) {
@@ -1327,11 +1430,15 @@ impl Deck {
             Child(usize, f32),
             Chat(usize),
             Task(usize),
+            Routine(usize),
             Empty,
         }
         let mut tree = Vec::new();
         for key in ["pinned", "projects", "schedule_chats", "recent"] {
-            if key == "schedule_chats" && (!agent.native() || self.center.feed.is_empty()) {
+            if key == "schedule_chats"
+                && routines.is_empty()
+                && (!agent.native() || self.center.feed.is_empty())
+            {
                 continue;
             }
             tree.push(Row::Header(key));
@@ -1339,7 +1446,11 @@ impl Deck {
                 continue;
             }
             if key == "schedule_chats" {
-                tree.extend((0..self.center.feed.len()).map(Row::Task));
+                if agent.native() {
+                    tree.extend((0..self.center.feed.len()).map(Row::Task));
+                } else {
+                    tree.extend(routines.iter().copied().map(Row::Routine));
+                }
                 continue;
             }
             if key != "projects" {
@@ -1394,7 +1505,7 @@ impl Deck {
                     Row::Child(i, shown) => {
                         ui.row()
                             .w_fill()
-                            .h(32. * shown)
+                            .when(shown < 0.999, |v| v.h(32. * shown))
                             .overflow_hidden()
                             .items_start()
                             .pl(18)
@@ -1404,19 +1515,24 @@ impl Deck {
                                 ui.column()
                                     .w_fill()
                                     .opacity(shown)
-                                    .children(|ui| self.chat_row(ui, i, &mut event));
+                                    .children(|ui| self.chat_row(ui, i, &mut event, true));
                             });
                     }
                     Row::Chat(i) => {
                         ui.column()
                             .w_fill()
                             .pb(1)
-                            .children(|ui| self.chat_row(ui, i, &mut event));
+                            .children(|ui| self.chat_row(ui, i, &mut event, false));
                     }
                     Row::Empty => {
                         ui.row().px(8).h(32).children(|ui| {
                             ui.text(l.t("no_history")).text_size(13).muted();
                         });
+                    }
+                    Row::Routine(i) => {
+                        if let Some(history) = self.routine_row(ui, i) {
+                            local_task = Some((i, history));
+                        }
                     }
                     Row::Task(i) => {
                         let task = &self.center.feed[i];
@@ -1436,6 +1552,11 @@ impl Deck {
                                     .children_with_response(|ui| {
                                         if task.running {
                                             ui.spinner().size(13);
+                                        } else if matches!(
+                                            task.recent,
+                                            Some((_, "task_failed" | "runs_interrupted"))
+                                        ) {
+                                            ui.icon(I::Error).size(14).text_color(t.danger);
                                         } else {
                                             ui.icon(I::Clock).size(14).text_color(if task.paused {
                                                 t.muted_foreground
@@ -1449,9 +1570,24 @@ impl Deck {
                                         }
                                     })
                                     .1;
-                                ui.tooltip(&r, &task.name);
+                                let caption = task.recent.map_or_else(
+                                    || task.name.clone(),
+                                    |(time, status)| {
+                                        format!(
+                                            "{}\n{} · {}",
+                                            task.name,
+                                            l.t(status),
+                                            crate::manage::run_history::label(l, time)
+                                        )
+                                    },
+                                );
+                                ui.tooltip(&r, &caption);
                                 if hit(ui, r) {
-                                    if let Some(target) = &task.latest {
+                                    if let Some(target) = &task.latest
+                                        && task
+                                            .recent
+                                            .is_some_and(|(_, status)| status == "task_completed")
+                                    {
                                         open_task = Some(target.clone());
                                     } else {
                                         show_runs = Some(task.id.clone());
@@ -1482,6 +1618,9 @@ impl Deck {
             }
         } else if let Some(anchor) = crate::layout::Anchor::read(ui, &sidebar_area) {
             self.layout.sidebar = Some(anchor);
+        }
+        if let Some((i, history)) = local_task {
+            self.visit_routine(i, history);
         }
         if let Some(target) = open_task {
             self.open_scheduled(ui, target);
@@ -1514,7 +1653,20 @@ impl Deck {
         if event.refresh {
             self.sync_history();
         }
-        if let Some(action) = event.action {
+        if let Some((i, project, turn, open)) = event.fold {
+            self.data.chats[i].live.worker_fold[usize::from(project)] = Some((turn, open));
+            ui.request_repaint();
+        } else if let Some(key) = event.worker {
+            self.open_worker(ui, key);
+        } else if event.all {
+            self.open_desk(ui, crate::studio::Page::Inbox);
+        } else if let Some((i, stacked)) = event.split {
+            self.split_with(i, stacked);
+        } else if event.close {
+            self.close_current();
+        } else if let Some(id) = event.handoff {
+            self.open_handoff(ui, id, false);
+        } else if let Some(action) = event.action {
             self.begin_history_action(ui, action);
         } else if let Some(i) = event.pick {
             self.switch(Some(i));
@@ -1629,6 +1781,7 @@ impl Deck {
                 self.data.agents.session_models.remove(sid);
                 self.data.agents.session_providers.remove(sid);
                 self.data.agents.session_origins.remove(sid);
+                self.data.quota_waits.remove(sid);
                 self.titles.remove(sid);
                 self.data.withdrawn.remove(sid);
                 if !self.data.hidden.contains(sid) {

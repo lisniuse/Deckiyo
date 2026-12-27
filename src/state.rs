@@ -44,6 +44,8 @@ pub struct Turn {
     pub delivered: Vec<PathBuf>,
     pub usage: Option<(u64, u64)>,
     pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resume_model: Option<String>,
     pub model: String,
     pub mode: Mode,
 }
@@ -57,6 +59,7 @@ impl Turn {
 // The receiver travels with its conversation even before CodeWhale assigns
 // a session ID. Moving a row to the top must never redirect a stream.
 pub struct RunningTurn {
+    pub(crate) children: crate::agents::children::Controls,
     pub files: Vec<Attachment>,
     pub original: Option<String>,
     pub job: Job,
@@ -72,6 +75,7 @@ impl RunningTurn {
     pub fn new(job: Job, effort: Option<crate::effort::Effort>) -> Self {
         Self {
             job,
+            children: Default::default(),
             pid: None,
             questions: vec![],
             started: Instant::now(),
@@ -84,7 +88,17 @@ impl RunningTurn {
         }
     }
 }
+pub(crate) struct NextModel {
+    pub model: String,
+    pub effort: Option<crate::effort::Effort>,
+    pub previous: String,
+    pub prior_effort: Option<crate::effort::Effort>,
+}
+
 pub struct Live {
+    pub(crate) next_model: Option<NextModel>,
+    pub(crate) worker_fold: [Option<(usize, bool)>; 2],
+    pub(crate) find: crate::find::Find,
     pub(crate) flow: crate::studio::Flow,
     pub id: u64,
     pub run: Option<RunningTurn>,
@@ -105,6 +119,9 @@ impl Default for Live {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             flow: Default::default(),
+            find: Default::default(),
+            worker_fold: Default::default(),
+            next_model: None,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             run: None,
             draft: String::new(),
@@ -177,6 +194,8 @@ pub struct Store {
     pub schedule_read: std::collections::BTreeMap<String, String>,
     pub task_sessions: std::collections::BTreeSet<String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) quota_waits: std::collections::BTreeMap<String, crate::studio::QuotaWait>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub session_efforts: std::collections::BTreeMap<String, crate::effort::Effort>,
     pub pinned_sessions: std::collections::BTreeSet<String>,
     pub pinned_folders: std::collections::BTreeSet<String>,
@@ -197,8 +216,11 @@ pub struct Store {
     pub close_action: crate::tray::CloseAction,
     pub auto_check: bool,
     pub auto_install: bool,
+    pub(crate) send_key: crate::conversation::SendKey,
     pub completion_banner: bool,
     pub completion_sound: bool,
+    pub(crate) suggest_followup: bool,
+    pub(crate) allow_quota_wait: bool,
     pub runtime_workspace: Option<PathBuf>,
     pub runtime_autostart: bool,
     // Preserve absence during deserialization so startup can backfill old profiles once.
@@ -264,14 +286,18 @@ impl Default for Store {
             close_action: Default::default(),
             auto_check: true,
             auto_install: false,
+            send_key: Default::default(),
             completion_banner: true,
             completion_sound: false,
+            suggest_followup: false,
+            allow_quota_wait: true,
             runtime_workspace: None,
             runtime_autostart: true,
             max_output_tokens: Some(DEFAULT_OUTPUT_TOKENS),
             hidden: Vec::new(),
             schedule_read: Default::default(),
             task_sessions: Default::default(),
+            quota_waits: Default::default(),
             session_efforts: Default::default(),
             pinned_sessions: Default::default(),
             pinned_folders: Default::default(),
@@ -365,6 +391,7 @@ pub fn short(s: &str, n: usize) -> String {
     }
 }
 pub struct Deck {
+    pub(crate) panes: crate::panes::Panes,
     pub(crate) studio: crate::studio::Studio,
     pub(crate) rewind: crate::rewind::Manager,
     pub agents: crate::agents::Manager,
@@ -477,6 +504,7 @@ impl Deck {
     }
     pub fn new() -> Self {
         Self {
+            panes: Default::default(),
             studio: Default::default(),
             rewind: Default::default(),
             data: Store::default(),
@@ -557,9 +585,7 @@ impl Deck {
             for chat in &mut chats {
                 crate::agents::pi::scope_legacy(chat);
                 for turn in &mut chat.turns {
-                    if !chat.agent.native() {
-                        turn.restore_calls(chat.agent);
-                    }
+                    turn.restore_calls(chat.agent);
                     if !turn.delivered.is_empty()
                         && !turn.activity.tools.iter().any(|t| !t.presented.is_empty())
                     {
@@ -651,7 +677,10 @@ impl Deck {
             .and_then(|i| self.data.chats[i].live.run.as_ref())
     }
     pub fn any_running(&self) -> bool {
-        self.data.any_running() || self.rewind.applying() || self.studio.working()
+        self.data.any_running()
+            || self.rewind.applying()
+            || self.studio.working()
+            || self.cli_updating()
     }
     pub fn mode(&self) -> Mode {
         if let Some(i) = self.selected
@@ -695,7 +724,7 @@ impl Deck {
         self.new_drafts
             .insert((agent, self.data.cwd.clone()), draft);
     }
-    fn take_new_draft(&mut self) -> (String, Vec<Attachment>) {
+    pub(crate) fn take_new_draft(&mut self) -> (String, Vec<Attachment>) {
         self.new_drafts
             .remove(&(self.agent(), self.data.cwd.clone()))
             .unwrap_or_default()
@@ -707,6 +736,7 @@ impl Deck {
         }
     }
     pub fn switch(&mut self, idx: Option<usize>) {
+        let peer = idx.and_then(|i| self.before_switch_pane(i));
         self.layout.pending = false;
         self.layout.jump = None;
         if let Some(i) = self.selected {
@@ -770,8 +800,24 @@ impl Deck {
                 chat.live.effort
             }
         });
+        if let Some(i) = idx
+            && let Some(next) = &self.data.chats[i].live.next_model
+        {
+            self.effort = next.effort;
+        }
         self.focus = true;
         self.end = true;
+        if let Some((_, model)) = &peer
+            && !model.is_empty()
+        {
+            self.data.model.clone_from(model);
+        }
+        if let Some((Some(anchor), _)) = peer
+            && let Some(i) = idx
+        {
+            self.layout.jump = Some((self.data.chats[i].live.id, anchor));
+            self.end = false;
+        }
     }
     pub fn change_workspace(&mut self, path: PathBuf) {
         // A new-chat draft can be moved to another project. A follow-up
@@ -851,6 +897,10 @@ impl Deck {
         }
         let agent = self.agent();
         let exe = self.agent_path(agent).to_owned();
+        if self.cli_installing(agent) {
+            self.notice = self.data.lang.t("cli_installing").into();
+            return;
+        }
         if !agent.native() && !self.agent_available(agent) {
             self.notice = self.data.lang.t("agent_unavailable").into();
             return;
@@ -976,6 +1026,7 @@ impl Deck {
                         crate::agents::Agent::Codex
                             | crate::agents::Agent::Claude
                             | crate::agents::Agent::Pi
+                            | crate::agents::Agent::Muse
                     ))
                 && let Some((index, next)) = c
                     .turns
@@ -1026,6 +1077,9 @@ impl Deck {
                 turns: Vec::new(),
             }
         };
+        if let Some(id) = &chat.session {
+            self.data.quota_waits.remove(id);
+        }
         chat.stamp = crate::history::now();
         if !agent.native() {
             chat.provider = jcode_provider
@@ -1050,6 +1104,7 @@ impl Deck {
                 crate::agents::Agent::Claude
                     | crate::agents::Agent::Codex
                     | crate::agents::Agent::Pi
+                    | crate::agents::Agent::Muse
             )
             && !chat.turns.is_empty()
         {
@@ -1132,6 +1187,11 @@ impl Deck {
             run.files = std::mem::take(&mut self.files);
             run.original = Some(std::mem::take(&mut self.draft));
         }
+        // Keep one-message overrides out of preferences, queued work and the next send.
+        let resume = chat.live.next_model.take().map(|next| {
+            self.effort = next.prior_effort;
+            next.previous
+        });
         chat.live.effort = self.effort;
         chat.live.flow.reset();
         chat.live.run = Some(run);
@@ -1147,6 +1207,7 @@ impl Deck {
             chat.external = false;
         }
         chat.turns.push(Turn {
+            resume_model: resume,
             attachments: sent,
             prompt,
             model,
@@ -1289,6 +1350,11 @@ impl Deck {
                         chat.session = Some(s);
                     }
                     Event::Child(pid) => run.pid = Some(pid),
+                    Event::ChildControl(change) => {
+                        if run.children.update(change) {
+                            self.notice = self.data.lang.t("child_stop_failed").into();
+                        }
+                    }
                     Event::Tool(mut call) => {
                         turn.trace.observe(&call);
                         if !chat.agent.native() {
@@ -1317,7 +1383,11 @@ impl Deck {
                     }
                     Event::End(stopped) => {
                         turn.activity.finish(stopped);
-                        if !chat.agent.native() && !self.workspaces.temporary(&chat.cwd) {
+                        // CodeWhale's agent-run receipts are not part of its native transcript.
+                        if (!chat.agent.native()
+                            || turn.activity.tools.iter().any(|t| t.child_usage.is_some()))
+                            && !self.workspaces.temporary(&chat.cwd)
+                        {
                             turn.save_calls(chat.agent);
                         }
                         if stopped {
@@ -1339,8 +1409,8 @@ impl Deck {
                         if !stopped
                             && turn.error.is_empty()
                             && chat.session.is_none()
-                            // Pi deliberately receives --no-session for temporary chats.
-                            && !(chat.agent==crate::agents::Agent::Pi && self.workspaces.temporary(&chat.cwd))
+                            // Both backends run temporary chats without a persistent session.
+                            && !(matches!(chat.agent,crate::agents::Agent::Pi|crate::agents::Agent::Muse) && self.workspaces.temporary(&chat.cwd))
                             && !turn.answer.is_empty()
                         {
                             turn.error = self.data.lang.t("no_session").into();

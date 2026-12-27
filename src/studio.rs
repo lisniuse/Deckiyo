@@ -3,7 +3,9 @@ pub(crate) mod inbox;
 mod monitor;
 pub(crate) mod parts;
 mod queue;
-mod review;
+mod relay;
+pub(crate) use relay::{Failure, QuotaChange, QuotaWait, RecoveryCard};
+pub(crate) mod review;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,8 @@ const ID: &str = "studio";
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Trace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled: Option<crate::manage::run_history::Occurrence>,
     dismissed: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) jcode_bg_warning: String,
@@ -43,9 +47,15 @@ pub(crate) struct Trace {
     pub(crate) plan: Vec<(String, u8)>,
     servers: Vec<(String, String)>,
     quota: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    blocked: BTreeMap<String, Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<Failure>,
     pub(crate) steers: Vec<String>,
     children: BTreeMap<String, Vec<String>>,
     parent: Option<Link>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) transfer: bool,
     tag: String,
     previous: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -60,6 +70,12 @@ struct Link {
     team: bool,
 }
 impl Trace {
+    pub(crate) fn last_child_step(&self, id: &str) -> Option<&str> {
+        self.children
+            .get(id)
+            .and_then(|steps| steps.last())
+            .map(String::as_str)
+    }
     pub(crate) fn child(&mut self, id: String, text: String) {
         if !text.is_empty() && (self.children.len() < 64 || self.children.contains_key(&id)) {
             let items = self.children.entry(id).or_default();
@@ -99,7 +115,8 @@ pub(crate) enum Signal {
     Window(Option<u64>, Option<u64>, bool),
     Cost(f64),
     Servers(Vec<(String, String)>),
-    Quota(Vec<String>),
+    Quota(Vec<String>, QuotaChange),
+    Failure(Failure),
     Child(String, String),
 }
 impl Signal {
@@ -206,7 +223,7 @@ impl Signal {
                 reset.as_deref().unwrap_or("—")
             ));
         }
-        Self::Quota(rows)
+        Self::Quota(rows, QuotaChange::read(info))
     }
 }
 #[derive(Default)]
@@ -261,7 +278,9 @@ impl Flow {
                 }
             }
             Signal::Servers(rows) => x.servers = rows,
-            Signal::Quota(rows) => {
+            Signal::Failure(f) => x.failure = Some(f),
+            Signal::Quota(rows, change) => {
+                change.apply(x);
                 if !rows.is_empty() {
                     x.quota = rows
                 }
@@ -290,11 +309,12 @@ pub(crate) enum Page {
     Context,
     Stats,
     Review,
+    Pulls,
     Team,
     Tree,
 }
 impl Page {
-    const PAGES: [(Self, &'static str); 9] = [
+    const PAGES: [(Self, &'static str); 10] = [
         (Self::Inbox, "desk_inbox"),
         (Self::Queue, "desk_queue"),
         (Self::Find, "desk_find"),
@@ -302,6 +322,7 @@ impl Page {
         (Self::Context, "desk_context"),
         (Self::Stats, "desk_stats"),
         (Self::Review, "desk_review"),
+        (Self::Pulls, "desk_pulls"),
         (Self::Team, "desk_team"),
         (Self::Tree, "desk_tree"),
     ];
@@ -319,7 +340,15 @@ pub(crate) struct Studio {
     note: String,
     paths: Vec<PathBuf>,
     reviews: review::Review,
+    review_owner: Option<review::Owner>,
+    review_drafts: BTreeMap<review::Owner, review::Review>,
+    pulls: review::pulls::State,
+    pull_drafts: BTreeMap<PathBuf, review::pulls::State>,
+    pub(crate) cards: review::inline::Cards,
     team: team::Team,
+    handoff: Option<relay::Handoff>,
+    quota_confirm: Option<(u64, QuotaWait)>,
+    quota_wake: Option<Instant>,
     stats: usize,
     inbox: inbox::Filters,
     settings: monitor::Metrics,
@@ -375,7 +404,7 @@ impl Deck {
         } else {
             Local
         };
-        let compact = if runtime || matches!(a, Codex | Pi) {
+        let compact = if runtime || matches!(a, Codex | Pi | Muse) {
             Native
         } else {
             No
@@ -394,10 +423,7 @@ impl Deck {
         }
     }
     pub(crate) fn maintenance_busy(&self, path: &Path) -> bool {
-        self.studio
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.mutating && (w.cwd.starts_with(path) || path.starts_with(&w.cwd)))
+        self.studio.worker.as_ref().is_some_and(|w| w.busy(path))
     }
     pub(crate) fn studio_finish(&mut self) {
         self.flush_drafts();
@@ -418,6 +444,7 @@ impl Deck {
         self.studio.query.clear();
         self.studio.note.clear();
         self.studio.selected_task = None;
+        self.studio.inbox.confirm = None;
         if page != Page::Review {
             self.studio.selecting = None;
         }

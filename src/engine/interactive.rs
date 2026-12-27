@@ -79,7 +79,8 @@ pub(crate) fn completed_image(item: &Value) -> Option<Tool> {
 }
 
 #[derive(Default)]
-struct Output {
+struct Output<'a> {
+    snapshot: Option<&'a mut crate::rewind::files::Capture>,
     // Item details are cumulative on replay. Keep byte offsets so reconnecting
     // or receiving a final item after deltas cannot repeat the response.
     seen: HashMap<String, usize>,
@@ -87,7 +88,7 @@ struct Output {
     compactions: HashSet<String>,
     has_text: [bool; 2],
 }
-impl Output {
+impl Output<'_> {
     fn text(&mut self, tx: &Sender<Event>, id: &str, kind: &str, text: &str, delta: bool) {
         if id.is_empty() || !matches!(kind, "agent_message" | "agent_reasoning") {
             return;
@@ -160,6 +161,39 @@ impl Output {
             _ => Status::Running,
         };
         let old = self.tools.insert(id.into(), status);
+        if let Some(c) = &mut self.snapshot
+            && old != Some(status)
+            && matches!(
+                name,
+                "write"
+                    | "edit"
+                    | "write_file"
+                    | "edit_file"
+                    | "apply_patch"
+                    | "delete_file"
+                    | "file"
+                    | "delete"
+                    | "multiedit"
+            )
+            && meta["input_redacted"] != true
+            && meta["response_redacted"] != true
+        {
+            // Use the structured call input for verification, never the result
+            // text. Do not put private metadata in the displayed activity.
+            let input = match &meta["tool_input"] {
+                Value::String(raw) => raw.clone(),
+                Value::Null if status == Status::Running => detail.to_owned(),
+                Value::Null => String::new(),
+                value => value.to_string(),
+            };
+            c.observe(&Tool {
+                id: id.into(),
+                name: name.into(),
+                input,
+                status,
+                ..Default::default()
+            });
+        }
         if old.is_none() {
             let mut call = completed_image(item).unwrap_or_else(|| {
                 let input = if name == "present" && !meta["tool_input"].is_null() {
@@ -239,10 +273,35 @@ impl Turn<'_> {
             wake.wake();
         }
     }
-    fn watch(&self, stop: &AtomicBool, input: &Receiver<Reply>) -> Result<Value, String> {
+    fn watch(
+        &self,
+        stop: &AtomicBool,
+        input: &Receiver<Reply>,
+        snapshot: Option<&mut crate::rewind::files::Capture>,
+    ) -> Result<Value, String> {
         let l = self.lang;
         let mut calls = Calls::default();
-        let mut out = Output::default();
+        let mut out = Output {
+            snapshot,
+            ..Default::default()
+        };
+        let mut children = None;
+        let observe = |item: &Value, watch: &mut Option<crate::agents::children::whale::Watch>| {
+            if !stop.load(Ordering::Acquire) && crate::agents::children::whale::observed(item) {
+                if let Some(current) = watch {
+                    current.refresh();
+                    return;
+                }
+                *watch = Some(crate::agents::children::whale::Watch::start(
+                    self.api,
+                    self.req,
+                    &self.thread,
+                    &self.id,
+                    self.tx,
+                    self.wake,
+                ));
+            }
+        };
         let mut interrupted = false;
         let mut failures = 0;
         let mut canceled_at = None;
@@ -257,6 +316,7 @@ impl Turn<'_> {
                 .filter(|i| i["turn_id"] == self.id)
             {
                 out.item(self.tx, item, l);
+                observe(item, &mut children);
             }
             if matches!(
                 field(turn, "status"),
@@ -274,6 +334,7 @@ impl Turn<'_> {
             let started = std::time::Instant::now();
             loop {
                 if stop.load(Ordering::Acquire) && !interrupted {
+                    children.take();
                     self.interrupt()?;
                     interrupted = true;
                     canceled_at = Some(std::time::Instant::now());
@@ -282,6 +343,14 @@ impl Turn<'_> {
                     return Err(l.t("interrupted").into());
                 }
                 if !interrupted && let Ok(reply) = input.try_recv() {
+                    if let Reply::StopChild(ticket) = reply {
+                        if !children.as_ref().is_some_and(|watch| watch.cancel(ticket)) {
+                            let _ = self.tx.send(Event::ChildControl(
+                                crate::agents::children::Change::Refused(ticket),
+                            ));
+                        }
+                        continue;
+                    }
                     if let Reply::Steer(text) = reply {
                         let ok = pending.is_empty()
                             && self
@@ -300,7 +369,7 @@ impl Turn<'_> {
                         continue;
                     };
                     match reply {
-                        Reply::Steer(_) => unreachable!(),
+                        Reply::Steer(_) | Reply::StopChild(_) => unreachable!(),
                         Reply::Answers { id, body } => {
                             let path = format!(
                                 "user-input/{}/{}",
@@ -352,7 +421,10 @@ impl Turn<'_> {
                         true,
                     ),
                     "item.started" | "item.completed" | "item.failed" | "item.interrupted"
-                    | "item.canceled" | "item.cancelled" => out.item(self.tx, &p["item"], l),
+                    | "item.canceled" | "item.cancelled" => {
+                        out.item(self.tx, &p["item"], l);
+                        observe(&p["item"], &mut children);
+                    }
                     "user_input.required"
                     | "user_input.answered"
                     | "user_input.canceled"
@@ -380,6 +452,7 @@ pub(super) fn run(
     stop: &AtomicBool,
     input: &Receiver<Reply>,
     wake: Option<&cpui::Waker>,
+    snapshot: Option<&mut crate::rewind::files::Capture>,
 ) -> Result<bool, String> {
     if stop.load(Ordering::Acquire) {
         return Ok(true);
@@ -434,7 +507,7 @@ pub(super) fn run(
     if api.can_steer {
         let _ = tx.send(crate::studio::Signal::Ready.event());
     }
-    let turn = live.watch(stop, input).inspect_err(|_| {
+    let turn = live.watch(stop, input, snapshot).inspect_err(|_| {
         let _ = live.interrupt();
     })?;
     if !matches!(
@@ -619,6 +692,66 @@ impl Turn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_runtime_tools_can_prove_a_turn_without_exposing_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let mut capture = crate::rewind::files::begin(dir.path(), cwd.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut out = Output {
+            snapshot: Some(&mut capture),
+            ..Default::default()
+        };
+        let done = json!({"id":"a","kind":"tool_call","status":"completed","detail":"success",
+            "metadata":{"tool_name":"write","tool_input":{"path":"demo.txt","content":"local sample"}}});
+        std::fs::write(cwd.path().join("demo.txt"), "local sample").unwrap();
+        out.item(&tx, &done, Lang::En);
+        out.item(&tx, &done, Lang::En);
+        drop(out);
+        let id = capture.finish().unwrap();
+        let shown = crate::rewind::files::review(dir.path(), cwd.path(), id).unwrap();
+        assert_eq!(shown[0].after.as_deref(), Some("local sample"));
+        assert!(
+            rx.try_iter().all(
+                |event| !matches!(event,Event::Tool(ref t) if t.input.contains("local sample"))
+            )
+        );
+    }
+    #[test]
+    fn runtime_receipt_strings_and_replayed_edits_prove_only_visible_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let file = cwd.path().join("fixture.txt");
+        std::fs::write(&file, "before\n").unwrap();
+        let mut capture = crate::rewind::files::begin(dir.path(), cwd.path()).unwrap();
+        let (tx, _) = mpsc::channel();
+        let mut out = Output {
+            snapshot: Some(&mut capture),
+            ..Default::default()
+        };
+        let raw =
+            json!({"action":"edit","path":"fixture.txt","oldText":"before","newText":"after"})
+                .to_string();
+        let mut item = json!({"id":"call1","kind":"tool_call","status":"in_progress","detail":raw,
+            "metadata":{"tool_name":"file","tool_input":raw}});
+        out.item(&tx, &item, Lang::En);
+        std::fs::write(&file, "after\n").unwrap();
+        item["status"] = json!("completed");
+        item["detail"] = json!("ok");
+        out.item(&tx, &item, Lang::En);
+        out.item(&tx, &item, Lang::En);
+        std::fs::write(cwd.path().join("private.txt"), "excluded").unwrap();
+        out.item(&tx,&json!({"id":"call2","kind":"tool_call","status":"completed","metadata":{
+           "tool_name":"write","tool_input":json!({"path":"private.txt","content":"excluded"}).to_string(),
+           "input_redacted":true
+        }}),Lang::En);
+        drop(out);
+        let pair = crate::rewind::files::review(dir.path(), cwd.path(), capture.finish().unwrap())
+            .unwrap();
+        assert_eq!(pair.len(), 1);
+        assert_eq!(pair[0].before.as_deref(), Some("before\n"));
+        assert_eq!(pair[0].after.as_deref(), Some("after\n"));
+    }
     #[test]
     fn compaction_tracks_live_items_across_snapshots_and_terminal_events() {
         let (tx, rx) = mpsc::channel();

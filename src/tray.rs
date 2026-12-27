@@ -188,6 +188,7 @@ impl Deck {
             self.desktop.tray = Tray::build(&self.logo, self.data.lang, app.waker());
         }
         self.tick_app_updates(app.waker());
+        self.tick_cli_updates(app.waker());
         let minimized = app.is_window_minimized(Window::MAIN);
         if minimized || self.desktop.hidden {
             self.notifications.focused = false;

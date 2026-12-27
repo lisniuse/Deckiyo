@@ -427,3 +427,87 @@ fn scheduled_chats_cannot_drop_the_original_and_parallel_edits_are_blocked() {
     assert!(a.workspace_busy(dir.path()));
     assert!(!a.workspace_busy(a.file.as_ref().unwrap()));
 }
+
+#[test]
+fn card_restores_one_verified_turn_without_touching_later_files_or_history() {
+    use crate::tests::{click_control, click_named, preview};
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = sample(dir.path());
+    let path = recorded_edit(&mut a);
+    a.data.chats[0].turns.remove(0);
+    let mut capture = files::begin(a.file.as_ref().unwrap(), &a.data.cwd).unwrap();
+    let later = a.data.cwd.join("later.md");
+    fs::write(&later, "later").unwrap();
+    capture.observe(&Tool {
+        id: "y".into(),
+        name: "Write".into(),
+        status: Status::Success,
+        input: serde_json::json!({"file_path":"later.md","content":"later"}).to_string(),
+        ..Default::default()
+    });
+    a.data.chats[0].turns.push(Turn {
+        prompt: "Create another file".into(),
+        answer: "Added the second page.".into(),
+        checkpoint: capture.finish(),
+        ..Default::default()
+    });
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = cpui::Context::new(theme);
+    let mut canvas = cpui::Offscreen::new(1130., 1260., 1.).unwrap();
+    for _ in 0..100 {
+        ctx.frame(&mut canvas, &mut a);
+        if ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some(a.data.lang.t("turn_restore")))
+            .count()
+            == 2
+        {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    click_named(&mut ctx, &mut canvas, &mut a, "chapter.md");
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    preview(&canvas, "verified-turns");
+    click_control(&mut ctx, &mut canvas, &mut a, "turn_restore");
+    for _ in 0..100 {
+        ctx.frame(&mut canvas, &mut a);
+        if a.rewind.pending.is_none() {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for _ in 0..5 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    let review = a.rewind.review.as_ref().unwrap();
+    assert!(review.single_turn);
+    assert_eq!(review.scope, Scope::Files);
+    assert_eq!(
+        review.plan.as_ref().unwrap().paths,
+        [PathBuf::from("chapter.md")]
+    );
+    click_control(&mut ctx, &mut canvas, &mut a, "rewind_next");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    click_control(&mut ctx, &mut canvas, &mut a, "rewind_restore");
+    for _ in 0..150 {
+        a.poll_rewind();
+        if a.rewind.pending.is_none() {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(fs::read_to_string(&later).unwrap(), "later");
+    assert_eq!(a.data.chats[0].turns.len(), 2);
+    assert!(!a.rewind.unresolved);
+    assert!(a.draft.is_empty());
+}

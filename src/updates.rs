@@ -39,7 +39,7 @@ fn stable_version(text: &str) -> Option<Version> {
 }
 
 fn check(exe: &Path) -> Option<Version> {
-    let mut child = engine::command(exe)
+    let mut child = engine::codewhale_command(exe)
         .args(["--no-project-config", "update", "--check"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -79,21 +79,26 @@ pub enum Updates {
 }
 impl Updates {
     pub fn poll(&mut self, ui: &mut Ui<'_>) {
+        self.collect();
+        if matches!(self, Self::Checking(_)) {
+            ui.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+    pub(crate) fn collect(&mut self) {
         if let Self::Checking(rx) = self {
             match rx.try_recv() {
                 Ok(Some(v)) => *self = Self::Available(v),
-                Err(mpsc::TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(100))
-                }
+                Err(mpsc::TryRecvError::Empty) => {}
                 _ => *self = Self::Failed,
             }
         }
     }
-    fn start(&mut self, exe: PathBuf) {
+    pub(crate) fn start(&mut self, exe: PathBuf, wake: cpui::Waker) {
         let (tx, rx) = mpsc::channel();
         *self = Self::Checking(rx);
         thread::spawn(move || {
             let _ = tx.send(check(&exe));
+            wake.wake();
         });
     }
 }
@@ -213,10 +218,13 @@ impl Deck {
             } else if matches!(self.updates, Updates::Checking(_)) {
                 ui.spinner().size(17);
             } else if ui.button(l.t("check_version")).icon(I::Refresh).clicked() {
-                self.updates.start(self.data.exe.clone());
+                self.updates.start(self.data.exe.clone(), ui.waker());
                 ui.request_repaint();
             }
         });
+        if !missing {
+            self.cli_update_panel(ui, crate::agents::Agent::CodeWhale);
+        }
         if offer {
             let url = download(env::consts::OS, env::consts::ARCH);
             ui.column().w_fill().py(8).gap(8).children(|ui| {

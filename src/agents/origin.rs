@@ -232,6 +232,7 @@ impl Deck {
                     "OPENAI_BASE_URL",
                     "ANTHROPIC_BASE_URL",
                 ],
+                Agent::Muse => &["XDG_CONFIG_HOME", "XDG_DATA_HOME", "MUSE_CHANNEL"],
                 Agent::Antigravity => &[
                     "AGY_ADC_AUTH",
                     "AGY_LLM_GATEWAY_URL",

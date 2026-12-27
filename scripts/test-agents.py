@@ -63,9 +63,13 @@ class Model(BaseHTTPRequestHandler):
         mid = f"msg_{time.time_ns()}"
         call = (self.server.deliver and self.server.streams == 0 and b"local-test-0" in raw)
         args = {"files": ["demo.txt"]}
-        bg_check = (self.server.jcode and b"bg-fixture-question" in raw and
-                    b"went to waiting on tools" in raw and b"bg-fixture-next" not in raw)
+        # Jcode builds without the automatic Sync wait nudge must still
+        # surface the same forbidden tool when explicitly requested.
+        bg_check = (self.server.jcode and b"bg-fixture-next" not in raw and
+                    (b"bg-fixture-direct" in raw or
+                     (b"bg-fixture-question" in raw and b"went to waiting on tools" in raw)))
         if bg_check:
+            self.server.background = "direct" if b"bg-fixture-direct" in raw else "automatic"
             call = True
             args = {"action": "list", "intent": "Check for stale tasks"}
         if "responses" in self.path:
@@ -213,6 +217,7 @@ def run(executable, agent, cli, home, url):
     if agent == "jcode":
         tests.append("rewind::tests::acp_new_session_only_receives_retained_text")
         tests.append("agents::jcode::background::sync_wait_loopback")
+        tests.append("agents::history::journal::tests::journal_import_loopback")
     for test in tests:
         if agent == "jcode" and test.endswith("diagnostic_loopback"):
             config_dir = home / "JCODE_HOME/config/jcode"
@@ -243,6 +248,7 @@ def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
             server.jcode = agent == "jcode"
+            server.background = None
             server.checked, server.failures = set(), []
             server.fork_checked = False
             server.streams = 0
@@ -260,6 +266,9 @@ def main():
                 if server.jcode:
                     if server.profile != 2 or not server.gateway:
                         raise RuntimeError("A diagnostic did not reach the configured profile")
+                    if not server.background:
+                        raise RuntimeError("Jcode did not attempt the restricted background tool")
+                    print("Jcode background denial verified", server.background)
                     print("Jcode profile routing verified for both message protocols")
                     print("Jcode tool profiles", sorted(server.checked))
                     expected = {"read", "chat", "edit"} | ({"full"} if server.deliver else set())

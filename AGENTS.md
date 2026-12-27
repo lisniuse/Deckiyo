@@ -2,7 +2,7 @@
 
 ## Scope
 
-These instructions apply to the entire repository. Deckiyo is a native Rust and CPUI desktop client for CodeWhale. Keep engine behavior and settings distinct from Deckiyo preferences.
+These instructions apply to the entire repository. Deckiyo is a native Rust and CPUI desktop client for CLI agents and custom ACP connections. Keep each backend's behavior, permissions and settings distinct from Deckiyo preferences.
 
 ## Commits
 

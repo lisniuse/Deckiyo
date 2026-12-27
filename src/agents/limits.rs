@@ -64,7 +64,12 @@ impl Limits {
                     self.backoff.map(NonZeroU32::get),
                 );
             }
-            Agent::Pi | Agent::Antigravity | Agent::OpenCode | Agent::Acp | Agent::CodeWhale => {}
+            Agent::Pi
+            | Agent::Antigravity
+            | Agent::OpenCode
+            | Agent::Muse
+            | Agent::Acp
+            | Agent::CodeWhale => {}
         }
     }
 }
@@ -151,7 +156,7 @@ impl Form {
         };
         group(ui, l.t("output_group"), |ui| {
             match a {
-                Agent::Pi | Agent::Antigravity | Agent::OpenCode | Agent::Acp => {
+                Agent::Pi | Agent::Antigravity | Agent::OpenCode | Agent::Muse | Agent::Acp => {
                     ui.row().w_fill().py(10).children(|ui| {
                         ui.text(l.t(if a == Agent::Pi {
                             "pi_limits"

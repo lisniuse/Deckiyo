@@ -1,4 +1,5 @@
 //! Per-turn activity supplied by the selected agent, separate from the answer.
+use crate::find::{Field, Hit as Match};
 use crate::images::Inline;
 use crate::{I, Lang, Ui, icon, state::short};
 use serde_json::Value;
@@ -34,6 +35,7 @@ pub struct Tool {
     pub output: String,
     pub status: Status,
     pub ms: Option<u64>,
+    pub(crate) child_usage: Option<Box<crate::agents::children::usage::Usage>>,
     pub open: bool,
 }
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -279,6 +281,12 @@ impl Activity {
             }
             previous.status = t.status;
             previous.ms = t.ms.or(previous.ms);
+            if t.child_usage.is_some() {
+                previous.child_usage = t.child_usage.take();
+            }
+            if previous.input.is_empty() {
+                previous.input = t.input.clone();
+            }
             if previous.target.is_empty() || t.background_id() == Some("runtime:wait") {
                 previous.target = t.target;
             }
@@ -309,6 +317,12 @@ impl Activity {
                     call.input = t.input;
                 }
                 call.ms = t.ms;
+                if t.child_usage.is_some()
+                    && matches!(call.name.as_str(), "Agent" | "Task")
+                    && !t.id.is_empty()
+                {
+                    call.child_usage = t.child_usage;
+                }
                 call.output = t.output;
                 if !t.presented.is_empty() {
                     call.name = "present".into();
@@ -384,6 +398,14 @@ impl Activity {
                 });
             if let Some(i) = found {
                 let current = &mut self.tools[i];
+                // A positional match can hydrate text, never metering data.
+                if current.child_usage.is_none()
+                    && !call.id.is_empty()
+                    && current.id == call.id
+                    && current.name == call.name
+                {
+                    current.child_usage = call.child_usage;
+                }
                 if current.id.is_empty() {
                     current.id = call.id;
                 }
@@ -480,10 +502,11 @@ impl Activity {
                 .collect();
         }
         let ordered = !self.parts.is_empty() && self.covers(answer);
+        let mark = pictures.mark;
         let has_process = !self.tools.is_empty() || !self.thinking.trim().is_empty();
         if !has_process {
             if !answer.is_empty() {
-                crate::markdown_view::chat(ui, answer, style);
+                answer_text(ui, answer, style, mark, 0);
             }
             return;
         }
@@ -496,6 +519,23 @@ impl Activity {
             && !answer.trim().is_empty()
         {
             let label = duration_label(duration_ms, l);
+            let process = self.process_open
+                || mark.is_some_and(|h| match h.field {
+                    Field::Thought
+                    | Field::Name(_)
+                    | Field::Target(_)
+                    | Field::Input(_)
+                    | Field::Output(_) => true,
+                    Field::Answer => {
+                        ordered
+                            && self.parts.iter().enumerate().any(|(i, part)| {
+                                part.stream == Stream::Text
+                                    && !replies.contains(&i)
+                                    && h.within(Field::Answer, part.range.start, part.range.len())
+                            })
+                    }
+                    _ => false,
+                });
             let mut theme = ui.theme();
             theme.font_size_sm = 14.;
             theme.control_height_sm = 28.;
@@ -504,7 +544,7 @@ impl Activity {
                     ui.button(label)
                         .small()
                         .ghost()
-                        .icon_end(if self.process_open {
+                        .icon_end(if process {
                             I::ChevronDown
                         } else {
                             I::ChevronRight
@@ -526,7 +566,7 @@ impl Activity {
                 self.process_open = !self.process_open;
                 ui.request_repaint();
             }
-            ui.reveal("process", self.process_open)
+            ui.reveal("process", process)
                 .restore_focus(&trigger)
                 .children(|ui, shown| {
                     ui.column().w_fill().gap(16).opacity(shown).children(|ui| {
@@ -545,15 +585,18 @@ impl Activity {
         }
         for index in replies {
             ui.key(("activity", index), |ui| {
-                crate::markdown_view::chat(
+                let part = &self.parts[index];
+                answer_text(
                     ui,
-                    answer[self.parts[index].range.clone()].trim_start_matches(['\r', '\n']),
+                    &answer[part.range.clone()],
                     style,
+                    mark,
+                    part.range.start,
                 );
             });
         }
         if !ordered && !answer.is_empty() {
-            crate::markdown_view::chat(ui, answer, style);
+            answer_text(ui, answer, style, mark, 0);
         }
     }
 
@@ -578,19 +621,34 @@ impl Activity {
                     Stream::Text => {
                         let text = answer[part.range.clone()].trim_start_matches(['\r', '\n']);
                         if !text.trim().is_empty() {
-                            crate::markdown_view::chat(ui, text, style);
+                            answer_text(
+                                ui,
+                                &answer[part.range.clone()],
+                                style,
+                                pictures.mark,
+                                part.range.start,
+                            );
                         }
                     }
                     Stream::Thought => {
                         let text = self.thinking[part.range.clone()].trim();
                         if !text.is_empty() {
-                            thought(ui, text, &mut part.open, follow && index + 1 == count, l);
+                            thought(
+                                ui,
+                                &self.thinking[part.range.clone()],
+                                &mut part.open,
+                                follow && index + 1 == count,
+                                l,
+                                pictures.mark,
+                                part.range.start,
+                            );
                         }
                     }
                     Stream::Tools => tools(
                         ui,
                         &mut self.tools[part.range.clone()],
                         &mut part.open,
+                        part.range.start,
                         follow,
                         l,
                         pictures,
@@ -603,7 +661,15 @@ impl Activity {
         ui.column().w_fill().gap(3).children(|ui| {
             if !self.thinking.trim().is_empty() {
                 ui.key("thinking", |ui| {
-                    thought(ui, &self.thinking, &mut self.thinking_open, follow, l);
+                    thought(
+                        ui,
+                        &self.thinking,
+                        &mut self.thinking_open,
+                        follow,
+                        l,
+                        pictures.mark,
+                        0,
+                    );
                 });
             }
             if !self.tools.is_empty() {
@@ -612,6 +678,7 @@ impl Activity {
                         ui,
                         &mut self.tools,
                         &mut self.tools_open,
+                        0,
                         follow,
                         l,
                         pictures,
@@ -648,14 +715,50 @@ pub(crate) fn duration_text(ms: u64, l: Lang) -> String {
     units.join(" ")
 }
 
-fn thought(ui: &mut Ui<'_>, text: &str, open: &mut bool, follow: bool, l: Lang) {
+fn answer_text(
+    ui: &mut Ui<'_>,
+    body: &str,
+    style: crate::fonts::ChatStyle,
+    hit: Option<Match>,
+    base: usize,
+) {
+    if let Some(h) = hit.filter(|h| h.within(Field::Answer, base, body.len())) {
+        h.show(ui, body, base, style.size);
+    } else {
+        crate::markdown_view::chat(ui, body.trim_start_matches(['\r', '\n']), style);
+    }
+}
+fn thought(
+    ui: &mut Ui<'_>,
+    text: &str,
+    open: &mut bool,
+    follow: bool,
+    l: Lang,
+    hit: Option<Match>,
+    base: usize,
+) {
+    let mark = hit.filter(|h| h.within(Field::Thought, base, text.len()));
     ui.column().w_fill().gap(3).children(|ui| {
-        let trigger = heading(ui, I::Lightbulb, l.t("thoughts"), open, follow);
-        ui.reveal("body", *open)
+        let mut expanded = true;
+        let trigger = heading(
+            ui,
+            I::Lightbulb,
+            l.t("thoughts"),
+            if mark.is_some() { &mut expanded } else { open },
+            follow,
+        );
+        ui.reveal("body", *open || mark.is_some())
             .restore_focus(&trigger)
             .children(|ui, shown| {
                 branch(ui, shown, |ui| {
-                    thought_body(ui, text, follow);
+                    if let Some(h) = mark {
+                        ui.scroll()
+                            .w_fill()
+                            .max_h(260)
+                            .children(|ui| h.show(ui, text, base, 13.));
+                    } else {
+                        thought_body(ui, text.trim(), follow);
+                    }
                 });
             });
     });
@@ -682,39 +785,50 @@ fn tools(
     ui: &mut Ui<'_>,
     calls: &mut [Tool],
     open: &mut bool,
+    base: usize,
     live: bool,
     l: Lang,
     pictures: &mut Inline<'_>,
 ) {
+    let mark = pictures.mark.and_then(|h| h.tool(base, calls.len()));
     if calls.iter().any(|t| t.background_id().is_some()) {
+        let mut offset = base;
         for (index, group) in calls
             .chunk_by_mut(|a, b| a.background_id().is_none() && b.background_id().is_none())
             .enumerate()
         {
             ui.key(("task-group", index), |ui| {
                 if group[0].background_id().is_some() {
-                    group[0].draw(ui, l);
+                    group[0].draw(ui, l, pictures.mark.and_then(|h| h.tool(offset, 1)));
                 } else {
-                    tools(ui, group, open, live, l, pictures)
+                    tools(ui, group, open, offset, live, l, pictures)
                 }
             });
+            offset += group.len();
         }
         return;
     }
     ui.column().w_fill().gap(3).children(|ui| {
         let (symbol, title, active) = summary(calls, l);
-        let trigger = heading(ui, symbol, &title, open, live && active);
-        ui.reveal("body", *open)
+        let mut expanded = true;
+        let trigger = heading(
+            ui,
+            symbol,
+            &title,
+            if mark.is_some() { &mut expanded } else { open },
+            live && active,
+        );
+        ui.reveal("body", *open || mark.is_some())
             .restore_focus(&trigger)
             .children(|ui, shown| {
                 branch(ui, shown, |ui| {
                     for (index, tool) in calls.iter_mut().enumerate() {
                         ui.key(index, |ui| {
-                            tool.draw(ui, l);
-                            if tool.status == Status::Success
+                            tool.draw(ui, l, mark.and_then(|h| h.tool(index, 1)));
+                            if matches!(tool.status, Status::Running | Status::Success)
                                 && let Some(path) = &tool.image
                             {
-                                pictures.thumbnail(ui, path, l);
+                                pictures.thumbnail(ui, path, l, tool.status == Status::Success);
                             }
                         });
                     }
@@ -1074,7 +1188,7 @@ impl Tool {
         };
         format!("{}  ·  {action}", l.t(key))
     }
-    fn draw(&mut self, ui: &mut Ui<'_>, l: Lang) {
+    fn draw(&mut self, ui: &mut Ui<'_>, l: Lang, mark: Option<Match>) {
         let t = ui.theme();
         let (symbol, color) = match self.status {
             Status::Failed => (I::Error, t.danger),
@@ -1159,7 +1273,7 @@ impl Tool {
             self.open = !self.open;
             ui.request_repaint();
         }
-        ui.reveal("detail", self.open)
+        ui.reveal("detail", self.open || mark.is_some())
             .restore_focus(&trigger)
             .children(|ui, shown| {
                 ui.column()
@@ -1169,6 +1283,13 @@ impl Tool {
                     .opacity(shown)
                     .children(|ui| {
                         ui.text(info).muted().text_size(12).w_fill().truncate();
+                        if let Some(h) = mark {
+                            match h.field {
+                                Field::Name(_) => h.show(ui, &self.name, 0, 13.),
+                                Field::Target(_) => h.show(ui, &self.target, 0, 13.),
+                                _ => {}
+                            }
+                        }
                         if self.input.is_empty() && self.output.is_empty() {
                             ui.text(l.t("no_details")).muted().text_size(12);
                         }
@@ -1193,6 +1314,15 @@ impl Tool {
                                             }
                                         });
                                         ui.scroll().w_fill().max_h(184).children(|ui| {
+                                            let field = if id == "arguments" {
+                                                Field::Input(0)
+                                            } else {
+                                                Field::Output(0)
+                                            };
+                                            if let Some(h) = mark.filter(|h| h.field == field) {
+                                                h.show(ui, text, 0, 12.);
+                                                return;
+                                            }
                                             ui.text(text)
                                                 .w_fill()
                                                 .mono()

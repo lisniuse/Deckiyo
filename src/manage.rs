@@ -6,6 +6,7 @@ mod editor;
 mod jobs;
 mod local;
 mod policy;
+pub(crate) mod run_history;
 pub(crate) mod runtime;
 mod timing;
 mod view;
@@ -59,8 +60,9 @@ pub struct Center {
     jobs: jobs::Panel,
     pub(crate) feed: Vec<delivery::Entry>,
     pub(crate) loaded_runs: std::collections::HashMap<String, String>,
+    run_anchors: std::collections::HashMap<String, (usize, String)>,
     run_task: Option<V>,
-    opening: Option<Receiver<Result<delivery::Loaded, String>>>,
+    opening: Option<delivery::Opening>,
     runtime: Option<Server>,
     watcher: Option<Watch>,
     inbox: approvals::Inbox,
@@ -99,7 +101,7 @@ fn action(verb: &'static str, item: &V) -> Action {
 fn mcp(exe: &Path, cwd: &Path, action: &Action, l: Lang) -> Result<V, String> {
     let fail = || l.t("mcp_error").to_owned();
     let execute = |args: &[&str]| -> Result<String, String> {
-        let out = engine::command(exe)
+        let out = engine::codewhale_command(exe)
             .current_dir(cwd)
             .args(["--no-project-config", "mcp"])
             .args(args)

@@ -24,6 +24,9 @@ pub(super) trait Protocol {
     fn recover_rpc_error(&mut self, _: &Context<'_>, _: u64, _: &str) -> bool {
         false
     }
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        None
+    }
     fn cancel(&self) -> Option<V>;
 }
 
@@ -58,17 +61,20 @@ pub(super) fn image(path: &Path, l: Lang) -> Result<(String, String), String> {
     ))
 }
 pub(super) fn tool(c: &Context<'_>, id: &str, name: &str, input: &V, output: &V, status: Status) {
+    c.emit(Event::Tool(tool_record(id, name, input, output, status)))
+}
+pub(super) fn tool_record(id: &str, name: &str, input: &V, output: &V, status: Status) -> Tool {
     fn detail(v: &V) -> String {
         crate::short(&crate::activity::pretty(v.clone()), 16000)
     }
-    c.emit(Event::Tool(Tool {
+    Tool {
         id: id.into(),
         name: name.into(),
         input: detail(input),
         output: detail(output),
         status,
         ..Default::default()
-    }))
+    }
 }
 // The protocol loop must stay responsive even if the CLI stops reading stdin.
 // One writer preserves line ordering; the protocol loop owns the process and
@@ -216,7 +222,7 @@ impl Channel<'_> {
         self.ask(v, q)
     }
     pub fn ask(&mut self, v: &V, questions: V) -> Result<(), String> {
-        if self.cx.launch.profile.unattended {
+        if self.cx.launch.profile.unattended || self.cx.launch.profile.compact {
             return Err(self.cx.lang().t("backend_interactive_task").into());
         }
         self.next += 1;
@@ -237,6 +243,11 @@ impl Channel<'_> {
     pub fn run(cx: Context<'_>, mut protocol: impl Protocol) -> Result<bool, String> {
         if cx.stop.load(Ordering::Acquire) {
             return Ok(true);
+        }
+        let _lease = maintenance::Lease::using(cx.launch.agent, &cx.req.exe)
+            .ok_or_else(|| cx.lang().t("cli_installing").to_owned())?;
+        if cx.launch.agent == Agent::Muse && !muse::supports_acp(&cx.req.exe) {
+            return Err(cx.lang().t("muse_version").into());
         }
         let mut cmd = cx
             .launch
@@ -314,8 +325,20 @@ impl Channel<'_> {
                         .replace("{seconds}", &timeout.to_string()));
                 }
                 ch.stdin.check(Duration::from_secs(timeout), ch.cx.lang())?;
+                if let Some(tracker) = protocol.children() {
+                    tracker.expire(&ch.cx);
+                }
                 while let Ok(reply) = ch.cx.input.try_recv() {
-                    if let Reply::Steer(text) = reply {
+                    if let Reply::StopChild(ticket) = reply {
+                        if !ch.ready
+                            || !protocol
+                                .children()
+                                .is_some_and(|t| t.request(&mut ch, ticket))
+                        {
+                            ch.cx
+                                .emit(Event::ChildControl(children::Change::Refused(ticket)));
+                        }
+                    } else if let Reply::Steer(text) = reply {
                         if !ch.ready || !ch.requests.is_empty() || !protocol.steer(&mut ch, text) {
                             ch.cx.emit(crate::studio::Signal::Steered(false).event());
                         }
@@ -411,6 +434,7 @@ impl Channel<'_> {
 
 #[cfg(test)]
 mod tests {
+    mod children_tests;
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -853,6 +877,8 @@ mod tests {
     #[test]
     fn builtin_acp_selects_mode_before_prompt_and_never_auto_answers_questions() {
         for (a, mode, initial, wanted) in [
+            (Agent::Muse, Mode::Read, "allowAll", "promptUnmatched"),
+            (Agent::Muse, Mode::Yolo, "promptUnmatched", "allowAll"),
             (Agent::OpenCode, Mode::Read, "build", "plan"),
             (Agent::OpenCode, Mode::Edit, "plan", "build"),
             (Agent::Antigravity, Mode::Read, "default", "plan"),
@@ -867,7 +893,7 @@ mod tests {
                 assert_eq!(
                     cmd.get_args()
                         .any(|arg| arg == "--dangerously-skip-permissions"),
-                    mode == Mode::Yolo
+                    a == Agent::Antigravity && mode == Mode::Yolo
                 );
                 let report = |active: &str| {
                     json!({"configOptions":[
@@ -913,6 +939,22 @@ mod tests {
                 );
             });
         }
+    }
+    #[test]
+    fn muse_requires_acknowledged_permissions_even_when_current_mode_matches() {
+        exchange(Agent::Muse, Mode::Read, |ch, out, _| {
+            let mut acp = acp::Acp::default();
+            let options = json!({"sessionId":"s1","configOptions":[{
+                "id":"approval-policy","category":"mode","currentValue":"promptUnmatched",
+                "options":[{"value":"promptUnmatched"},{"value":"allowAll"}]
+            }]});
+            acp.read(ch, &json!({"id":2,"result":options})).unwrap();
+            let message = out.last();
+            assert_eq!(message["method"], "session/set_config_option");
+            assert_eq!(message["params"]["configId"], "approval-policy");
+            assert!(acp.read(ch, &json!({"id":6,"result":{}})).is_err());
+            assert!(!ch.ready);
+        });
     }
     #[test]
     fn unattended_requests_never_wait_on_a_hidden_approval() {

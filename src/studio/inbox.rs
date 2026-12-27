@@ -10,14 +10,18 @@ pub(super) struct Filters {
     completed: BTreeSet<u64>,
     more: usize,
     notices: usize,
+    pub(super) confirm: Option<(u64, usize, usize, String)>,
 }
 fn toggle<T: Ord>(set: &mut BTreeSet<T>, key: T) {
     if !set.remove(&key) {
         set.insert(key);
     }
 }
-fn waiting(c: &Chat) -> bool {
-    c.live.run.as_ref().is_some_and(|r| !r.questions.is_empty())
+pub(crate) fn waiting(c: &Chat) -> bool {
+    c.live
+        .run
+        .as_ref()
+        .is_some_and(|r| !r.job.stopping() && r.questions.iter().any(|q| !q.sending))
         || c.live.flow.failed.is_some()
         || c.live.flow.paused && !c.live.flow.queue.is_empty()
 }
@@ -27,7 +31,7 @@ pub(crate) fn failed(c: &Chat) -> bool {
             !t.error.is_empty() && !t.trace.dismissed && !crate::conversation::cancelled(t)
         })
 }
-pub(super) fn attention(c: &Chat) -> bool {
+pub(crate) fn attention(c: &Chat) -> bool {
     waiting(c) || failed(c)
 }
 pub(crate) fn task(tool: &Tool) -> bool {
@@ -37,7 +41,28 @@ pub(crate) fn task(tool: &Tool) -> bool {
             .iter()
             .any(|name| tool.name.eq_ignore_ascii_case(name))
 }
+pub(crate) fn child_model(tool: &Tool) -> Option<String> {
+    let data: V = serde_json::from_str(&tool.input).ok()?;
+    data.get("model")
+        .and_then(V::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| crate::short(s, 64))
+}
 pub(crate) fn name(tool: &Tool, l: Lang) -> String {
+    if task(tool)
+        && !tool.input.is_empty()
+        && let Ok(obj) = serde_json::from_str::<V>(&tool.input)
+    {
+        for key in ["description", "title", "task", "prompt", "message", "name"] {
+            if let Some(title) = obj[key]
+                .as_str()
+                .and_then(|s| s.lines().next())
+                .filter(|s| !s.is_empty())
+            {
+                return crate::short(title, 100);
+            }
+        }
+    }
     match tool.background_id() {
         Some("runtime:wait" | "runtime:todo") => tool.background_title(l),
         _ if !tool.target.is_empty() => tool.target.clone(),
@@ -339,6 +364,10 @@ fn roster(
 }
 
 impl Deck {
+    pub(crate) fn open_worker(&mut self, ui: &mut Ui<'_>, key: (u64, usize, usize)) {
+        self.open_desk(ui, Page::Inbox);
+        self.studio.selected_task = Some(key);
+    }
     fn task_detail(&mut self, ui: &mut Ui<'_>, (id, idx, j): (u64, usize, usize)) {
         let l = self.data.lang;
         if ui
@@ -348,6 +377,8 @@ impl Deck {
             .clicked()
         {
             self.studio.selected_task = None;
+            self.studio.inbox.confirm = None;
+            return;
         }
         let Some((c, t, call)) = self
             .data
@@ -363,6 +394,10 @@ impl Deck {
             return;
         };
         let mut jump = false;
+        let mut stop = false;
+        let guard = (id, idx, j, call.id.clone());
+        let mut armed = self.studio.inbox.confirm.as_ref() == Some(&guard)
+            && crate::agents::children::can_stop_child(c, idx, j);
         parts::card(ui, |ui| {
             ui.row().w_fill().gap(9).items_center().children(|ui| {
                 ui.image(c.agent.icon(ui.theme().is_dark())).size(18, 18);
@@ -377,12 +412,63 @@ impl Deck {
                 .text_size(16)
                 .w_fill()
                 .selectable();
-            jump = ui
-                .button(l.t("desk_jump"))
-                .icon(I::ExternalLink)
-                .outline()
-                .small()
-                .clicked();
+            if let Some(model) = child_model(call) {
+                ui.text(format!("{}  ·  {model}", l.t("model")))
+                    .w_fill()
+                    .muted()
+                    .text_size(13);
+            } else if !t.model.is_empty() {
+                ui.text(format!("{}  ·  {}", l.t("worker_parent_model"), t.model))
+                    .w_fill()
+                    .muted()
+                    .text_size(13);
+            }
+            if let Some(usage) = call.child_usage.as_deref() {
+                ui.text(usage.label(l))
+                    .w_fill()
+                    .font_medium()
+                    .text_size(13)
+                    .selectable();
+                if let Some(detail) = usage.breakdown(l) {
+                    ui.text(detail).w_fill().muted().text_size(12).selectable();
+                }
+            }
+            ui.row().w_fill().gap(7).items_center().children(|ui| {
+                jump = ui
+                    .button(l.t("desk_jump"))
+                    .icon(I::ExternalLink)
+                    .outline()
+                    .small()
+                    .clicked();
+                ui.spacer();
+                if crate::agents::children::child_stop_pending(c, idx, j) {
+                    ui.spinner().size(14);
+                    ui.text(l.t("child_stop_wait")).muted().text_size(12);
+                } else if !armed
+                    && crate::agents::children::can_stop_child(c, idx, j)
+                    && ui
+                        .button(l.t("child_stop"))
+                        .icon(I::Stop)
+                        .small()
+                        .outline()
+                        .clicked()
+                {
+                    armed = true
+                }
+            });
+            if armed {
+                let warning = ui.theme().warning;
+                ui.text(l.t("child_stop_ask"))
+                    .w_fill()
+                    .text_size(13)
+                    .text_color(warning);
+                ui.row().w_fill().gap(7).justify_end().children(|ui| {
+                    if ui.button(l.t("cancel")).ghost().small().clicked() {
+                        armed = false;
+                    }
+                    stop = ui.button(l.t("child_stop_yes")).danger().small().clicked();
+                });
+            }
         });
         if !call.input.is_empty() {
             let formatted = serde_json::from_str::<V>(&call.input)
@@ -410,6 +496,8 @@ impl Deck {
                 ui.text(
                     l.t(if matches!(call.status, Status::Failed | Status::Denied) {
                         "error_details"
+                    } else if call.status == Status::Running {
+                        "worker_progress"
                     } else {
                         "desk_result"
                     }),
@@ -417,6 +505,10 @@ impl Deck {
                 .font_medium();
                 ui.text(&call.output).w_fill().selectable().text_size(13);
             });
+        }
+        self.studio.inbox.confirm = (armed && !stop && !jump).then_some(guard);
+        if stop {
+            self.stop_child(id, idx, j);
         }
         if jump {
             self.visit_chat(id, Some(idx));
@@ -433,8 +525,12 @@ impl Deck {
         let approvals = self.approval_count();
         let mut notices = vec![];
         let mut active = vec![];
-        let mut counts = [0, approvals, 0];
+        let mut counts = [0, approvals, 0, 0];
         for c in &self.data.chats {
+            if self.quota_waiting(c).is_some() {
+                active.push(c);
+                continue;
+            }
             if waiting(c) {
                 counts[1] += 1;
             } else if c.live.run.is_some() {
@@ -442,6 +538,9 @@ impl Deck {
             }
             if failed(c) {
                 counts[2] += 1;
+            }
+            if c.live.unread && !attention(c) {
+                counts[3] += 1;
             }
             if attention(c) {
                 notices.push(c)
@@ -468,12 +567,13 @@ impl Deck {
                 (I::Play, "desk_active", colors.ring),
                 (I::Clock, "desk_waiting", colors.warning),
                 (I::Error, "desk_failed", colors.danger),
+                (I::MessageSquare, "inbox_unread", colors.ring),
             ]) {
                 ui.row()
                     .w_fill()
                     .rounded(10)
-                    .gap(9)
-                    .px(13)
+                    .gap(6)
+                    .px(8)
                     .py(12)
                     .items_center()
                     .border(1, colors.border)
@@ -615,7 +715,19 @@ impl Deck {
                     if view::list_row(ui, &c.title, false, |ui| {
                         ui.image(c.agent.icon(colors.is_dark())).size(16, 16);
                         ui.text(&c.title).w_fill().truncate();
-                        if let Some(r) = &c.live.run {
+                        if let Some(at) = self.quota_waiting(c) {
+                            parts::badge(
+                                ui,
+                                I::Clock,
+                                colors.warning,
+                                &format!(
+                                    "{} · {}",
+                                    l.t("worker_quota"),
+                                    crate::history::workers::remaining(at, l)
+                                ),
+                            );
+                            ui.request_repaint_after(Duration::from_secs(1));
+                        } else if let Some(r) = &c.live.run {
                             ui.text(duration_text(r.started.elapsed().as_millis() as u64, l))
                                 .muted()
                                 .text_size(12);

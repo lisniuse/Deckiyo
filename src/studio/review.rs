@@ -1,15 +1,35 @@
+mod delta;
+pub(crate) mod pulls;
+mod rows;
+use rows::counts;
+pub(crate) mod inline;
 use super::*;
 use std::io::Read;
 use std::process::Stdio;
 pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
+    git_with_index(cwd, args, None)
+}
+pub(super) fn git_with_index(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+) -> Result<Vec<u8>, &'static str> {
     let err = "desk_git_error";
     let mut cmd = crate::engine::command(Path::new("git"));
     cmd.current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_PAGER", "cat");
+    // check-ignore consumes filenames directly and rejects pathspec magic.
+    if args.first() == Some(&"check-ignore") {
+        cmd.env_remove("GIT_LITERAL_PATHSPECS");
+    } else {
+        cmd.env("GIT_LITERAL_PATHSPECS", "1");
+    }
     for key in [
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
         "GIT_DIR",
         "GIT_INDEX_FILE",
         "GIT_WORK_TREE",
@@ -17,6 +37,18 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
         "GIT_EXTERNAL_DIFF",
     ] {
         cmd.env_remove(key);
+    }
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index).args([
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.ignorestat=false",
+            "-c",
+            "index.sparse=false",
+        ]);
     }
     cmd.args([
         "-c",
@@ -36,8 +68,10 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
     let mut pipe = child.stdout.take().ok_or(err)?;
     let reader = thread::spawn(move || {
         let mut data = vec![];
-        let _ = (&mut pipe).take(4 * 1024 * 1024 + 1).read_to_end(&mut data);
-        data
+        (&mut pipe)
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut data)
+            .map(|_| data)
     });
     let start = Instant::now();
     let success = loop {
@@ -51,7 +85,7 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
         }
         thread::sleep(Duration::from_millis(12));
     };
-    let bytes = reader.join().map_err(|_| err)?;
+    let bytes = reader.join().map_err(|_| err)?.map_err(|_| err)?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("desk_big");
     }
@@ -60,12 +94,15 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
     }
     Ok(bytes)
 }
+pub(super) type Owner = (Agent, PathBuf, Option<u64>);
 #[derive(Default)]
 pub(super) struct Review {
     pub cwd: PathBuf,
     files: Vec<Diff>,
     active: Option<usize>,
     selected: Option<(usize, usize)>,
+    tail: Option<usize>,
+    drag: Option<(usize, usize)>,
     text: String,
     notes: Vec<Note>,
     checkpoint: bool,
@@ -77,9 +114,40 @@ struct Note {
     range: String,
     comment: String,
     line: usize,
+    end: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Kind {
+    Added,
+    Deleted,
+    Renamed,
+    #[default]
+    Modified,
+}
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+            Self::Modified => "M",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::Added => "diff_added",
+            Self::Deleted => "diff_deleted",
+            Self::Renamed => "diff_renamed",
+            Self::Modified => "diff_modified",
+        }
+    }
 }
 struct Diff {
     path: String,
+    kind: Kind,
+    trimmed: bool,
+    unknown: bool,
+    row_bytes: usize,
     added: usize,
     removed: usize,
     lines: Vec<Row>,
@@ -94,6 +162,10 @@ impl Diff {
     fn new(path: String) -> Self {
         Self {
             path,
+            kind: Kind::default(),
+            trimmed: false,
+            unknown: false,
+            row_bytes: 0,
             added: 0,
             removed: 0,
             lines: vec![],
@@ -106,13 +178,16 @@ impl Diff {
         let n = if s.starts_with('-') { old } else { new };
         self.added += usize::from(s.starts_with('+'));
         self.removed += usize::from(s.starts_with('-'));
-        if self.lines.len() < 5000 {
+        if self.lines.len() < 5000 && self.row_bytes < 768 * 1024 {
+            self.row_bytes += s.len() + std::mem::size_of::<Row>();
             self.lines.push(Row {
                 old: (old != 0 && !s.starts_with('+')).then_some(old),
                 new: (new != 0 && !s.starts_with('-')).then_some(new),
                 n,
                 body: state::short(s, 1600),
             });
+        } else {
+            self.trimmed = true
         }
     }
 }
@@ -154,7 +229,14 @@ fn parse(body: &str) -> Vec<Diff> {
                 new += 1;
                 old += 1;
             }
-        } else if line.starts_with("Binary ") || line.starts_with("rename ") {
+        } else if line.starts_with("new file mode ") {
+            f.kind = Kind::Added;
+        } else if line.starts_with("deleted file mode ") {
+            f.kind = Kind::Deleted;
+        } else if line.starts_with("rename ") {
+            f.kind = Kind::Renamed;
+            f.push(0, line);
+        } else if line.starts_with("Binary ") {
             f.push(0, line);
         }
     }
@@ -200,6 +282,7 @@ fn git_review(cwd: &Path) -> Result<Review, &'static str> {
         };
         let path = cwd.join(name);
         let mut f = Diff::new(name.into());
+        f.kind = Kind::Added;
         if name.split('/').all(|s| !s.starts_with('.') && s != "..")
             && fs::symlink_metadata(&path)
                 .is_ok_and(|m| m.is_file() && m.len() <= budget.min(256 * 1024) as u64)
@@ -227,23 +310,15 @@ fn git_review(cwd: &Path) -> Result<Review, &'static str> {
 }
 fn checkpoint_review(dir: &Path, cwd: &Path, id: String) -> Result<Review, &'static str> {
     let mut files = vec![];
+    let mut budget = 3 * 1024 * 1024usize;
     for pair in crate::rewind::files::review(dir, cwd, id)? {
-        let mut f = Diff::new(pair.path.to_string_lossy().into_owned());
-        let a = pair.before.lines().collect::<Vec<_>>();
-        let b = pair.after.lines().collect::<Vec<_>>();
-        let start = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-        let end = a[start..]
-            .iter()
-            .rev()
-            .zip(b[start..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        for (i, s) in a.iter().enumerate().take(a.len() - end).skip(start) {
-            f.push(i + 1, &format!("-{s}"));
+        let mut f = delta::build(pair);
+        if f.row_bytes > budget {
+            f.lines = Vec::new();
+            f.row_bytes = 0;
+            f.trimmed = true;
         }
-        for (i, s) in b.iter().enumerate().take(b.len() - end).skip(start) {
-            f.push(i + 1, &format!("+{s}"));
-        }
+        budget -= f.row_bytes;
         files.push(f);
     }
     Ok(Review {
@@ -254,18 +329,8 @@ fn checkpoint_review(dir: &Path, cwd: &Path, id: String) -> Result<Review, &'sta
     })
 }
 impl Review {
-    fn note(&self, index: usize, line: usize) -> Option<Note> {
-        let f = self.files.get(index)?;
-        let r = f.lines.get(line)?;
-        if self.text.trim().is_empty() || r.n == 0 {
-            return None;
-        }
-        Some(Note {
-            file: index,
-            range: format!("{}:{}\n{}", f.path, r.n, r.body),
-            line,
-            comment: self.text.trim().to_owned(),
-        })
+    fn dirty(&self) -> bool {
+        !self.notes.is_empty() || !self.text.is_empty()
     }
     fn prompt(&self, l: Lang) -> String {
         let mut body = l.t("desk_review_prompt").to_owned();
@@ -276,18 +341,44 @@ impl Review {
     }
 }
 impl Deck {
+    fn review_owner(&self) -> Owner {
+        (
+            self.agent(),
+            self.data.cwd.clone(),
+            self.current().map(|c| c.live.id),
+        )
+    }
+    fn focus_review(&mut self) {
+        let here = self.review_owner();
+        if self.studio.review_owner.as_ref() == Some(&here) {
+            return;
+        }
+        let previous = std::mem::take(&mut self.studio.reviews);
+        if let Some(owner) = self.studio.review_owner.take()
+            && previous.dirty()
+        {
+            self.studio.review_drafts.insert(owner, previous);
+        }
+        // Hold only unfinished drafts, and drop those from deleted sessions.
+        self.studio.review_drafts.retain(|(_, _, live), _| {
+            live.is_none_or(|id| self.data.chats.iter().any(|c| c.live.id == id))
+        });
+        self.studio.reviews = self.studio.review_drafts.remove(&here).unwrap_or_default();
+        self.studio.review_owner = Some(here);
+    }
     pub(crate) fn studio_review_turn(&mut self, idx: usize, ui: &mut Ui<'_>) {
         self.studio.selecting = Some(idx);
         self.open_desk(ui, Page::Review);
     }
     pub(super) fn review_changes(&mut self) {
+        self.focus_review();
         let checkpoint = self
             .studio
             .selecting
             .take()
             .and_then(|i| self.current()?.turns.get(i)?.checkpoint.clone())
             .filter(|id| id != "none");
-        if self.studio.reviews.cwd == self.data.cwd && !self.studio.reviews.notes.is_empty() {
+        if self.studio.reviews.dirty() {
             self.studio.note = self.data.lang.t("desk_existing").into();
             return;
         }
@@ -305,6 +396,13 @@ impl Deck {
         });
     }
     pub(super) fn review_view(&mut self, ui: &mut Ui<'_>) {
+        if self.studio.review_owner.as_ref() != Some(&self.review_owner()) {
+            if self.studio.working() {
+                ui.spinner().size(14);
+                return;
+            }
+            self.review_changes();
+        }
         let l = self.data.lang;
         let t = ui.theme();
         let busy = self.studio.working();
@@ -324,17 +422,21 @@ impl Deck {
             .w_fill()
             .font_medium();
             refresh = ui
-                .button(l.t("desk_refresh"))
+                .button(l.t(if r.checkpoint {
+                    "desk_git"
+                } else {
+                    "desk_refresh"
+                }))
                 .icon(I::Refresh)
                 .small()
                 .outline()
-                .disabled(busy || !r.notes.is_empty())
+                .disabled(busy || !r.notes.is_empty() || !r.text.is_empty())
                 .clicked();
             send = ui
                 .button(format!("{} ({})", l.t("desk_feedback"), r.notes.len()))
                 .primary()
                 .small()
-                .disabled(r.notes.is_empty() || r.cwd != self.data.cwd)
+                .disabled(r.notes.is_empty() || r.cwd != self.data.cwd || !r.text.trim().is_empty())
                 .clicked();
         });
         if r.active.is_none() && !r.files.is_empty() {
@@ -352,179 +454,31 @@ impl Deck {
                         .size(17)
                         .text_color(t.muted_foreground);
                     ui.text(state::name(&r.cwd)).w_fill().truncate();
-                    ui.text(format!("+{plus}"))
-                        .text_color(parts::good(t))
-                        .font_semibold();
-                    ui.text(format!("−{minus}"))
-                        .text_color(t.danger)
-                        .font_semibold();
+                    if r.files.iter().any(|f| f.unknown) {
+                        ui.text(l.t("desk_big")).muted().text_size(12).truncate();
+                    } else {
+                        counts(ui, plus, minus);
+                    }
                 });
         }
         if r.more {
             ui.text(l.t("desk_big")).text_color(t.warning);
         }
-        let mut remove = None;
-        for (i, n) in r.notes.iter().enumerate() {
-            ui.row().w_fill().gap(6).children(|ui| {
-                ui.text(format!("{} · {}", r.files[n.file].path, n.comment))
-                    .w_fill()
-                    .truncate();
-                if icon(ui, I::Trash, l.t("delete")) {
-                    remove = Some(i);
-                }
-            });
-        }
-        if let Some(i) = remove {
-            r.notes.remove(i);
-        }
+        r.draw_notes(ui, l);
         if let Some(active) = r.active {
-            if ui
-                .button(l.t("desk_return"))
-                .icon(I::ArrowLeft)
-                .ghost()
-                .clicked()
-            {
-                r.active = None;
-                r.selected = None;
-            }
-            let f = &r.files[active];
-            ui.text(&f.path).font_semibold().w_fill().selectable();
-            if f.lines.is_empty() {
-                ui.text(l.t("desk_binary")).muted();
-            }
-            if f.lines.len() >= 5000 {
-                ui.text(l.t("desk_big")).muted();
-            }
-            let width = (ui.window_size().0 - 48.).min(1020.)
-                - if ui.window_size().0 < 798. {
-                    105.
-                } else {
-                    235.
-                };
-            if let Some((idx, ln)) = r.selected
-                && idx == active
-            {
-                ui.text(format!(
-                    "L{}  ·  {}",
-                    f.lines[ln].n,
-                    state::short(&f.lines[ln].body, 90)
-                ))
-                .muted()
-                .w_fill();
-                ui.textarea(&mut r.text)
-                    .multiline(2)
-                    .w_fill()
-                    .placeholder(l.t("desk_note"))
-                    .response();
-                if ui
-                    .button(l.t("desk_save_note"))
-                    .outline()
-                    .disabled(r.text.trim().is_empty())
-                    .clicked()
-                    && let Some(note) = r.note(active, ln)
-                {
-                    r.notes.push(note);
-                    r.text.clear();
-                    r.selected = None;
-                }
-            }
-            let height = (ui.window_size().1 - 370.).clamp(146., 386.);
-            ui.list(f.lines.len())
-                .w(width)
-                .h(height)
-                .row_height(27.)
-                .show(|ui, i| {
-                    let row = &f.lines[i];
-                    let tint = if row.body.starts_with('+') {
-                        parts::good(t)
-                    } else if row.body.starts_with('-') {
-                        t.danger
-                    } else if row.n == 0 {
-                        t.ring
-                    } else {
-                        t.muted_foreground
-                    };
-                    let noted = r.notes.iter().any(|n| n.file == active && n.line == i);
-                    let sel = r.selected == Some((active, i));
-                    let bg = if sel || noted {
-                        t.ring.alpha(0.16)
-                    } else if row.body.starts_with(' ') {
-                        t.background
-                    } else {
-                        tint.alpha(0.10)
-                    };
-                    ui.row()
-                        .w_fill()
-                        .h(26)
-                        .gap(6)
-                        .items_center()
-                        .bg(bg)
-                        .children(|ui| {
-                            let label = if row.n > 0 {
-                                format!("+ {}", row.n)
-                            } else {
-                                "@@".into()
-                            };
-                            let mut add = false;
-                            ui.row().w(112).children(|ui| {
-                                add = ui
-                                    .button("")
-                                    .aria_label(&label)
-                                    .w_fill()
-                                    .small()
-                                    .ghost()
-                                    .disabled(row.n == 0)
-                                    .tooltip(l.t("desk_note"))
-                                    .clicked();
-                                ui.row()
-                                    .absolute()
-                                    .inset(0)
-                                    .gap(4)
-                                    .items_center()
-                                    .children(|ui| {
-                                        ui.icon(if noted {
-                                            I::MessageSquare
-                                        } else if row.n == 0 {
-                                            I::Code
-                                        } else {
-                                            I::Plus
-                                        })
-                                        .size(13)
-                                        .text_color(
-                                            if noted { t.ring } else { t.muted_foreground },
-                                        );
-                                        for n in [row.old, row.new] {
-                                            ui.text(
-                                                n.map_or_else(String::new, |n| format!("{n:>5}")),
-                                            )
-                                            .mono()
-                                            .text_size(12)
-                                            .w(43)
-                                            .text_color(t.muted_foreground);
-                                        }
-                                    });
-                            });
-                            if add {
-                                r.selected = Some((active, i));
-                            }
-                            ui.text(&row.body)
-                                .mono()
-                                .w_fill()
-                                .text_size(13)
-                                .text_color(if row.n == 0 { tint } else { t.foreground })
-                                .truncate()
-                                .tooltip(&row.body)
-                                .selectable();
-                        });
-                });
+            r.draw_file(ui, l, active);
         } else {
             if !busy && r.files.is_empty() && self.studio.note.is_empty() {
                 parts::empty(ui, I::Check, l.t("desk_no_changes"));
             }
-            ui.text(l.t("desk_diff_hint"))
-                .muted()
-                .text_size(12)
-                .w_fill();
+            ui.text(l.t(if r.checkpoint {
+                "diff_range_hint"
+            } else {
+                "desk_diff_hint"
+            }))
+            .muted()
+            .text_size(12)
+            .w_fill();
             let mut dirs = BTreeMap::<&str, Vec<(usize, &Diff, &str)>>::new();
             for (idx, f) in r.files.iter().enumerate() {
                 let (dir, name) = f.path.rsplit_once(['/', '\\']).unwrap_or(("", &f.path));
@@ -559,14 +513,7 @@ impl Deck {
                     .children(|ui| {
                         for (idx, f, name) in files {
                             if view::list_row(ui, &f.path, false, |ui| {
-                                ui.icon(I::File).size(15).text_color(t.muted_foreground);
-                                ui.text(name).text_size(13).w_fill().truncate();
-                                ui.text(format!("+{}", f.added))
-                                    .text_size(13)
-                                    .text_color(parts::good(t));
-                                ui.text(format!("−{}", f.removed))
-                                    .text_size(13)
-                                    .text_color(t.danger);
+                                f.list_label(ui, l, name);
                             }) {
                                 r.active = Some(idx);
                             }
@@ -644,6 +591,29 @@ fn open_file_comment_and_stage_for_feedback() {
     for _ in 0..4 {
         ctx.frame(&mut canvas, &mut a);
     }
+    // Dragging across the line-number gutter selects a range without
+    // changing the list layout mid-gesture.
+    let button = |label: &str| {
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .find_map(|(_, n)| (n.label() == Some(label)).then(|| n.bounds()).flatten())
+            .unwrap()
+    };
+    let (from, to) = (button("+ 1"), button("+ 3"));
+    let x = (from.x0 + from.x1) as f32 / 2.;
+    for (i, r) in [from, from, to, to].into_iter().enumerate() {
+        ctx.input.pointer = Some((x, (r.y0 + r.y1) as f32 / 2.));
+        ctx.input.pressed = i == 1;
+        ctx.input.down = i == 1 || i == 2;
+        ctx.input.released = i == 3;
+        ctx.frame(&mut canvas, &mut a);
+    }
+    assert_eq!(a.studio.reviews.selected, Some((0, 0)));
+    assert_eq!(a.studio.reviews.tail, Some(2));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
     click_named(&mut ctx, &mut canvas, &mut a, "+ 2");
     assert_eq!(a.studio.reviews.selected, Some((0, 1)));
     a.studio.reviews.text = "extract the text".into();
@@ -657,4 +627,48 @@ fn open_file_comment_and_stage_for_feedback() {
     click_named(&mut ctx, &mut canvas, &mut a, &button);
     assert!(a.draft.contains("sample.rs:2") && a.draft.contains("extract the text"));
     assert!(a.current_run().is_none());
+}
+
+#[test]
+fn drafts_follow_the_chat_not_the_directory_or_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = super::tests::sample(dir.path());
+    let mut peer = super::tests::sample(dir.path()).data.chats.remove(0);
+    peer.session = Some(Agent::Codex.key("peer"));
+    a.data.chats.push(peer);
+    a.focus_review();
+    a.studio.reviews.text = "first draft".into();
+    a.selected = Some(1);
+    a.focus_review();
+    assert!(!a.studio.reviews.dirty());
+    a.studio.reviews.text = "second draft".into();
+    a.data.chats.swap(0, 1);
+    a.focus_review();
+    assert_eq!(a.studio.reviews.text, "first draft");
+    a.selected = Some(0);
+    a.focus_review();
+    assert_eq!(a.studio.reviews.text, "second draft");
+    a.data.chats.remove(1);
+    a.selected = None;
+    a.focus_review();
+    assert_eq!(a.studio.review_drafts.len(), 1);
+    assert!(!a.studio.reviews.dirty());
+}
+
+#[test]
+fn drag_or_shift_selection_is_bounded_to_one_hunk() {
+    let mut r = Review {
+        files: parse(
+            "diff --git a/page.rs b/page.rs\n@@ -1 +1,3 @@\n a\n+b\n+c\n@@ -20 +22 @@\n-d\n+e\n",
+        ),
+        text: "Group these lines".into(),
+        selected: Some((0, 3)),
+        tail: Some(1),
+        ..Default::default()
+    };
+    let n = r.note(0, 3).unwrap();
+    assert_eq!((n.line, n.end), (1, 3));
+    assert_eq!(n.range, "page.rs:1–3\n a\n+b\n+c");
+    r.tail = Some(6);
+    assert!(r.note(0, 3).is_none());
 }

@@ -24,12 +24,18 @@ try {
     $launch.WorkingDirectory = $dir.FullName
     $launch.UseShellExecute = $false
     $launch.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
-    foreach ($name in 'USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA', 'CODEWHALE_HOME') {
+    # Start with no inherited provider endpoints, credentials or agent home overrides.
+    $launch.Environment.Clear()
+    foreach ($name in 'SystemRoot', 'WINDIR', 'COMSPEC', 'SystemDrive', 'PATHEXT', 'ProgramData', 'ProgramFiles') {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { $launch.Environment[$name] = $value }
+    }
+    foreach ($name in 'USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'CODEWHALE_HOME') {
         $launch.Environment[$name] = $dir.FullName
     }
     $launch.Environment['PATH'] = "$env:SystemRoot\System32"
     $samples = foreach ($i in 0..$Runs) {
-        Set-Content -LiteralPath (Join-Path $cfg.FullName 'config.json') -Value '{"auto_check":false,"auto_install":false,"close_action":"Exit"}'
+        Set-Content -LiteralPath (Join-Path $cfg.FullName 'config.json') -Value '{"auto_check":false,"auto_install":false,"runtime_autostart":false,"close_action":"Exit"}'
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $app = [Diagnostics.Process]::Start($launch)
         try {

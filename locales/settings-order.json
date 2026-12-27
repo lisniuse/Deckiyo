@@ -63,6 +63,7 @@
   "auto_compact_threshold_percent",
   "session_auto_resume",
   "max_history",
+  "agent_view_on_start",
   "max_input_history",
   "effective_auto_compact",
   "chrome_density",

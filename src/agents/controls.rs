@@ -54,6 +54,12 @@ pub struct Panel {
 }
 fn skill_files(agent: Agent, cwd: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
+    if agent == Agent::Muse {
+        roots.push(cwd.join(".muse/skills"));
+        if let Some(base) = native::config_home(agent) {
+            roots.push(base.join("skills"));
+        }
+    }
     if agent == Agent::Pi {
         roots.push(cwd.join(".pi/skills"));
     }
@@ -219,6 +225,7 @@ impl Deck {
         }
         self.agents.scheduler.copy = false;
         self.agents.scheduler.edit = None;
+        self.agents.scheduler.history = None;
         self.agents.scheduler.confirm = None;
     }
     pub(super) fn reset_model_check(&mut self, a: Agent) {

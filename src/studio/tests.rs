@@ -96,7 +96,7 @@ fn controls_open_without_leaking_private_fields() {
     assert!(a.draft.contains("> 已完成"));
     ctx.input.push_shortcut(Shortcut::command('f'));
     ctx.frame(&mut canvas, &mut a);
-    assert_eq!(a.studio.page, Page::Find);
+    assert!(a.data.chats[0].live.find.visible());
     let encoded = serde_json::to_string(&a.data.chats[0].turns[0].trace).unwrap();
     assert!(!encoded.contains("secret"));
 }
@@ -180,8 +180,11 @@ fn plans_are_structured_and_quota_is_not_fabricated() {
     let mut t = Turn::default();
     t.trace.observe(&Tool{name:"TodoWrite".into(),input:json!({"todos":[{"content":"one","status":"completed"},{"content":"two","status":"in_progress"}]}).to_string(),..Default::default()});
     assert_eq!(t.trace.plan, [("one".into(), 2), ("two".into(), 1)]);
-    assert_eq!(Signal::quota(&V::Null), Signal::Quota(vec![]));
-    let Signal::Quota(rows) =
+    assert_eq!(
+        Signal::quota(&V::Null),
+        Signal::Quota(vec![], Default::default())
+    );
+    let Signal::Quota(rows, _) =
         Signal::quota(&json!({"primary":{"usedPercent":46,"windowDurationMins":300}}))
     else {
         unreachable!()
@@ -555,4 +558,191 @@ fn inbox_failure_details_and_recovery_are_explicit() {
         }
         assert!(a.current_run().is_none());
     }
+}
+
+#[test]
+fn find_opens_nested_details_without_changing_manual_disclosure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1100., 800., 1.).unwrap();
+    let t = &mut app.data.chats[0].turns[0];
+    t.activity = Default::default();
+    t.activity.append(crate::activity::Tool {
+        id: "t".into(),
+        name: "shell".into(),
+        input: "cargo test".into(),
+        status: Status::Success,
+        output: format!(
+            "{}test workspace::restore ... ok\n{}",
+            "line\n".repeat(60),
+            "more\n".repeat(30)
+        ),
+        ..Default::default()
+    });
+    t.answer.clear();
+    t.activity.text(&mut t.answer, "测试通过。");
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    ctx.input.push_shortcut(Shortcut::command('f'));
+    ctx.frame(&mut canvas, &mut app);
+    app.data.chats[0].live.find.query = "restore".into();
+    for _ in 0..12 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "find-tool");
+    app.data.chats[0].live.find.query = "line".into();
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click_control(&mut ctx, &mut canvas, &mut app, "find_next");
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(!app.data.chats[0].turns[0].activity.process_open);
+    assert!(!app.data.chats[0].turns[0].activity.tools[0].open);
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    ctx.frame(&mut canvas, &mut app);
+    assert!(!app.data.chats[0].live.find.visible());
+}
+
+#[test]
+fn selected_send_key_queues_once_and_plain_enter_can_insert_lines() {
+    use crate::conversation::SendKey;
+    use cpui::Key;
+    for (key, send) in [
+        (SendKey::Enter, Shortcut::new(Key::Enter)),
+        (SendKey::Shift, Shortcut::new(Key::Enter).shift()),
+        (SendKey::Command, Shortcut::command(Key::Enter)),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = sample(d.path());
+        a.data.send_key = key;
+        let (job, _tx, _) = Job::simulated();
+        a.data.chats[0].live.run = Some(RunningTurn::new(job, None));
+        a.draft = "First".into();
+        a.focus = true;
+        let mut theme = crate::theme(false);
+        theme.motion = 0.;
+        let mut ctx = Context::new(theme);
+        let mut canvas = Offscreen::new(1100., 800., 1.).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut a);
+        }
+        if key != SendKey::Enter {
+            ctx.input.push_shortcut(Shortcut::new(Key::Enter));
+            ctx.frame(&mut canvas, &mut a);
+            assert!(a.draft.contains('\n'));
+        }
+        ctx.input.push_shortcut(send);
+        ctx.frame(&mut canvas, &mut a);
+        assert!(a.draft.is_empty(), "{key:?}");
+        assert_eq!(a.data.chats[0].live.flow.queue.len(), 1);
+    }
+}
+
+#[test]
+fn worker_rows_and_pending_counts_route_to_their_own_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = sample(tmp.path());
+    let mut senders = vec![];
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1230., 820., 1.).unwrap();
+    let first = &mut a.data.chats[0];
+    first.title = "审查搜索逻辑".into();
+    first.turns[0].model = "gpt-5.4".into();
+    first.cwd = PathBuf::from("Atlas");
+    first.turns[0].prompt = "检查搜索结果和空状态。".into();
+    first.turns[0].answer = "正在并行检查搜索逻辑和键盘导航。".into();
+    first.turns[0].activity.tools.clear();
+    for (label, output, status) in [
+        ("检查搜索结果", "读取 src/search.rs", Status::Running),
+        ("验证键盘导航", "完成", Status::Success),
+        ("检查空状态", "未通过", Status::Failed),
+    ] {
+        let id = format!("agent:{}", first.turns[0].activity.tools.len());
+        first.turns[0]
+            .activity
+            .append(crate::background::task(&id, label, status, output).unwrap());
+    }
+    first.turns[0].activity.tools[0].child_usage = crate::agents::children::usage::codex(
+        &json!({"total":{"totalTokens":12840,"inputTokens":12000,"cachedInputTokens":9234,"outputTokens":840}})
+    ).map(Box::new);
+    let (mut job, tx, parent_stop) = Job::simulated();
+    let (tx_req, rx_req) = std::sync::mpsc::channel();
+    job.replies = tx_req;
+    tx.send(Event::ChildControl(
+        crate::agents::children::Change::Register {
+            agent: Agent::Codex,
+            session: first.session.clone(),
+            key: "agent:0".into(),
+            ticket: 7,
+        },
+    ))
+    .unwrap();
+    senders.push(tx);
+    first.live.run = Some(RunningTurn::new(job, None));
+    a.data.cwd = first.cwd.clone();
+    for (i, label) in ["选择测试范围", "运行项目测试", "更新文档"]
+        .iter()
+        .enumerate()
+    {
+        let mut chat:Chat=serde_json::from_value(json!({"agent":"codex","title":label,"session":format!("fixture-{i}"),"cwd":"Atlas","turns":[]})).unwrap();
+        chat.turns.push(Turn {
+            prompt: label.to_string(),
+            ..Default::default()
+        });
+        if i == 2 {
+            chat.live.unread = true;
+        } else {
+            let (job, tx, _) = Job::simulated();
+            senders.push(tx);
+            let mut run = RunningTurn::new(job, None);
+            run.questions.push(crate::questions::Form::parse(&json!({"id":"q","request":{"questions":[{"id":if i==1{"permission"}else{"range"},"question":label,"allow_free_text":true}]}})).unwrap());
+            chat.live.run = Some(run);
+        }
+        a.data.chats.push(chat);
+    }
+    for _ in 0..8 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    preview(&canvas, "workers-zh");
+    let title = format!(
+        "检查搜索结果 · {}",
+        Lang::Zh.t(parts::status_key(Status::Running))
+    );
+    crate::tests::click_named(&mut ctx, &mut canvas, &mut a, &title);
+    assert_eq!(
+        a.studio.selected_task,
+        Some((a.data.chats[0].live.id, 0, 0))
+    );
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    preview(&canvas, "worker-detail");
+    click_control(&mut ctx, &mut canvas, &mut a, "child_stop");
+    assert!(rx_req.try_recv().is_err());
+    click_control(&mut ctx, &mut canvas, &mut a, "child_stop_yes");
+    assert!(matches!(
+        rx_req.try_recv(),
+        Ok(crate::questions::Reply::StopChild(7))
+    ));
+    assert!(!parent_stop.load(std::sync::atomic::Ordering::Relaxed));
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    for _ in 0..6 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    a.data.closed_folders.insert(history::identity(&a.data.cwd));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    let label = Lang::Zh.t("worker_needed").replace("{n}", "2");
+    crate::tests::click_named(&mut ctx, &mut canvas, &mut a, &label);
+    assert!(matches!(a.selected, Some(1 | 2)));
+    assert!(a.current_run().is_some_and(|r| !r.questions.is_empty()));
 }

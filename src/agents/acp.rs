@@ -113,11 +113,13 @@ impl Capabilities {
 
 #[derive(Default)]
 pub(super) struct Acp {
+    children: Option<Box<children::Tracker>>,
     caps: Capabilities,
     session: String,
     tools: BTreeMap<String, String>,
     requested_mode: Option<String>,
     requested_model: String,
+    compacted: bool,
     requested_effort: Option<crate::effort::Effort>,
     background: jcode::background::Monitor,
 }
@@ -199,6 +201,17 @@ impl Acp {
         {
             return Err(ch.cx.lang().t("agent_model_mismatch").into());
         }
+        if ch.cx.launch.profile.compact && ch.cx.launch.agent == Agent::Muse {
+            if ch.cx.session()?.is_none() {
+                return Err(ch.cx.lang().t("agent_invalid_session").into());
+            }
+            ch.ready = true;
+            return ch.rpc(
+                4,
+                "session/prompt",
+                json!({"sessionId":self.session,"prompt":[{"type":"text","text":"/compact"}]}),
+            );
+        }
         let mut prompt = vec![];
         let instructions = ch.cx.acp_prompt();
         if !instructions.is_empty() {
@@ -229,6 +242,12 @@ impl Acp {
         if c.launch.agent.builtin_acp()
             && let Some(active) = builtin_acp::compaction(u)
         {
+            if c.launch.profile.compact
+                && c.launch.agent == Agent::Muse
+                && matches!(s(u, "status"), "completed" | "failed")
+            {
+                self.compacted = u["status"] == "completed";
+            }
             c.emit(Event::Compacting(active));
             return;
         }
@@ -306,12 +325,21 @@ impl Acp {
     }
 }
 impl Protocol for Acp {
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        self.children.as_deref_mut()
+    }
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         if c.launch.agent.builtin_acp() {
             builtin_acp::configure(cmd, c.launch.agent, c.mode());
             if c.req.temporary {
-                let store = crate::workspaces::Workspaces::private_store(&c.req.cwd)
-                    .map_err(|_| c.lang().t("multi_temp_acp").to_owned())?;
+                // A diagnostic runs from an empty tempdir, outside the tree of
+                // managed scratch folders. Muse disables the log entirely.
+                let store = if c.launch.agent == Agent::Muse {
+                    c.req.cwd.clone()
+                } else {
+                    crate::workspaces::Workspaces::private_store(&c.req.cwd)
+                        .map_err(|_| c.lang().t("multi_temp_acp").to_owned())?
+                };
                 builtin_acp::isolate(cmd, c.launch.agent, &store);
             }
         } else if c.launch.agent == Agent::Jcode {
@@ -334,6 +362,11 @@ impl Protocol for Acp {
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let p = &v["params"];
         let result = &v["result"];
+        if ch.ready
+            && let Some(children) = &mut self.children
+        {
+            children.opencode(&ch.cx, &self.session, v);
+        }
         if !s(v, "method").is_empty() {
             if ch.cx.launch.agent.builtin_acp()
                 && ch.cx.launch.profile.diagnostic
@@ -389,6 +422,7 @@ impl Protocol for Acp {
                     return ch.result(v, json!({"outcome":{"outcome":"cancelled"}}));
                 }
                 if (ch.cx.launch.agent == Agent::Jcode || ch.cx.launch.agent.builtin_acp())
+                    && ch.cx.launch.agent != Agent::Muse
                     && ch.cx.mode() == Mode::Yolo
                 {
                     return ch.result(v,json!({"outcome":{"outcome":"selected","optionId":Self::option(v,"allow_once")}}));
@@ -406,6 +440,11 @@ impl Protocol for Acp {
                 }
                 if !ch.cx.launch.images.is_empty() && caps["promptCapabilities"]["image"] != true {
                     return Err(ch.cx.lang().t("agent_no_image").into());
+                }
+                if ch.cx.launch.agent == Agent::OpenCode
+                    && caps["sessionCapabilities"]["close"].is_object()
+                {
+                    self.children = Some(Box::default());
                 }
                 self.caps.load_session = Some(caps["loadSession"] == true);
                 let mut params = json!({"cwd":ch.cx.req.cwd,"mcpServers":ch.cx.acp_servers()});
@@ -433,7 +472,7 @@ impl Protocol for Acp {
                 if let Some(id) = self
                     .requested_mode
                     .as_ref()
-                    .filter(|id| **id != self.caps.current)
+                    .filter(|id| ch.cx.launch.agent == Agent::Muse || **id != self.caps.current)
                 {
                     if !self.caps.modes.iter().any(|(key, _)| key == id) {
                         return Err(ch.cx.lang().t("acp_changed").into());
@@ -451,6 +490,13 @@ impl Protocol for Acp {
                 self.configure_model(ch)
             }
             Some(6) => {
+                if ch.cx.launch.agent == Agent::Muse {
+                    let mut check = Capabilities::default();
+                    check.update(result);
+                    if self.requested_mode.as_deref() != Some(check.current.as_str()) {
+                        return Err(ch.cx.lang().t("acp_changed").into());
+                    }
+                }
                 self.observe(ch, result);
                 if self
                     .requested_mode
@@ -501,6 +547,9 @@ impl Protocol for Acp {
                     ch.cx.emit(Event::Usage(i, o))
                 }
                 match s(result, "stopReason") {
+                    "end_turn" if ch.cx.launch.profile.compact && !self.compacted => {
+                        return Err(ch.cx.lang().t("desk_unconfirmed").into());
+                    }
                     "end_turn" => ch.done = true,
                     "cancelled" => return Err(ch.cx.lang().t("cancelled").into()),
                     reason => return Err(format!("{} {reason}", ch.error())),

@@ -205,6 +205,15 @@ impl Deck {
         self.action(ui, "prefs");
         self.show_backend_preferences(a);
     }
+    pub(crate) fn open_backend_models(&mut self, ui: &mut Ui<'_>) {
+        let agent = self.agent();
+        if agent.native() {
+            self.open_routes(ui);
+        } else {
+            self.agent_settings(ui, agent);
+            self.prefs.page = Page::Models;
+        }
+    }
     pub fn engine_settings(&mut self, ui: &mut Ui<'_>) {
         self.agent_settings(ui, Agent::CodeWhale);
     }
@@ -534,6 +543,42 @@ impl Deck {
                 if matches(
                     q,
                     &[
+                        "relay_suggest",
+                        "relay_suggest_help",
+                        "relay_allow_wait",
+                        "relay_allow_help",
+                    ],
+                ) {
+                    found = true;
+                    group(ui, l.t("prefs_chats"), |ui| {
+                        field(ui, l.t("relay_allow_wait"), l.t("relay_allow_help"), |ui| {
+                            let mut enabled = self.data.allow_quota_wait;
+                            if ui
+                                .switch(&mut enabled, "")
+                                .aria_label(l.t("relay_allow_wait"))
+                                .changed()
+                            {
+                                self.set_quota_wait_enabled(enabled);
+                            }
+                        });
+                        field(ui, l.t("relay_suggest"), l.t("relay_suggest_help"), |ui| {
+                            let mut enabled = self.data.suggest_followup;
+                            if ui
+                                .switch(&mut enabled, "")
+                                .aria_label(l.t("relay_suggest"))
+                                .changed()
+                            {
+                                self.data.suggest_followup = enabled;
+                                if !self.save_preferences() {
+                                    self.data.suggest_followup = !enabled;
+                                }
+                            }
+                        });
+                    });
+                }
+                if matches(
+                    q,
+                    &[
                         "prefs_window",
                         "close_behavior",
                         "close_ask",
@@ -708,6 +753,9 @@ impl Deck {
                         continue;
                     }
                     if a.name().to_lowercase().contains(q)
+                        || (a != Agent::Acp
+                            && matches(q, &["cli_daily", "cli_auto_install", "cli_install"]))
+                        || (a == Agent::Muse && matches(q, &["muse_ask", "muse_setup"]))
                         || shared
                         || (!a.native() && external)
                         || (a == Agent::Codex
@@ -797,11 +845,42 @@ impl Deck {
                 }
             }
             Page::Shortcuts => {
+                use crate::conversation::SendKey;
                 let cmd = if cfg!(target_os = "macos") {
                     "⌘"
                 } else {
                     "Ctrl"
                 };
+                if matches(
+                    q,
+                    &[
+                        "send_key",
+                        "send",
+                        "prefs_input",
+                        "prefs_newline",
+                        "input_steer",
+                    ],
+                ) {
+                    found = true;
+                    group(ui, l.t("prefs_input"), |ui| {
+                        field(ui, l.t("send_key"), "", |ui| {
+                            let items = [SendKey::Enter, SendKey::Command, SendKey::Shift]
+                                .map(|s| (s, s.label(l)));
+                            if ui.select(&mut self.data.send_key, &items).w(200).changed() {
+                                self.save_preferences();
+                            }
+                        });
+                        for (key, label) in [
+                            ("prefs_newline", self.data.send_key.newline(l).to_owned()),
+                            ("input_steer", self.data.send_key.steer(l)),
+                        ] {
+                            line(ui);
+                            field(ui, l.t(key), "", |ui| {
+                                ui.text(label).mono().text_size(12);
+                            });
+                        }
+                    });
+                }
                 for (key, items) in [
                     (
                         "prefs_app",
@@ -813,10 +892,10 @@ impl Deck {
                         ],
                     ),
                     (
-                        "prefs_input",
+                        "prefs_navigation",
                         vec![
-                            ("send", l.t("prefs_enter").into()),
-                            ("prefs_newline", l.t("prefs_shift_enter").into()),
+                            ("desk_find", format!("{cmd} + F")),
+                            ("reopen_chat", format!("{cmd} + Shift + T")),
                         ],
                     ),
                 ] {

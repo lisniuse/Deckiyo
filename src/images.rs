@@ -126,13 +126,15 @@ pub struct Images {
 pub struct Inline<'a> {
     pub root: &'a Path,
     pub images: &'a mut Images,
+    pub mark: Option<crate::find::Hit>,
 }
 impl Inline<'_> {
-    pub fn thumbnail(&mut self, ui: &mut Ui<'_>, path: &Path, l: Lang) {
+    pub fn thumbnail(&mut self, ui: &mut Ui<'_>, path: &Path, l: Lang, ready: bool) {
         let t = ui.theme();
         let label = format!("{} · {}", l.t("preview_image"), name(path));
         let (w, h) = THUMB;
-        ui.row().pl(29).pb(5).children(|ui| {
+        // Reserve the final height even before a running read is allowed to open the file.
+        ui.row().pl(29).pb(5).h(h + 5.).children(|ui| {
             ui.row()
                 .size(w, h)
                 .center()
@@ -144,7 +146,7 @@ impl Inline<'_> {
                 .children(|ui| {
                     let visible = ui.local_mut("visible", || true, |v| *v);
                     let source = (self.root.join(path), Some(self.root.to_owned()));
-                    let state = if visible {
+                    let state = if ready && visible {
                         self.images.thumbnail(ui, &source)
                     } else {
                         None
@@ -500,7 +502,33 @@ mod tests {
                 ctx.frame(canvas, app);
             }
         };
+        let anchor = |ctx: &mut Context| {
+            let tree = ctx.accessibility();
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    if node.value() == Some("已检查首页截图。")
+                        || node.label() == Some("已检查首页截图。")
+                    {
+                        node.bounds().map(|r| r.y0)
+                    } else {
+                        None
+                    }
+                })
+                .expect("answer visible")
+        };
+        app.data.chats[0].turns[0].activity.tools[0].status = Status::Running;
+        for _ in 0..7 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        assert!(app.images.thumbnails.is_empty());
+        let before = anchor(&mut ctx);
+        app.data.chats[0].turns[0].activity.tools[0].status = Status::Success;
         wait(&mut ctx, &mut canvas, &mut app, false);
+        assert!(
+            (before - anchor(&mut ctx)).abs() <= 1.,
+            "the answer shifted when the image loaded"
+        );
         assert_eq!(app.images.thumbnails.len(), 1);
         preview(&canvas, "imageinline");
         click_named(

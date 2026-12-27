@@ -13,6 +13,7 @@ pub enum Effort {
     Max,
     Minimal,
     Xhigh,
+    Ultra,
 }
 
 impl Effort {
@@ -26,7 +27,7 @@ impl Effort {
     ];
     pub fn flag(self) -> &'static str {
         [
-            "auto", "off", "low", "medium", "high", "max", "minimal", "xhigh",
+            "auto", "off", "low", "medium", "high", "max", "minimal", "xhigh", "ultra",
         ][self as usize]
     }
     pub(crate) fn agent_parse(s: &str) -> Option<Self> {
@@ -34,6 +35,7 @@ impl Effort {
             "none" => Some(Self::Off),
             "minimal" => Some(Self::Minimal),
             "xhigh" => Some(Self::Xhigh),
+            "ultra" => Some(Self::Ultra),
             _ => Self::parse(s).filter(|e| *e != Self::Auto),
         }
     }
@@ -57,6 +59,7 @@ impl Effort {
             "effort_max",
             "effort_minimal",
             "effort_xhigh",
+            "effort_ultra",
         ][self as usize])
     }
 }
@@ -66,6 +69,10 @@ impl Deck {
         self.effort = value;
         let Some(i) = self.selected else { return };
         let chat = &mut self.data.chats[i];
+        if let Some(once) = &mut chat.live.next_model {
+            once.effort = value;
+            return;
+        }
         chat.live.effort = value;
         let Some(id) = chat.session.as_ref() else {
             return;
@@ -103,7 +110,7 @@ impl Deck {
         }
     }
 
-    fn model_menu(&mut self, ui: &mut Ui<'_>, model: &cpui::Response) {
+    pub(crate) fn model_menu(&mut self, ui: &mut Ui<'_>, model: &cpui::Response) {
         let l = self.data.lang;
         let provider = self.effort_provider().to_owned();
         let mut manage = false;
@@ -182,7 +189,9 @@ impl Deck {
             self.model()
         }
         .to_owned();
-        let max = if w < 600. {
+        let max = if w < 410. {
+            7
+        } else if w < 600. {
             if external { 10 } else { 16 }
         } else if w < 690. {
             22

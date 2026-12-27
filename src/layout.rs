@@ -39,6 +39,7 @@ struct Saved {
     page: String,
     chat: Option<Anchor>,
     expanded: Vec<usize>,
+    split: Option<crate::panes::Snapshot>,
 }
 #[derive(Default)]
 pub(crate) struct Layout {
@@ -53,6 +54,9 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    pub(crate) fn restoring_split(&self) -> bool {
+        self.pending && self.saved.split.is_some()
+    }
     pub(crate) fn options(&self, mut options: Options) -> Options {
         if let Some((w, h)) = self.saved.size {
             options = options.size(w.clamp(740., 16384.), h.clamp(550., 16384.));
@@ -72,11 +76,13 @@ impl Deck {
         self.collapsed = saved.collapsed;
         self.layout.sidebar = saved.sidebar;
         self.layout.sidebar_pending = saved.sidebar.is_some();
-        self.layout.pending = saved.session.is_some() || !saved.page.is_empty();
+        self.layout.pending =
+            saved.session.is_some() || saved.split.is_some() || !saved.page.is_empty();
         self.layout.saved = saved;
     }
     pub(crate) fn save_layout(&mut self) {
         let Some(dir) = &self.file else { return };
+        let split = self.split_snapshot();
         let layout = &mut self.layout;
         let saved = &mut layout.saved;
         saved.collapsed = self.collapsed;
@@ -103,6 +109,7 @@ impl Deck {
                 );
             }
             saved.page = self.hub.page.to_owned();
+            saved.split = split;
         }
         if let Err(e) = state::write(dir.join("window.json"), saved) {
             self.notice = format!("{} {e}", self.data.lang.t("save_fail"));
@@ -187,6 +194,12 @@ impl Deck {
                 self.layout.jump = self.layout.saved.chat.map(|a| (live, a));
                 self.focus = false;
                 ui.request_repaint();
+            }
+            if let Some(split) = self.layout.saved.split.take() {
+                self.restore_split(split);
+                if self.selected.is_none() && self.draft.is_empty() && self.files.is_empty() {
+                    (self.draft, self.files) = self.take_new_draft();
+                }
             }
             match self.layout.saved.page.as_str() {
                 "skills" => self.action(ui, "skills"),

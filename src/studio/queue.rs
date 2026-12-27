@@ -134,7 +134,10 @@ impl Deck {
                     continue;
                 }
                 let draft = rec.draft.load(self);
-                if self.selected.is_none() && self.agent() == rec.agent && self.data.cwd == rec.cwd
+                if !self.layout.restoring_split()
+                    && self.selected.is_none()
+                    && self.agent() == rec.agent
+                    && self.data.cwd == rec.cwd
                 {
                     if self.draft.is_empty() && self.files.is_empty() {
                         (self.draft, self.files) = draft;
@@ -347,6 +350,7 @@ impl Deck {
         };
         if (c.agent.native() && item.opts.native_route != self.routes.active)
             || c.live.flow.failed.is_some()
+            || c.live.next_model.is_some()
             || c.live.flow.queue_edit.is_some()
             || self.provider_switch(i, &item.opts.model)
             || self.binding_at(c.agent, route, &c.cwd) != item.opts.provider
@@ -415,6 +419,7 @@ impl Deck {
             ui.text(l.t("desk_choose")).muted();
             return;
         };
+        let agent = self.data.chats[i].agent;
         let flow = &mut self.data.chats[i].live.flow;
         if flow.queue_edit.is_some() && ui.button(l.t("desk_stop_edit")).ghost().clicked() {
             flow.queue_edit = None;
@@ -543,7 +548,7 @@ impl Deck {
                 }
                 ui.text(format!(
                     "{}  ·  {}   {} {}",
-                    q.opts.mode.label(l),
+                    q.opts.mode.label_for(agent, l),
                     q.opts.model,
                     q.files.len(),
                     l.t("desk_files")

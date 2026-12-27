@@ -108,9 +108,16 @@ impl Replay {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Discovery<'a> {
+    dir: &'a Path,
+    model: &'a str,
+    provider: &'a str,
+}
+
 struct Reader<'a> {
     id: Option<&'a str>,
-    discovery: Option<(&'a Path, &'a str)>,
+    discovery: Option<Discovery<'a>>,
     pages: usize,
     result: &'a mut Vec<Chat>,
     replay: Replay,
@@ -147,8 +154,8 @@ fn summary(agent: Agent, row: &V) -> Option<Chat> {
 impl Protocol for Reader<'_> {
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         super::configure(cmd, c.launch.agent, Mode::Read);
-        if let Some((dir, _)) = self.discovery {
-            super::isolate(cmd, c.launch.agent, dir);
+        if let Some(query) = self.discovery {
+            super::isolate(cmd, c.launch.agent, query.dir);
         }
         Ok(())
     }
@@ -208,7 +215,7 @@ impl Protocol for Reader<'_> {
                 }
             }
             Some(2 | 3) if self.discovery.is_some() => {
-                let (_, model) = self.discovery.unwrap();
+                let model = self.discovery.unwrap().model;
                 if v["id"] == 2 {
                     let item = summary(
                         ch.cx.launch.agent,
@@ -292,9 +299,12 @@ fn read(
     exe: &Path,
     cwd: &Path,
     id: Option<&str>,
-    discovery: Option<(&Path, &str)>,
+    discovery: Option<Discovery<'_>>,
 ) -> Option<Vec<Chat>> {
-    if !agent.builtin_acp() || !ui::valid(exe) {
+    let jcode = agent == Agent::Jcode
+        && id.is_none()
+        && discovery.is_some_and(|q| !q.provider.is_empty() && cwd == q.dir);
+    if !(agent.builtin_acp() || jcode) || !agent.valid_path(exe) {
         return None;
     }
     let launch = Launch {
@@ -308,14 +318,14 @@ fn read(
         exe: exe.into(),
         cwd: cwd.into(),
         lang: Lang::En,
-        model: String::new(),
+        model: discovery.map_or("", |q| q.model).into(),
         prompt: String::new(),
-        provider: String::new(),
+        provider: discovery.map_or("", |q| q.provider).into(),
         session: None,
         effort: None,
-        temporary: false,
+        temporary: jcode,
         extra_dirs: vec![],
-        mode: Mode::Read,
+        mode: if jcode { Mode::Chat } else { Mode::Read },
     };
     let (tx, _) = mpsc::channel();
     let (_reply, input) = mpsc::channel();
@@ -352,12 +362,25 @@ pub(in crate::agents) fn options(
     exe: &Path,
     cwd: &Path,
     model: &str,
+    provider: &str,
 ) -> Option<Capabilities> {
     let tmp = tempfile::Builder::new()
         .prefix("deckiyo-options-")
         .tempdir()
         .ok()?;
-    let mut result = read(agent, exe, cwd, None, Some((tmp.path(), model)))?;
+    // Jcode 1.0.3 reports effort only through ACP. Scope its private daemon,
+    // provider projection and session to an empty disposable working directory.
+    let query = Discovery {
+        dir: tmp.path(),
+        model,
+        provider,
+    };
+    let root = if matches!(agent, Agent::Muse | Agent::Jcode) {
+        tmp.path()
+    } else {
+        cwd
+    };
+    let mut result = read(agent, exe, root, None, Some(query))?;
     Some(result.pop()?.live.acp)
 }
 pub(crate) fn list(agent: Agent, exe: &Path) -> Option<Vec<Chat>> {
@@ -374,7 +397,7 @@ mod tests {
     #[test]
     fn loading_and_failed_replay_name_the_backend_and_preserve_the_draft() {
         use crate::i18n::Lang;
-        for a in [Agent::Antigravity, Agent::OpenCode] {
+        for a in [Agent::Antigravity, Agent::OpenCode, Agent::Muse] {
             let dir = tempfile::tempdir().unwrap();
             let mut app = Deck::new();
             app.data

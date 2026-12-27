@@ -25,6 +25,14 @@ pub(crate) fn home(a: Agent) -> Option<PathBuf> {
         .or_else(|| env::home_dir().map(|h| h.join(folder)))
 }
 fn root(a: Agent) -> Option<PathBuf> {
+    if a == Agent::Muse {
+        return env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::home_dir().map(|h| h.join(".local/share")))
+            .map(|p| p.join("muse/sessions"))
+            .filter(|p| p.is_dir());
+    }
     if a == Agent::Pi {
         let base = home(a)?;
         let path = env::var_os("PI_CODING_AGENT_SESSION_DIR")
@@ -171,6 +179,12 @@ fn walk(root: &Path, agent: Agent, depth: usize, f: &mut impl FnMut(&str, &Path,
                 stem.get(stem.len().saturating_sub(36)..).unwrap_or("")
             }
             Agent::Jcode if stem.starts_with("session_") => stem,
+            Agent::Muse if stem == "session" => path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .filter(|s| s.len() == 36)
+                .unwrap_or(""),
             Agent::Claude if stem.len() == 36 => stem,
             Agent::Pi => stem
                 .split_once('_')
@@ -267,6 +281,9 @@ fn jcode_continuation(msg: &V) -> Option<String> {
     }
     Some(crate::history::fingerprint(raw))
 }
+
+pub(crate) mod journal;
+mod muse;
 
 #[derive(Default)]
 struct Transcript {
@@ -620,6 +637,15 @@ impl Transcript {
                     self.cwd = d.into()
                 }
                 self.message(&row["message"]);
+                if self.details
+                    && let Some((id, usage)) = children::usage::claude_result(row)
+                    && let Some(t) = self.turns.last_mut()
+                    && let Some(tool) = t.activity.tools.iter_mut().find(|tool| {
+                        tool.id == id && matches!(tool.name.as_str(), "Agent" | "Task")
+                    })
+                {
+                    tool.child_usage = Some(Box::new(usage));
+                }
             }
             return Some(());
         }
@@ -832,6 +858,7 @@ fn read_transcript(
     details: bool,
     index: Option<&Rollouts>,
 ) -> Option<(Chat, Option<u64>)> {
+    let mut modified = meta.modified().ok()?;
     let mut latest_input = None;
     let mut note_input = |row: &V| {
         latest_input = row["timestamp"]
@@ -843,7 +870,9 @@ fn read_transcript(
         details,
         ..Default::default()
     };
-    if a == Agent::Pi {
+    if a == Agent::Muse {
+        latest_input = muse::read(&mut t, path, meta, id)?;
+    } else if a == Agent::Pi {
         if meta.len() > 128 * 1024 * 1024 {
             return None;
         }
@@ -868,22 +897,16 @@ fn read_transcript(
             }
         }
     } else if a == Agent::Jcode {
-        let reader = BufReader::new(fs::File::open(path).ok()?);
-        if meta.len() > 128 * 1024 * 1024 {
-            return None;
-        }
-        let snap: V = serde_json::from_reader(reader).ok()?;
-        if snap["id"] != id || !snap["parent_id"].is_null() {
-            return None;
-        }
-        t.cwd = snap["working_dir"].as_str()?.into();
-        t.title = snap["title"].as_str().unwrap_or_default().into();
-        t.model = snap["model"].as_str().unwrap_or_default().into();
-        for msg in snap["messages"].as_array()? {
+        let snapshot = journal::load(path, meta, id)?;
+        modified = snapshot.modified;
+        t.cwd = snapshot.cwd;
+        t.title = snapshot.title;
+        t.model = snapshot.model;
+        for msg in snapshot.messages {
             let before = t.turns.len();
-            t.jcode_message(msg);
+            t.jcode_message(&msg);
             if t.turns.len() > before {
-                note_input(msg);
+                note_input(&msg);
             }
         }
     } else {
@@ -934,12 +957,7 @@ fn read_transcript(
         session: Some(a.session_key(&t.cwd, id)),
         cwd: t.cwd,
         turns: t.turns,
-        stamp: meta
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_millis() as u64,
+        stamp: modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
         local_pin: false,
         provider: String::new(),
         external: true,
@@ -1014,7 +1032,7 @@ impl RecallHint {
         });
         let before = path.and_then(|path| {
             let meta = fs::symlink_metadata(&path).ok()?;
-            let current = Revision::from(&meta)?;
+            let current = Revision::transcript(agent, &path, &meta)?;
             if Some(current) != self.revision {
                 // A CLI may have appended one or more turns since the last
                 // import. Count them from this file only, on the job worker.
@@ -1103,7 +1121,7 @@ fn interrupted_at(
         if !meta.is_file() {
             return None;
         }
-        let revision = Revision::from(&meta)?;
+        let revision = Revision::transcript(agent, path, &meta)?;
         if last_read == Some(revision)
             || checkpoint
                 .before
@@ -1136,6 +1154,8 @@ pub(crate) struct SavedCall {
     task_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     task_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child_usage: Option<Box<children::usage::Usage>>,
     offset: usize,
     status: Status,
     ms: Option<u64>,
@@ -1169,7 +1189,12 @@ impl Turn {
                         self.tools.push(tool.name.clone());
                         let task = tool.background_id().is_some();
                         self.calls.push(SavedCall {
-                            task_id: if task { tool.id.clone() } else { String::new() },
+                            task_id: if task || tool.child_usage.is_some() {
+                                tool.id.clone()
+                            } else {
+                                String::new()
+                            },
+                            child_usage: tool.child_usage.clone(),
                             task_title: if task {
                                 tool.target.clone()
                             } else {
@@ -1195,6 +1220,9 @@ impl Turn {
         }
     }
     pub(crate) fn restore_calls(&mut self, agent: Agent) {
+        if agent.native() && !self.calls.iter().any(|c| c.child_usage.is_some()) {
+            return;
+        }
         let legacy = agent == Agent::Jcode && self.answer.contains("[Jcode: ");
         if self.calls.is_empty() && !legacy || self.calls.len() != self.tools.len() {
             return;
@@ -1216,6 +1244,7 @@ impl Turn {
                 name: name.clone(),
                 status: call.status,
                 ms: call.ms,
+                child_usage: call.child_usage.clone(),
                 input: call.input.clone(),
                 output: call.output.clone(),
                 presented: if name == "present" {
@@ -1241,6 +1270,45 @@ impl Turn {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn claude_history_matches_only_agent_calls_and_round_trips_typed_usage() {
+        for name in ["Task", "Agent", "Read"] {
+            let mut t = Transcript {
+                details: true,
+                ..Default::default()
+            };
+            for row in [
+                json!({"type":"user","sessionId":"s","message":{"role":"user","content":"Review"}}),
+                json!({"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[
+                    {"type":"tool_use","id":"tool-1","name":name,"input":{}}]}}),
+                json!({"type":"user","sessionId":"s","message":{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"tool-1","content":"test output"}]},
+                    "toolUseResult":{"status":"completed","agentId":"agent-1","totalTokens":37,
+                        "usage":{"input_tokens":8,"output_tokens":5,"cache_read_input_tokens":24},
+                        "prompt":"unrelated raw metadata"}}),
+            ] {
+                t.line(Agent::Claude, "s", &row).unwrap();
+            }
+            let mut turn = t.turns.pop().unwrap();
+            assert!(turn.usage.is_none());
+            let expected = turn.activity.tools[0].child_usage.clone();
+            assert_eq!(expected.is_some(), name != "Read");
+            turn.save_calls(Agent::Claude);
+            let mut value = serde_json::to_value(&turn).unwrap();
+            assert!(!value.to_string().contains("unrelated raw metadata"));
+            let mut restored: Turn = serde_json::from_value(value.clone()).unwrap();
+            restored.restore_calls(Agent::Claude);
+            assert_eq!(restored.activity.tools[0].child_usage, expected);
+            value["calls"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("child_usage");
+            let mut old: Turn = serde_json::from_value(value).unwrap();
+            old.restore_calls(Agent::Claude);
+            assert!(old.activity.tools[0].child_usage.is_none());
+        }
+    }
+
     const POKE: &str = "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 1 incomplete todo. Keep working on them.\nActionable todos:\n- \"Check docs\"\n</system-reminder>";
 
     #[test]

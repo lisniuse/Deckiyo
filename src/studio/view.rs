@@ -38,6 +38,7 @@ fn symbol(p: Page) -> I {
         Page::Context => I::Cube,
         Page::Stats => I::Receipt,
         Page::Review => I::Code,
+        Page::Pulls => I::Link,
         Page::Team => I::SplitView,
         Page::Tree => I::Files,
     }
@@ -45,25 +46,46 @@ fn symbol(p: Page) -> I {
 impl Deck {
     pub(crate) fn studio_header(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
-        let count = self
-            .data
-            .chats
-            .iter()
-            .filter(|c| inbox::attention(c) || c.live.unread)
-            .count()
-            + self.approval_count();
+        let mut pending = self.approval_count();
+        let mut unread = 0;
+        for c in &self.data.chats {
+            if self.quota_waiting(c).is_some() {
+                continue;
+            }
+            if inbox::attention(c) {
+                pending += 1
+            } else if c.live.unread {
+                unread += 1
+            }
+        }
+        let count = if pending > 0 { pending } else { unread };
         let label = if count > 0 {
             count.to_string()
         } else {
             l.t("desk_title").into()
         };
-        let b = ui
-            .button(label)
-            .ghost()
-            .icon(I::Bell)
-            .aria_label(l.t("desk_title"))
-            .tooltip(l.t("desk_title"));
-        if (if count == 0 { b.icon_only() } else { b.small() }).clicked() {
+        let tip = format!(
+            "{}\n{} · {pending}     {} · {unread}",
+            l.t("desk_title"),
+            l.t("desk_needs"),
+            l.t("inbox_unread")
+        );
+        let mut theme = ui.theme();
+        if pending > 0 {
+            theme.foreground = theme.warning;
+        } else if unread > 0 {
+            theme.foreground = theme.ring;
+        }
+        let show = ui.with_theme(theme, |ui| {
+            let b = ui
+                .button(label)
+                .ghost()
+                .icon(I::Bell)
+                .aria_label(l.t("desk_title"))
+                .tooltip(&tip);
+            (if count == 0 { b.icon_only() } else { b.small() }).clicked()
+        });
+        if show {
             self.open_desk(ui, Page::Inbox);
         }
     }
@@ -151,6 +173,7 @@ impl Deck {
                                 Page::Context => self.context_view(ui),
                                 Page::Stats => self.stats_view(ui),
                                 Page::Review => self.review_view(ui),
+                                Page::Pulls => self.pull_view(ui),
                                 Page::Tree => self.tree_view(ui),
                                 Page::Team => self.team_view(ui),
                             });
@@ -210,19 +233,23 @@ impl Deck {
         } else if let Some(c) = self.current() {
             let mut go = None;
             let mut result = None;
-            for (index, turn) in c
-                .turns
-                .iter()
-                .enumerate()
-                .rev()
-                .filter(|(_, t)| {
-                    query.is_empty()
-                        || t.prompt.to_lowercase().contains(&query)
-                        || t.answer.to_lowercase().contains(&query)
-                })
-                .take(150)
-            {
-                ui.key(index, |ui| {
+            let rows: Vec<_> = if query.is_empty() {
+                (0..c.turns.len())
+                    .rev()
+                    .take(150)
+                    .map(|i| (i, None))
+                    .collect()
+            } else {
+                crate::find::collect(&c.turns, &query)
+                    .into_iter()
+                    .rev()
+                    .take(150)
+                    .map(|h| (h.row, Some(h)))
+                    .collect()
+            };
+            for (rank, (index, hit)) in rows.into_iter().enumerate() {
+                let turn = &c.turns[index];
+                ui.key(rank, |ui| {
                     ui.row().w_fill().gap(6).children(|ui| {
                         ui.text(format!(
                             "{} · {}",
@@ -236,22 +263,18 @@ impl Deck {
                             result = Some(index);
                         }
                         if icon(ui, I::ArrowUp, l.t("desk_jump")) {
-                            go = Some((c.live.id, index));
+                            go = Some((c.live.id, index, hit));
                         }
                     });
-                    let snippet = if let Some(pos) = turn.answer.to_lowercase().find(&query) {
-                        let head = turn
-                            .answer
-                            .floor_char_boundary(pos.saturating_sub(48).min(turn.answer.len()));
-                        &turn.answer[head..]
+                    if let Some(hit) = hit {
+                        hit.snippet(ui, turn);
                     } else {
-                        &turn.answer
-                    };
-                    ui.text(state::short(snippet, 230))
-                        .text_size(13)
-                        .muted()
-                        .w_fill()
-                        .selectable();
+                        ui.text(state::short(&turn.answer, 230))
+                            .text_size(13)
+                            .muted()
+                            .w_fill()
+                            .selectable();
+                    }
                     line(ui);
                 });
             }
@@ -259,8 +282,17 @@ impl Deck {
                 self.quote_turn(pos);
                 ui.close_dialog(ID);
             }
-            if let Some((id, pos)) = go {
+            if let Some((id, pos, hit)) = go {
+                if let Some(hit) = hit
+                    && let Some(chat) = self.data.chats.iter_mut().find(|c| c.live.id == id)
+                {
+                    chat.live.find.start(Some((query, hit)));
+                }
                 self.visit_chat(id, Some(pos));
+                if hit.is_some() {
+                    self.focus = false;
+                    self.focused = false;
+                }
                 ui.close_dialog(ID);
             }
         } else {
@@ -384,11 +416,11 @@ impl Deck {
         };
         let l = self.data.lang;
         let prompt = crate::attachments::user_text(t);
-        let reason = state::short(&t.error, 360);
+        let reason = l.t(crate::conversation::failure_key(t));
         let summary = state::short(&t.answer, 1400);
         let body = l
             .t("desk_continue_prompt")
-            .replace("{reason}", &reason)
+            .replace("{reason}", reason)
             .replace("{summary}", &summary)
             .replace("{prompt}", prompt);
         self.append_draft(&body);

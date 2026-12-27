@@ -7,6 +7,11 @@ use std::process::Command;
 
 pub(super) fn environment(cmd: &mut Command, agent: Agent) {
     match agent {
+        Agent::Muse => {
+            cmd.env("MUSE_DISABLE_APPROVAL_JUDGE", "1")
+                .env("MUSE_NO_AUTO_UPDATE", "1")
+                .env("MUSE_LAUNCHER_INSTALL", "0");
+        }
         Agent::Antigravity => {
             cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
         }
@@ -30,6 +35,8 @@ pub(super) fn requested(c: &Context<'_>, caps: &Capabilities) -> Result<Option<S
     }
     let has = |key: &str| caps.modes.iter().any(|(id, _)| id == key);
     let key = match (agent, c.mode()) {
+        (Agent::Muse, Mode::Read) => "promptUnmatched",
+        (Agent::Muse, Mode::Yolo) => "allowAll",
         (_, Mode::Read) => "plan",
         (Agent::Antigravity, Mode::Edit) if has("auto_edit") && !has("accept-edits") => "auto_edit",
         (Agent::Antigravity, Mode::Edit) => "accept-edits",
@@ -245,6 +252,9 @@ pub(super) fn failure(lang: Lang, message: &str) -> String {
 
 pub(super) fn isolate(cmd: &mut Command, agent: Agent, dir: &Path) {
     match agent {
+        Agent::Muse => {
+            cmd.arg("--no-session-log");
+        }
         Agent::Antigravity => {
             cmd.arg("--gemini-dir")
                 .arg(dir)
@@ -267,7 +277,9 @@ pub(super) fn client_capabilities(agent: Agent) -> V {
     caps
 }
 pub(super) fn compaction(update: &V) -> Option<bool> {
-    let mark = if update["sessionUpdate"] == "compaction_update" {
+    let mark = if update["_meta"]["dev.muse"]["compaction"].is_object()
+        || update["sessionUpdate"] == "compaction_update"
+    {
         update
     } else {
         &update["_meta"]["opencode/compaction"]

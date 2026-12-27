@@ -8,6 +8,7 @@ use std::{collections::HashSet, process::Command};
 
 #[derive(Default)]
 pub(super) struct Codex {
+    children: children::Tracker,
     thread: String,
     turn: String,
     streamed: HashSet<String>,
@@ -15,6 +16,9 @@ pub(super) struct Codex {
 }
 
 impl Protocol for Codex {
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        Some(&mut self.children)
+    }
     fn configure(&self, _: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         cmd.args(["app-server", "--listen", "stdio://"]);
         Ok(())
@@ -26,6 +30,7 @@ impl Protocol for Codex {
         !self.turn.is_empty() && ch.rpc(61,"turn/steer",json!({"threadId":self.thread,"expectedTurnId":self.turn,"input":[{"type":"text","text":text,"text_elements":[]}]})).is_ok()
     }
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
+        self.children.codex(ch, v, &self.thread, &self.turn);
         let p = &v["params"];
         let c = &ch.cx;
         let method = s(v, "method");
@@ -199,6 +204,9 @@ impl Protocol for Codex {
                 c.emit(Event::Thinking(s(p, "delta").into()))
             }
             "turn/plan/updated" => c.emit(Signal::plan(&p["plan"]).event()),
+            "account/updated" => {
+                c.emit(Signal::Quota(vec![], crate::studio::QuotaChange::clear()).event())
+            }
             "account/rateLimits/updated" => c.emit(Signal::quota(&p["rateLimits"]).event()),
             "thread/tokenUsage/updated" => {
                 c.emit(
@@ -299,6 +307,9 @@ impl Protocol for Codex {
                     return Ok(());
                 }
                 if s(&p["turn"], "status") != "completed" {
+                    if let Some(f) = crate::studio::Failure::codex(&p["turn"]["error"]) {
+                        c.emit(Signal::Failure(f).event());
+                    }
                     return Err(p["turn"]["error"]["message"]
                         .as_str()
                         .unwrap_or(c.lang().t("interrupted"))
@@ -307,6 +318,9 @@ impl Protocol for Codex {
                 ch.done = true
             }
             "error" if p["willRetry"] != true => {
+                if let Some(f) = crate::studio::Failure::codex(&p["error"]) {
+                    c.emit(Signal::Failure(f).event());
+                }
                 return Err(p["error"]["message"]
                     .as_str()
                     .unwrap_or(c.lang().t("agent_protocol"))

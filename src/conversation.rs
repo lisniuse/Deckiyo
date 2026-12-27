@@ -2,6 +2,71 @@ use super::*;
 use chrono::{DateTime, Local, Utc};
 use cpui::Key;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SendKey {
+    #[default]
+    Enter,
+    Command,
+    Shift,
+}
+impl SendKey {
+    pub fn label(self, l: Lang) -> &'static str {
+        l.t(match self {
+            Self::Enter => "prefs_enter",
+            Self::Command if cfg!(target_os = "macos") => "send_cmd",
+            Self::Command => "send_ctrl",
+            Self::Shift => "prefs_shift_enter",
+        })
+    }
+    pub fn newline(self, l: Lang) -> &'static str {
+        if self == Self::Enter {
+            l.t("prefs_shift_enter")
+        } else {
+            l.t("prefs_enter")
+        }
+    }
+    pub fn steer(self, l: Lang) -> String {
+        let key = Self::Command.label(l);
+        if self == Self::Command {
+            key.replace("Enter", "Shift + Enter")
+        } else {
+            key.to_owned()
+        }
+    }
+    pub fn hint(self, l: Lang, busy: bool) -> String {
+        if busy {
+            l.t("input_busy_keys")
+                .replace("{send}", self.label(l))
+                .replace("{steer}", &self.steer(l))
+        } else {
+            l.t("input_action_keys")
+                .replace("{send}", self.label(l))
+                .replace("{newline}", self.newline(l))
+        }
+    }
+    fn keys(self, ui: &mut Ui<'_>, busy: bool) -> (bool, bool) {
+        let enter = Shortcut::new(Key::Enter);
+        let cmd = Shortcut::command(Key::Enter);
+        let send = match self {
+            Self::Enter => enter,
+            Self::Shift => enter.shift(),
+            Self::Command => cmd,
+        };
+        let steer = if self == Self::Command {
+            cmd.shift()
+        } else {
+            cmd
+        };
+        let inject = busy && ui.input().shortcuts.contains(&steer);
+        let submit = ui.input().shortcuts.contains(&send);
+        if (submit || inject) && ui.input().preedit.is_empty() && ui.take_key(Key::Enter) {
+            (submit && !inject, inject)
+        } else {
+            (false, false)
+        }
+    }
+}
 fn output_rate(output: u64, elapsed_ms: Option<u64>, l: Lang) -> Option<String> {
     let ms = elapsed_ms.filter(|&ms| ms > 0)?;
     if output == 0 {
@@ -47,52 +112,18 @@ pub(crate) fn cancelled(turn: &state::Turn) -> bool {
         .iter()
         .any(|lang| turn.error == lang.t("cancelled"))
 }
-fn failure_key(turn: &state::Turn) -> &'static str {
+pub(crate) fn failure_key(turn: &state::Turn) -> &'static str {
     if turn.accounting_failed() {
         return "cost_save_error";
     }
     if zen_client_error(&turn.error) {
         return "jc_zen_client_only";
     }
-    let message = state::short(&turn.error, 1024).to_ascii_lowercase();
-    for (key, clues) in [
-        (
-            "desk_error_auth",
-            [
-                "unauthorized",
-                "invalid api key",
-                "invalid_api_key",
-                "status: 401",
-            ],
-        ),
-        (
-            "desk_error_limit",
-            [
-                "rate limit",
-                "rate_limit",
-                "too many requests",
-                "status: 429",
-            ],
-        ),
-        (
-            "desk_error_timeout",
-            ["timed out", "timeout", "deadline exceeded", "time out"],
-        ),
-        (
-            "desk_error_offline",
-            [
-                "connection refused",
-                "connection reset",
-                "failed to connect",
-                "could not connect",
-            ],
-        ),
-    ] {
-        if clues.iter().any(|needle| message.contains(needle)) {
-            return key;
-        }
+    let failure = crate::studio::Failure::get(turn);
+    if failure == crate::studio::Failure::Quota && turn.trace.reset_time().is_some() {
+        return "relay_quota";
     }
-    "desk_error_generic"
+    failure.message()
 }
 
 pub(crate) fn turn_error(
@@ -176,6 +207,8 @@ impl Deck {
             "rewind-review",
             "studio",
             "chat-origin",
+            "handoff",
+            "quota-confirm",
             "rename-chat",
             "attachment-preview",
             "directory",
@@ -198,18 +231,13 @@ impl Deck {
             || self
                 .selected
                 .is_some_and(|i| self.data.chats[i].live.flow.editing());
-        let steer = busy
-            && self.focused
-            && !modal
-            && ui.input().preedit.is_empty()
-            && ui.shortcut_pressed(Shortcut::command(Key::Enter));
-        let enter = self.focused
-            && !modal
-            && ui.input().preedit.is_empty()
-            && !ui.input().shift
-            && ui.input().shortcuts.contains(&Shortcut::new(Key::Enter))
-            && ui.take_key(Key::Enter);
-        let mut send = enter;
+        let key = self.data.send_key;
+        let (mut send, steer) = if self.focused && !modal {
+            key.keys(ui, busy)
+        } else {
+            (false, false)
+        };
+        let hint_keys = key.hint(l, busy);
         let hovering = !modal && ui.files_hovering();
         let over = hovering && ui.local_mut("drag-over-composer", || false, |state| *state);
         let (_, composer) = ui
@@ -251,12 +279,24 @@ impl Deck {
                             let before = self.draft.clone();
                             let field = ui
                                 .textarea(&mut self.draft)
-                                .multiline(if compact { 2 } else { 3 })
-                                .max_rows(if compact { 3 } else { 6 })
-                                .placeholder(if busy {
-                                    l.t("desk_busy_hint").to_string()
+                                .multiline(if self.panes.open() && compact {
+                                    1
+                                } else if compact {
+                                    2
                                 } else {
-                                    format!("{hint}   ·   {}", l.t("keys"))
+                                    3
+                                })
+                                .max_rows(if self.panes.open() && compact {
+                                    2
+                                } else if compact {
+                                    3
+                                } else {
+                                    6
+                                })
+                                .placeholder(if busy {
+                                    hint_keys.clone()
+                                } else {
+                                    format!("{hint}   ·   {hint_keys}")
                                 })
                                 .aria_label(hint)
                                 .unframed()
@@ -343,7 +383,7 @@ impl Deck {
                         button
                             .icon_only()
                             .large()
-                            .tooltip(l.t(if busy { "stop" } else { "keys" }))
+                            .tooltip(if busy { l.t("stop") } else { &hint_keys })
                             .clicked()
                     });
                     if clicked && let Some(run) = self.current_run() {
@@ -404,13 +444,25 @@ impl Deck {
         }
     }
     pub fn conversation(&mut self, ui: &mut Ui<'_>, w: f32, h: f32) {
+        self.conversation_at(ui, w, h, self.selected.unwrap(), true);
+    }
+    pub(crate) fn conversation_at(
+        &mut self,
+        ui: &mut Ui<'_>,
+        w: f32,
+        h: f32,
+        index: usize,
+        active: bool,
+    ) {
         let l = self.data.lang;
         let t = ui.theme();
-        let busy = self.current_run().is_some();
         let style = self.data.fonts.chat(l);
-        let chat = &mut self.data.chats[self.selected.unwrap()];
+        let mut recovery = crate::studio::RecoveryCard::new(self, index);
+        let chat = &mut self.data.chats[index];
+        let live = chat.live.id;
+        let busy = chat.live.run.is_some();
         if let Some(notice) = chat.history_notice(l, self.syncing.is_some()) {
-            let retry = ui.column().w_fill().h(h).gap(10).p(22).children(|ui| {
+            let retry = ui.column().fill().gap(10).p(22).children(|ui| {
                 if notice.loading {
                     ui.row().gap(8).items_center().children(|ui| {
                         ui.spinner().size(16);
@@ -438,6 +490,13 @@ impl Deck {
         let stopping = chat.live.run.as_ref().is_some_and(|r| r.job.stopping());
         let compacting = !stopping && chat.live.run.as_ref().is_some_and(|r| r.compacting);
         let count = chat.turns.len();
+        let find = if active {
+            chat.live
+                .find
+                .bar(ui, &chat.turns, &mut chat.live.jump, l, w)
+        } else {
+            None
+        };
         let mut recall = false;
         let mut extra = None;
         let mut rewind = None;
@@ -449,6 +508,7 @@ impl Deck {
             .fill()
             .stick_to_end()
             .show(|ui, idx| {
+                let mark = find.filter(|m| m.row == idx);
                 let turn = &mut chat.turns[idx];
                 ui.column()
                     .w_fill()
@@ -478,6 +538,7 @@ impl Deck {
                                                     style,
                                                     &mut self.file_preview,
                                                     &mut self.images,
+                                                    mark,
                                                 );
                                             });
                                     });
@@ -527,7 +588,9 @@ impl Deck {
                                             ui.text(&turn.model).text_size(12).muted();
                                             if !turn.imported {
                                                 ui.text("·").muted();
-                                                ui.text(turn.mode.label(l)).text_size(12).muted();
+                                                ui.text(turn.mode.label_for(chat.agent, l))
+                                                    .text_size(12)
+                                                    .muted();
                                             }
                                             ui.spacer();
                                             if running && waiting {
@@ -572,10 +635,40 @@ impl Deck {
                                             &mut crate::images::Inline {
                                                 root: &chat.cwd,
                                                 images: &mut self.images,
+                                                mark,
                                             },
                                         );
                                         crate::deliverables::draw(ui, l, &chat.cwd, &turn.activity);
-                                        for msg in &turn.trace.steers {
+                                        if !running
+                                            && let Some(profile) = self.file.as_deref()
+                                            && let Some(id) =
+                                                turn.checkpoint.as_deref().filter(|id| {
+                                                    *id != crate::rewind::files::NONE
+                                                        && crate::rewind::files::available(id)
+                                                })
+                                        {
+                                            use crate::studio::review::inline::{Action, Request};
+                                            let req = Request {
+                                                profile,
+                                                cwd: &chat.cwd,
+                                                id,
+                                                lang: l,
+                                                width: w,
+                                                can_restore: !busy && !turn.trace.inherited,
+                                            };
+                                            match self.studio.cards.draw(ui, req) {
+                                                Some(Action::Review) => extra = Some((idx, 3)),
+                                                Some(Action::Restore) => extra = Some((idx, 4)),
+                                                None => {}
+                                            }
+                                        }
+                                        for (n, msg) in turn.trace.steers.iter().enumerate() {
+                                            if let Some(h) = mark
+                                                .filter(|m| m.field == crate::find::Field::Steer(n))
+                                            {
+                                                h.show(ui, msg, 0, 13.);
+                                                continue;
+                                            }
                                             ui.text(format!("{}  {}", l.t("desk_injected"), msg))
                                                 .w_fill()
                                                 .muted()
@@ -585,7 +678,20 @@ impl Deck {
                                             activity::compaction(ui, l);
                                         }
                                         if !turn.error.is_empty() {
-                                            turn_error(ui, turn, chat.agent, l);
+                                            if active
+                                                && !busy
+                                                && idx + 1 == count
+                                                && !cancelled(turn)
+                                            {
+                                                recovery.draw(ui, turn, chat.agent, l, w);
+                                            } else {
+                                                turn_error(ui, turn, chat.agent, l);
+                                            }
+                                            if let Some(h) = mark
+                                                .filter(|m| m.field == crate::find::Field::Error)
+                                            {
+                                                h.show(ui, &turn.error, 0, 13.);
+                                            }
                                         } else if !running
                                             && !turn.trace.jcode_bg_warning.is_empty()
                                         {
@@ -608,6 +714,15 @@ impl Deck {
                                             });
                                         }
                                         if !running {
+                                            if w < 580.
+                                                && show_time
+                                                && turn.error.is_empty()
+                                                && let Some(text) = turn
+                                                    .completed_ms
+                                                    .and_then(|ms| completed_at(ms, l))
+                                            {
+                                                ui.text(text).muted().text_size(12).truncate();
+                                            }
                                             ui.row().w_fill().gap(6).children(|ui| {
                                                 if !turn.answer.is_empty()
                                                     && icon(ui, I::Copy, l.t("copy"))
@@ -636,6 +751,7 @@ impl Deck {
                                                     extra = Some((idx, 3));
                                                 }
                                                 if show_time
+                                                    && w >= 580.
                                                     && turn.error.is_empty()
                                                     && let Some(text) = turn
                                                         .completed_ms
@@ -644,7 +760,28 @@ impl Deck {
                                                     ui.text(text).muted().text_size(12).truncate();
                                                 }
                                                 ui.spacer();
-                                                if let Some((a, b)) = turn.usage {
+                                                if let Some((a, b)) = turn.usage
+                                                    && w < 580.
+                                                {
+                                                    let rate = output_rate(b, turn.duration_ms, l)
+                                                        .unwrap_or_else(|| {
+                                                            format!("{} {}", b, l.t("tokens"))
+                                                        });
+                                                    let tooltip = format!(
+                                                        "{} {} · {} {} {}\n{}",
+                                                        l.t("token_in"),
+                                                        a,
+                                                        l.t("token_out"),
+                                                        b,
+                                                        l.t("tokens"),
+                                                        l.t("token_rate_hint")
+                                                    );
+                                                    ui.text(rate)
+                                                        .text_size(12)
+                                                        .muted()
+                                                        .truncate()
+                                                        .tooltip(tooltip);
+                                                } else if let Some((a, b)) = turn.usage {
                                                     if let Some(rate) =
                                                         output_rate(b, turn.duration_ms, l)
                                                     {
@@ -679,7 +816,9 @@ impl Deck {
                         });
                     });
             });
-        if let Some(row) = chat.live.jump.take() {
+        if !active {
+            self.panes.track(ui, &area, chat);
+        } else if let Some(row) = chat.live.jump.take() {
             ui.set_top_row(&area, row, 0.);
             self.end = false;
         } else if let Some((id, anchor)) = self.layout.jump
@@ -711,11 +850,18 @@ impl Deck {
             run.job.cancel();
             ui.request_repaint();
         }
+        if !active && (extra.is_some() || rewind.is_some()) {
+            self.switch(Some(index));
+        }
+        if active {
+            recovery.dispatch(self, ui, live);
+        }
         if let Some((idx, kind)) = extra {
             match kind {
                 0 => self.quote_turn(idx),
                 1 => self.branch_dialog(idx, ui),
                 2 => self.resume_draft(idx),
+                4 => self.restore_turn_files(idx, ui),
                 _ => {
                     self.studio_review_turn(idx, ui);
                 }
@@ -724,6 +870,9 @@ impl Deck {
         if let Some((idx, edit)) = rewind {
             self.begin_rewind(idx, edit, ui);
         }
+        if !active || self.selected != Some(index) {
+            return;
+        }
         ui.column()
             .w(w)
             .pt(6)
@@ -731,7 +880,7 @@ impl Deck {
             .gap(8)
             .items_center()
             .children(|ui| {
-                let chat = &mut self.data.chats[self.selected.unwrap()];
+                let chat = &mut self.data.chats[index];
                 if waiting
                     && let Some(run) = &mut chat.live.run
                     && let Some(form) = run.questions.first_mut()
@@ -740,6 +889,7 @@ impl Deck {
                     ui.key(("ask", chat.live.id), |ui| form.draw(ui, &run.job, l, w, h));
                 } else {
                     self.studio_bar(ui, w);
+                    self.suggested_followup(ui, w);
                     self.composer(ui, w, h < 700.);
                 }
             });

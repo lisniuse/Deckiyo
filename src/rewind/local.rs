@@ -121,6 +121,9 @@ impl Deck {
         {
             return false;
         }
+        if let Some(id) = &target.session {
+            self.data.quota_waits.remove(id);
+        }
         if !log.scope.chat() {
             // CodeWhale always creates a branch with patch-undo. Keep its
             // source active and hide only the verified, unused new branch.
@@ -147,6 +150,11 @@ impl Deck {
             let incomplete = files.len() != turn.attachments.len();
             let keep = target.keep;
             let c = &mut self.data.chats[i];
+            if let Some(next) = c.live.next_model.take()
+                && selected
+            {
+                self.effort = next.prior_effort;
+            }
             if log.preserve {
                 let mut turns = c.turns[..keep].to_vec();
                 for t in &mut turns {

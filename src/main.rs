@@ -10,6 +10,7 @@ mod conversation;
 mod deliverables;
 mod effort;
 mod engine;
+mod find;
 mod folder_actions;
 mod fonts;
 mod history;
@@ -22,6 +23,7 @@ mod manage;
 mod markdown_view;
 mod notifications;
 mod outline;
+mod panes;
 mod permissions;
 mod preferences;
 mod questions;
@@ -350,6 +352,7 @@ impl Deck {
                         .truncate()
                         .w_fill()
                         .muted();
+                    self.handoff_header(ui, i);
                     if self.data.chats[i].agent.native()
                         && let Some(id) = &self.data.chats[i].session
                         && self.current_run().is_none()
@@ -371,6 +374,7 @@ impl Deck {
                 } else {
                     ui.spacer();
                 }
+                self.split_menu(ui);
                 self.task_alerts(ui);
                 self.studio_header(ui);
                 self.jobs_button(ui);
@@ -459,6 +463,8 @@ impl Deck {
         self.search_dialog(ui);
         self.permission_dialogs(ui);
         self.origin_dialog(ui);
+        self.handoff_dialog(ui);
+        self.quota_dialog(ui);
         self.history_dialogs(ui);
         self.rewind_dialog(ui);
         self.desk_dialog(ui);
@@ -533,6 +539,8 @@ impl App for Deck {
         }
         let modal = [
             "scheduled-approval",
+            "handoff",
+            "quota-confirm",
             "rewind",
             "rewind-review",
             "studio",
@@ -564,11 +572,16 @@ impl App for Deck {
             .iter()
             .any(|k| ui.is_dialog_open(*k))
         {
+            if ui.shortcut_pressed(Shortcut::command('t').shift()) {
+                self.reopen_chat();
+            }
             if ui.shortcut_pressed(Shortcut::command('f'))
-                && self.selected.is_some()
+                && let Some(selected) = self.selected
                 && self.hub.page.is_empty()
             {
-                self.open_desk(ui, studio::Page::Find);
+                self.data.chats[selected].live.find.start(None);
+                self.focus = false;
+                self.focused = false;
             }
             for (ch, key) in [
                 ('n', "new"),
@@ -582,6 +595,7 @@ impl App for Deck {
             }
         }
         let (width, h) = ui.window_size();
+        self.check_peer();
         let show = !self.collapsed && width >= 875.;
         let side = self.sidebar_size(width);
         let slide = ui.animate_with(
@@ -661,6 +675,17 @@ impl App for Deck {
                                     });
                                 }
                                 self.hub.view(ui, &self.data, &self.models);
+                            } else if self.panes.open() {
+                                let top = if self.native_bar {
+                                    34.
+                                } else {
+                                    ui.title_bar_insets().height.max(40.)
+                                };
+                                self.split_view(
+                                    ui,
+                                    (width - rail - 12.).max(300.),
+                                    (h - top - 14.).max(200.),
+                                );
                             } else if self.selected.is_none() {
                                 self.welcome(ui, w, h);
                             } else {
@@ -700,6 +725,7 @@ impl App for Deck {
     fn update(&mut self, app: &mut cpui::AppControl<'_>) {
         self.desktop_update(app);
         self.tick_local_tasks(app.waker());
+        self.tick_quota_waits(app.waker());
     }
     fn close_requested(&mut self, window: cpui::Window) -> bool {
         window != cpui::Window::MAIN || self.request_window_close()

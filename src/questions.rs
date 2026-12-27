@@ -50,6 +50,7 @@ impl std::fmt::Debug for LocalKey {
 }
 pub enum Reply {
     Steer(String),
+    StopChild(u64),
     Answers {
         id: String,
         body: Value,
@@ -63,7 +64,7 @@ pub enum Reply {
 impl Reply {
     pub fn id(&self) -> &str {
         match self {
-            Self::Steer(_) => "",
+            Self::Steer(_) | Self::StopChild(_) => "",
             Self::Answers { id, .. } | Self::Decision { id, .. } => id,
         }
     }
@@ -198,9 +199,14 @@ impl Form {
             failed: false,
         }
     }
+    pub(crate) fn approval(&self) -> bool {
+        self.review.is_some() || self.questions.iter().any(|q| q.id == "permission")
+    }
     pub fn status(&self, l: Lang) -> &'static str {
         l.t(if self.review.is_some() {
             "review_title"
+        } else if self.approval() {
+            "task_waiting"
         } else {
             "ask_waiting"
         })
@@ -282,7 +288,7 @@ impl Form {
                     ui.key(&self.id, |ui| {
                         ui.scroll()
                             .w_fill()
-                            .max_h((h * 0.43).clamp(135., 360.))
+                            .max_h((h * 0.43).clamp(65., 360.).min((h - 125.).max(60.)))
                             .pr(6)
                             .gap(9)
                             .children(|ui| {
@@ -382,6 +388,41 @@ impl Form {
                     .text_size(13)
                     .w_fill()
                     .truncate();
+                    if q.allow_free_text || q.question.chars().count() > 90 || q.detail.is_some() {
+                        let r = ui
+                            .button(l.t("ask_read"))
+                            .small()
+                            .ghost()
+                            .icon(I::Info)
+                            .tooltip(l.t("ask_read_tip"))
+                            .response();
+                        ui.popover(&r)
+                            .side(cpui::Side::Top)
+                            .w(w.clamp(250., 540.))
+                            .children(|ui| {
+                                ui.scroll()
+                                    .w_fill()
+                                    .max_h((h * 0.42).clamp(140., 360.))
+                                    .gap(10)
+                                    .pr(6)
+                                    .children(|ui| {
+                                        ui.text(&q.question).w_fill().font_semibold().selectable();
+                                        if let Some(detail) = &q.detail {
+                                            ui.text(detail).w_fill().selectable();
+                                        }
+                                        for item in &q.options {
+                                            ui.text(format!(
+                                                "{}  {}",
+                                                item.label, item.description
+                                            ))
+                                            .text_size(13)
+                                            .w_fill()
+                                            .muted()
+                                            .selectable();
+                                        }
+                                    });
+                            });
+                    }
                     if q.multi_select {
                         ui.text(l.t("ask_multi")).muted().text_size(12);
                     }
@@ -392,7 +433,7 @@ impl Form {
                 ui.key((&self.id, page), |ui| {
                     ui.scroll()
                         .w_fill()
-                        .max_h((h * 0.45).clamp(155., 410.))
+                        .max_h((h * 0.45).clamp(65., 410.).min((h - 125.).max(60.)))
                         .pr(6)
                         .gap(8)
                         .children(|ui| q.draw(ui, l, locked));
@@ -547,6 +588,17 @@ mod tests {
         for _ in 0..4 {
             ctx.frame(&mut canvas, &mut app);
         }
+        click_control(&mut ctx, &mut canvas, &mut app, "ask_read");
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        preview(&canvas, "question-context");
+        ctx.input
+            .push_shortcut(cpui::Shortcut::new(cpui::Key::Escape));
+        for _ in 0..4 {
+            ctx.frame(&mut canvas, &mut app);
+        }
+        assert_eq!(form(&mut app, 0).questions[1].custom, "fixture-private");
         click_control(&mut ctx, &mut canvas, &mut app, "ask_submit");
         let Reply::Answers { body, .. } = receivers[0].try_recv().unwrap() else {
             panic!()

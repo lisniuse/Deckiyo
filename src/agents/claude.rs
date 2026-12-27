@@ -8,6 +8,7 @@ use std::process::Command;
 
 #[derive(Default)]
 pub(super) struct Claude {
+    children: children::Tracker,
     text: bool,
     thought: bool,
     answered: bool,
@@ -25,6 +26,9 @@ impl Claude {
     }
 }
 impl Protocol for Claude {
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        Some(&mut self.children)
+    }
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         cmd.args([
             "-p",
@@ -80,6 +84,7 @@ impl Protocol for Claude {
     }
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let c = &ch.cx;
+        self.children.claude(c, v);
         let msg = &v["message"];
         use crate::studio::Signal;
         if let Some(id) = v["parent_tool_use_id"].as_str()
@@ -99,7 +104,9 @@ impl Protocol for Claude {
                     "task_started" | "task_progress" | "task_notification"
                 ) =>
             {
-                if let Some(task) = crate::background::claude(v) {
+                if self.children.claude_owner(v)
+                    && let Some(task) = crate::background::claude(v)
+                {
                     c.emit(Event::Tool(task));
                 }
             }
@@ -176,6 +183,15 @@ impl Protocol for Claude {
                 }
             }
             "assistant" | "user" => {
+                if s(v, "type") == "assistant"
+                    && let Some(f) = crate::studio::Failure::claude(v)
+                {
+                    c.emit(Signal::Failure(f).event());
+                    if let Some(row) = v["api_error_params"].get("rate_limit_info") {
+                        c.emit(Signal::quota(row).event());
+                    }
+                }
+                let receipt = self.children.claude_result(v);
                 for part in msg["content"].as_array().into_iter().flatten() {
                     match s(part, "type") {
                         "text"
@@ -197,25 +213,34 @@ impl Protocol for Claude {
                             &V::Null,
                             Status::Running,
                         ),
-                        "tool_result" => tool(
-                            c,
-                            s(part, "tool_use_id"),
-                            "tool",
-                            &V::Null,
-                            &part["content"],
-                            if part["is_error"] == true {
-                                Status::Failed
-                            } else {
-                                Status::Success
-                            },
-                        ),
+                        "tool_result" => {
+                            let id = s(part, "tool_use_id");
+                            let mut record = transport::tool_record(
+                                id,
+                                "tool",
+                                &V::Null,
+                                &part["content"],
+                                if part["is_error"] == true {
+                                    Status::Failed
+                                } else {
+                                    Status::Success
+                                },
+                            );
+                            record.child_usage = receipt
+                                .filter(|(call, _)| *call == id)
+                                .map(|(_, u)| Box::new(u));
+                            c.emit(Event::Tool(record));
+                        }
                         _ => {}
                     }
                 }
-                if let (Some(i), Some(o)) = (
-                    msg["usage"]["input_tokens"].as_u64(),
-                    msg["usage"]["output_tokens"].as_u64(),
-                ) {
+                if v["type"] == "assistant"
+                    && self.children.claude_owner(v)
+                    && let (Some(i), Some(o)) = (
+                        msg["usage"]["input_tokens"].as_u64(),
+                        msg["usage"]["output_tokens"].as_u64(),
+                    )
+                {
                     let current = i
                         .saturating_add(
                             msg["usage"]["cache_read_input_tokens"]
@@ -234,7 +259,9 @@ impl Protocol for Claude {
                     c.emit(Event::Usage(self.input, self.output))
                 }
             }
-            "rate_limit_event" => c.emit(Signal::quota(&v["rate_limit_info"]).event()),
+            "rate_limit_event" if v["parent_tool_use_id"].is_null() => {
+                c.emit(Signal::quota(&v["rate_limit_info"]).event())
+            }
             "result" => {
                 if let Some(cost) = v["total_cost_usd"].as_f64() {
                     c.emit(Signal::Cost(cost).event());
@@ -255,6 +282,9 @@ impl Protocol for Claude {
                     );
                 }
                 if v["is_error"] == true || s(v, "subtype") != "success" {
+                    if let Some(f) = crate::studio::Failure::claude(v) {
+                        c.emit(Signal::Failure(f).event());
+                    }
                     return Err(v["errors"][0]
                         .as_str()
                         .or_else(|| v["result"].as_str())

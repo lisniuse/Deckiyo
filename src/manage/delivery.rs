@@ -195,29 +195,63 @@ pub(super) fn runs(api: &Api, id: &str, item: &V, l: Lang) -> Result<V, String> 
         l,
     )?;
     classify(api, item, &mut runs);
-    let mut cache = HashMap::new();
     for run in runs.as_array_mut().into_iter().flatten() {
         if run["status"] != "completed" {
             approvals::annotate(api, run, l);
-            continue;
-        }
-        let Ok(tid) = thread_name(&run["thread_id"], l) else {
-            continue;
-        };
-        let answers = cache.entry(tid.clone()).or_insert_with(|| {
-            let Ok(snap) = api.request("GET", &format!("threads/{tid}"), &V::Null, l) else {
-                return HashMap::new();
-            };
-            messages(&snap)
-                .into_iter()
-                .map(|(id, parts)| (id.to_owned(), parts.join("\n\n")))
-                .collect::<HashMap<_, _>>()
-        });
-        if let Some(answer) = answers.get(val(run, "turn_id")) {
-            run["_answer"] = answer.clone().into();
         }
     }
+    prime(&mut runs, l, |tid| {
+        api.request("GET", &format!("threads/{tid}"), &V::Null, l)
+            .ok()
+    });
     Ok(runs)
+}
+
+// Read just the newest result. A fixed chat can supply all of its earlier
+// turns from the same response. Other threads are fetched on disclosure.
+fn prime(runs: &mut V, l: Lang, load: impl FnOnce(&str) -> Option<V>) {
+    let Some(items) = runs.as_array_mut() else {
+        return;
+    };
+    items.sort_by_key(|r| std::cmp::Reverse(run_history::timestamp(r)));
+    let newest = items
+        .first()
+        .filter(|r| r["status"] == "completed")
+        .and_then(|r| thread_name(&r["thread_id"], l).ok());
+    let snap = newest
+        .as_deref()
+        .and_then(load)
+        .filter(|s| s["thread"]["id"].as_str() == newest.as_deref());
+    let answers = snap.as_ref().map(messages).unwrap_or_default();
+    for run in items {
+        if run["status"] != "completed" {
+            continue;
+        }
+        if let Some(t) = run.as_object_mut() {
+            t.remove("_answer");
+            t.remove("_deferred");
+        }
+        if let Ok(tid) = thread_name(&run["thread_id"], l) {
+            if Some(&tid) != newest.as_ref() {
+                run["_deferred"] = true.into();
+            } else if let Some(parts) = answers.get(val(run, "turn_id")) {
+                run["_answer"] = parts.join("\n\n").into();
+            }
+        }
+    }
+}
+
+pub(super) fn earlier_answer(api: &Api, target: &Target, l: Lang) -> Option<String> {
+    let tid = thread_name(&json!(target.thread), l).ok()?;
+    let snap = api
+        .request("GET", &format!("threads/{tid}"), &V::Null, l)
+        .ok()?;
+    if snap["thread"]["id"] != tid {
+        return None;
+    }
+    messages(&snap)
+        .get(target.turn.as_str())
+        .map(|parts| parts.join("\n\n"))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,7 +265,11 @@ pub(crate) struct Target {
 impl Target {
     pub(crate) fn from_run(run: &V) -> Option<Self> {
         let thread = val(run, "thread_id");
-        if thread.is_empty() || run["status"] != "completed" {
+        if thread.is_empty()
+            || val(run, "turn_id").is_empty()
+            || val(run, "id").is_empty()
+            || run["status"] != "completed"
+        {
             return None;
         }
         Some(Self {
@@ -248,37 +286,107 @@ pub(crate) struct Entry {
     pub id: String,
     pub name: String,
     pub latest: Option<Target>,
+    pub recent: Option<(Option<i64>, &'static str)>,
     pub running: bool,
     pub paused: bool,
 }
 impl Entry {
     pub(super) fn new(task: &V, runs: &V) -> Self {
-        let last = rows(runs).iter().find_map(Target::from_run);
+        let mut sorted = rows(runs).iter().collect::<Vec<_>>();
+        sorted.sort_by_key(|run| std::cmp::Reverse(run_history::timestamp(run)));
+        let last = sorted.iter().find_map(|r| Target::from_run(r));
+        let recent = sorted
+            .first()
+            .map(|r| (run_history::timestamp(r), run_history::status(r)));
         Self {
             id: val(task, "id").into(),
             name: val(task, "name").into(),
             latest: last,
+            recent,
             running: rows(runs).iter().any(approvals::active),
             paused: task["status"] == "paused",
         }
     }
 }
 pub(super) fn classify(api: &Api, task: &V, runs: &mut V) {
-    for r in runs.as_array_mut().into_iter().flatten() {
-        let id = val(r, "thread_id");
+    classify_with(task, runs, |id| {
+        marker(api, id).is_some_and(|p| p.is_file())
+    });
+}
+fn classify_with(task: &V, runs: &mut V, dedicated: impl Fn(&str) -> bool) {
+    let Some(records) = runs.as_array_mut() else {
+        return;
+    };
+    records.retain(|r| {
+        r.is_object() && (r["automation_id"].is_null() || r["automation_id"] == task["id"])
+    });
+    for r in records {
+        // An old record may have no immutable dispatch. Never infer that a
+        // normal chat belongs exclusively to this job from its current settings
+        // or from the sidebar's abbreviated task record.
         let original = &r["dispatch"]["request"];
-        let separate = if original.is_object() {
-            val(original, "destination_thread_id").is_empty()
-        } else {
-            val(task, "destination_thread_id").is_empty()
-        };
-        r["_separate"] = json!(separate || marker(api, id).is_some_and(|p| p.is_file()));
+        let fresh = original.is_object() && val(original, "destination_thread_id").is_empty();
+        r["_separate"] = json!(fresh || dedicated(val(r, "thread_id")));
         r["automation_id"] = task["id"].clone();
     }
 }
 pub(crate) struct Loaded {
     pub target: Target,
     pub chat: Chat,
+    anchor: Option<(usize, String)>,
+}
+
+#[derive(PartialEq)]
+struct Location {
+    chat: Option<u64>,
+    cwd: PathBuf,
+    agent: crate::agents::Agent,
+    page: &'static str,
+    task: Option<(crate::agents::Agent, Option<String>)>,
+}
+impl Location {
+    fn current(a: &Deck) -> Self {
+        Self {
+            chat: a
+                .selected
+                .and_then(|idx| a.data.chats.get(idx))
+                .map(|c| c.live.id),
+            cwd: a.data.cwd.clone(),
+            agent: a.agent(),
+            page: a.hub.page,
+            task: (a.hub.page == TASKS).then(|| {
+                (
+                    a.agents.scheduler.backend,
+                    a.center.run_task.as_ref().map(|t| val(t, "id").to_owned()),
+                )
+            }),
+        }
+    }
+}
+pub(super) struct Opening {
+    location: Option<Location>,
+    rx: Receiver<Result<Loaded, String>>,
+}
+
+fn anchor(snap: &V, chat: &Chat, turn: &str) -> Option<(usize, String)> {
+    // Runtime and desktop timelines can diverge, e.g. after a withdrawal.
+    // Jump only if the visible answer matches the requested provider turn.
+    let expected = messages(snap).get(turn)?.join("\n\n");
+    if expected.trim().is_empty() {
+        return None;
+    }
+    let fingerprint = history::fingerprint(&expected);
+    let turns = rows(&snap["turns"])
+        .iter()
+        .filter(|r| r["routing_settlement"] != true)
+        .collect::<Vec<_>>();
+    let idx = turns.iter().position(|t| t["id"] == turn)?;
+    if turns.len() != chat.turns.len()
+        || history::fingerprint(&chat.turns[idx].answer) != fingerprint
+    {
+        return None;
+    }
+    Some((idx, fingerprint))
 }
 pub(super) fn checkpoint(api: &Api, target: Target, l: Lang) -> Result<Loaded, String> {
     let fail = || l.t("task_open_error").to_owned();
@@ -295,7 +403,12 @@ pub(super) fn checkpoint(api: &Api, target: Target, l: Lang) -> Result<Loaded, S
     let session = val(&saved, "session_id");
     let mut chat = history::load_session(session).ok_or_else(fail)?;
     timing::apply(&mut chat, timing::records(&snap));
-    Ok(Loaded { target, chat })
+    let anchor = anchor(&snap, &chat, &target.turn);
+    Ok(Loaded {
+        target,
+        chat,
+        anchor,
+    })
 }
 impl Deck {
     pub(crate) fn task_history(&mut self, ui: &mut Ui<'_>, id: &str) {
@@ -332,7 +445,7 @@ impl Deck {
                 .data
                 .chats
                 .iter()
-                .position(|c| c.session.as_ref() == Some(id))
+                .position(|c| c.agent.native() && c.session.as_ref() == Some(id))
         {
             self.show_schedule(i, &target, true);
             self.save();
@@ -345,22 +458,39 @@ impl Deck {
         let wake = ui.waker();
         let l = self.data.lang;
         let (tx, rx) = mpsc::channel();
-        self.center.opening = Some(rx);
+        self.center.opening = Some(Opening {
+            location: Some(Location::current(self)),
+            rx,
+        });
         thread::spawn(move || {
             let _ = tx.send(checkpoint(&api, target, l));
             wake.wake();
         });
     }
     pub(super) fn finish_schedule_open(&mut self) {
-        let Some(rx) = &self.center.opening else {
+        let Some(request) = &self.center.opening else {
             return;
         };
-        let result = match rx.try_recv() {
+        let relevant = request
+            .location
+            .as_ref()
+            .is_some_and(|place| place == &Location::current(self));
+        let result = match request.rx.try_recv() {
             Ok(v) => v,
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                // The checkpoint can finish, but never take focus after a
+                // navigation, even if the user subsequently visits this page again.
+                if !relevant && let Some(pending) = &mut self.center.opening {
+                    pending.location = None;
+                }
+                return;
+            }
             Err(_) => Err(self.data.lang.t("task_open_error").into()),
         };
         self.center.opening = None;
+        if !relevant {
+            return;
+        }
         match result {
             Ok(loaded) => self.accept_schedule(loaded, true),
             Err(e) => self.notice = e,
@@ -368,7 +498,11 @@ impl Deck {
     }
     pub(super) fn accept_schedule(&mut self, loaded: Loaded, open: bool) {
         self.finish_local_history();
-        let Loaded { target, mut chat } = loaded;
+        let Loaded {
+            target,
+            mut chat,
+            anchor,
+        } = loaded;
         let Some(sid) = chat.session.clone() else {
             return;
         };
@@ -395,7 +529,7 @@ impl Deck {
             .data
             .chats
             .iter()
-            .position(|c| c.session.as_ref() == Some(&sid))
+            .position(|c| c.agent.native() && c.session.as_ref() == Some(&sid))
         {
             let old = &mut self.data.chats[i];
             if old.live.run.is_none() && chat.turns.len() >= old.turns.len() {
@@ -411,6 +545,8 @@ impl Deck {
                     if updated.prompt == prior.prompt {
                         updated.attachments = std::mem::take(&mut prior.attachments);
                         if updated.answer == prior.answer {
+                            updated.trace = std::mem::take(&mut prior.trace);
+                            updated.checkpoint = prior.checkpoint.take();
                             updated.mode = prior.mode;
                             updated.imported = prior.imported;
                             updated.usage = prior.usage.or(updated.usage);
@@ -430,6 +566,11 @@ impl Deck {
             self.data.chats.len() - 1
         };
         self.search.invalidate();
+        if let Some(anchor) = anchor {
+            self.center.run_anchors.insert(target.run.clone(), anchor);
+        } else {
+            self.center.run_anchors.remove(&target.run);
+        }
         self.center.loaded_runs.insert(target.run.clone(), sid);
         self.show_schedule(i, &target, open);
         self.save();
@@ -459,10 +600,22 @@ impl Deck {
                     .insert(target.task.clone(), target.run.clone());
             }
         }
+        if open
+            && let Some((idx, digest)) = self.center.run_anchors.get(&target.run)
+            && self.data.chats[i]
+                .turns
+                .get(*idx)
+                .is_some_and(|turn| history::fingerprint(&turn.answer) == *digest)
+        {
+            self.layout.jump = None;
+            self.data.chats[i].live.jump = Some(*idx);
+            self.end = false;
+        }
         self.data.chats[i].live.unread = !(open || foreground);
     }
     pub(crate) fn mark_schedule_seen(&mut self, i: usize) {
-        if !self.notifications.focused || self.desktop.hidden {
+        if !self.notifications.focused || self.desktop.hidden || !self.data.chats[i].agent.native()
+        {
             return;
         }
         let Some(sid) = self.data.chats[i].session.as_ref() else {
@@ -483,5 +636,129 @@ impl Deck {
         if dirty && self.file.is_some() {
             self.save_preferences();
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn a_legacy_run_cannot_claim_a_shared_chat_from_an_abbreviated_task() {
+        let task = json!({"id":"weekly", "name":"News"});
+        let mut records = json!([
+            {"automation_id":"weekly","thread_id":"thr_shared"},
+            {"thread_id":"thr_known"},
+            {"thread_id":"thr_other","automation_id":"another"},
+            {"thread_id":"thr_fixed","dispatch":{"request":{"destination_thread_id":"thr_fixed"}}},
+            {"thread_id":"thr_new","dispatch":{"request":{"prompt":"summary"}}}
+        ]);
+        classify_with(&task, &mut records, |id| id == "thr_known");
+        assert_eq!(rows(&records).len(), 4);
+        assert!(
+            rows(&records)
+                .iter()
+                .all(|r| r["automation_id"] == "weekly")
+        );
+        assert_eq!(records[0]["_separate"], false);
+        assert_eq!(records[1]["_separate"], true);
+        assert_eq!(records[2]["_separate"], false);
+        assert_eq!(records[3]["_separate"], true);
+        assert!(
+            Target::from_run(&json!({"thread_id":"thr_shared","status":"completed"})).is_none()
+        );
+    }
+    #[test]
+    fn a_late_schedule_response_cannot_steal_focus_from_another_chat_or_task() {
+        let mut a = Deck::new();
+        a.data.cwd = "Atlas".into();
+        a.data.chats = (0..2)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "cwd":"Atlas","title":format!("Chat {i}"),"turns":[]
+                }))
+                .unwrap()
+            })
+            .collect();
+        a.selected = Some(0);
+        let begin = |a: &mut Deck| {
+            let (tx, rx) = mpsc::channel();
+            a.center.opening = Some(Opening {
+                location: Some(Location::current(a)),
+                rx,
+            });
+            tx
+        };
+        let pending = begin(&mut a);
+        a.selected = Some(1);
+        a.finish_schedule_open();
+        a.selected = Some(0);
+        pending.send(Err("stale chat".into())).unwrap();
+        a.finish_schedule_open();
+        assert!(a.center.opening.is_none());
+        assert_ne!(a.notice, "stale chat");
+        a.hub.page = TASKS;
+        a.center.run_task = Some(json!({"id":"first"}));
+        let pending = begin(&mut a);
+        a.center.run_task = Some(json!({"id":"second"}));
+        pending.send(Err("stale task".into())).unwrap();
+        a.finish_schedule_open();
+        assert_ne!(a.notice, "stale task");
+        let pending = begin(&mut a);
+        pending.send(Err("current task".into())).unwrap();
+        a.finish_schedule_open();
+        assert_eq!(a.notice, "current task");
+    }
+    #[test]
+    fn initial_history_reads_one_thread_and_defers_unrelated_results() {
+        let mut runs = json!([
+            {"status":"completed","thread_id":"thr_other","turn_id":"old","started_at":"2026-10-18T01:00:00Z"},
+            {"status":"completed","thread_id":"thr_same","turn_id":"first","started_at":"2026-10-19T01:00:00Z"},
+            {"status":"completed","thread_id":"thr_same","turn_id":"second","started_at":"2026-10-20T01:00:00Z"}
+        ]);
+        prime(&mut runs, Lang::Zh, |tid| {
+            assert_eq!(tid, "thr_same");
+            Some(json!({"thread":{"id":"thr_same"},"items":[
+                {"kind":"agent_message","turn_id":"first","detail":"A"},
+                {"kind":"agent_message","turn_id":"second","detail":"B"},
+                {"kind":"agent_message","turn_id":"second","detail":"hidden","redacted":true}
+            ]}))
+        });
+        assert_eq!(runs[0]["_answer"], "B");
+        assert_eq!(runs[1]["_answer"], "A");
+        assert_eq!(runs[2]["_deferred"], true);
+        assert!(runs[2]["_answer"].is_null());
+    }
+
+    #[test]
+    fn order_uses_actual_run_time_and_jumps_only_to_verified_output() {
+        let item = json!({"id":"routine","name":"Weekly digest"});
+        let runs = json!([
+            {"id":"first","status":"completed","thread_id":"thr_1","turn_id":"one","scheduled_for":"2026-11-22T01:00:00Z"},
+            {"id":"retry","status":"completed","thread_id":"thr_1","turn_id":"two","scheduled_for":"2026-11-21T08:00:00Z","started_at":"2026-11-22T10:00:00Z"},
+            {"id":"third","status":"failed","started_at":"2026-11-22T11:00:00Z"}
+        ]);
+        let row = Entry::new(&item, &runs);
+        assert_eq!(row.latest.as_ref().unwrap().run, "retry");
+        assert_eq!(row.recent.unwrap().1, "task_failed");
+        let snap = json!({"turns":[{"id":"one"},{"id":"omitted","routing_settlement":true},{"id":"two"}],
+            "items":[{"turn_id":"one","kind":"agent_message","detail":"Result A"},
+            {"turn_id":"two","kind":"agent_message","detail":"Result B"}]});
+        let mut c: Chat =
+            serde_json::from_value(json!({"cwd":"Atlas","title":"Sample","turns":[]})).unwrap();
+        c.turns = vec![
+            state::Turn {
+                answer: "Result A".into(),
+                ..Default::default()
+            },
+            state::Turn {
+                answer: "Result B".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(anchor(&snap, &c, "two").unwrap().0, 1);
+        c.turns[1].answer.push('!');
+        assert!(anchor(&snap, &c, "two").is_none());
+        c.turns.remove(0);
+        assert!(anchor(&snap, &c, "one").is_none());
     }
 }

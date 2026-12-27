@@ -12,7 +12,16 @@ cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-The default test suite uses synthetic sessions and offscreen CPUI windows. The ignored integration tests depend on a local CodeWhale executable, an isolated configuration, and in some cases a loopback provider. Run only the test you have configured. Keep tests away from personal credentials and live workspaces.
+The default test suite uses synthetic sessions and offscreen CPUI windows. Most ignored tests need a specific local CLI, a disposable profile and a loopback provider. Use the [fixture scripts](scripts) for those tests. Run only the test you have configured. Keep tests away from personal credentials and live workspaces. The PR tests use a mock transport. The CLI maintenance fixture uses a temporary executable and a simulated updater.
+
+Run the isolated update and rendering checks separately with the following commands.
+
+```sh
+cargo test --release --locked agents::maintenance::tests::isolated_cli_lifecycle -- --ignored --exact
+cargo test --release --locked tests::long_chat_performance -- --ignored --exact --nocapture
+```
+
+For CodeWhale, pass the absolute path to a trusted CLI to `python scripts/test-workspace.py`. It creates disposable profiles and exercises the settings pages, provider edits, skills, task management, chat history and cancellation. Use `scripts/test-models.py` for local model probes and `scripts/test-parallel.py` for parallel turns. The stubs bind to loopback. The workspace fixture selects CodeWhale's file-backed credential store and uses only dummy keys. Windows may retain protected plugin files in temporary test folders.
 
 ## Refresh README screenshots
 
@@ -31,7 +40,10 @@ Review the English and Chinese PNGs in `docs/screenshots/` for clipped text and 
 | --- | --- |
 | Desktop layout and window lifecycle | `src/main.rs`, `src/chrome.rs`, `src/tray.rs` |
 | Conversations and Markdown | `src/conversation.rs`, `src/markdown_view.rs`, `src/activity.rs` |
-| CLI requests and history | `src/engine.rs`, `src/state.rs`, `src/history.rs` |
+| Split conversations, search and handoffs | `src/panes.rs`, `src/find.rs`, `src/studio/relay/` |
+| CLI requests and history | `src/engine.rs`, `src/agents/`, `src/state.rs`, `src/history.rs` |
+| CLI update sources and policies | `src/agents/maintenance.rs`, `src/agents/maintenance/` |
+| Checkpoints, reviews and Git worktrees | `src/rewind/`, `src/studio/review/`, `src/studio/team.rs` |
 | Settings and providers | `src/preferences.rs`, `src/routes.rs`, `src/hub/` |
 | Login and desktop updates | `src/startup.rs`, `src/app_update.rs` |
 | Interface text | `locales/en.json` and `locales/zh-CN.json` |

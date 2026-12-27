@@ -17,19 +17,25 @@ Enable **Show native CLI history in the sidebar** to import local conversations.
 
 Open **Settings → Agent backends** and select the CLI. Under **Executable and connection**, save any path changes and choose **Check for updates**. Deckiyo shows the current and stable versions when available. Claude Code may also show a separate latest version.
 
-- **Update CLI** asks you to confirm a single update for a supported installation.
-- **Check this CLI daily** checks at startup and every 24 hours while Deckiyo runs, including time in the tray.
-- **Install updates when idle** becomes available after Deckiyo verifies a supported installation and checks its version. Confirm the program location before enabling it. Each CLI has separate settings. Both automatic options start off.
+- **Check this CLI daily** checks on startup and every 24 hours while Deckiyo runs, including in the tray. This setting only checks for releases.
+- **Update CLI** requests the specific version shown after a one-time confirmation. **Install updates when idle** requires separate approval for that CLI, path, installation source and major version. Only verified installations that accept an exact target qualify.
+- **Run the vendor updater** requires confirmation for each update. The vendor can select a different release, including a new major version, after you confirm. A previous automatic approval cannot authorize this action.
+
+Both automatic options start off. Each backend has its own preferences.
 
 | Installation | Update method |
 | --- | --- |
-| Global npm packages for Codex CLI, Claude Code, OpenCode or Pi | Deckiyo verifies the Node prefix, package name and version, then invokes npm from that prefix for the selected stable version. The package may run installation scripts. |
-| Recognized native installations of Antigravity CLI, Codex CLI, Claude Code or OpenCode | Deckiyo checks that the CLI advertises its own updater before using it. The vendor controls the final build. |
-| Official stable Muse launcher | The local launcher must match the copy published by Meta. It runs in install-only mode with interactive sign-in disabled. Windows requires PowerShell 7. |
-| CodeWhale or Jcode | Use the original distribution to preserve local CodeWhale builds, running services and Jcode update channels. |
-| Homebrew, OS packages, app bundles or unrecognized locations | Follow the installation guide or update through the original package manager. |
+| Global npm installations of Codex CLI, Claude Code, OpenCode or Pi | Deckiyo verifies the Node installation, package name and installed version. It uses npm from that installation to request the exact stable version. The package may run installation scripts. |
+| Native OpenCode in `~/.opencode/bin` | Deckiyo passes the exact version to `upgrade` and checks that the program advertises a target argument before running the updater. |
+| Recognized native Antigravity CLI, Codex CLI or Claude Code | Confirm each use of the built-in updater. |
+| Official stable Muse launcher | Confirm each update. The local launcher must match the copy published by Meta. It runs in install-only mode with interactive sign-in disabled. Windows requires PowerShell 7. |
+| CodeWhale | Check only. Use the original distribution to protect patched builds, companion binaries and running services. |
+| Jcode | Check only. Update through Jcode so you control its stable, preview or source channel and shared launcher. |
+| Homebrew, OS packages, app bundles or unrecognized locations | Update through the original package manager or follow the official installation guide. |
 | Custom ACP | Only a manual local version check is available. |
 
-Close copies launched outside Deckiyo before updating. Deckiyo waits for its own active CLI work to finish and blocks new launches of that backend during installation. You can cancel a queued update before installation starts. Deckiyo verifies the installed version after the updater returns. Recheck the executable path if verification fails. Major upgrades require manual review.
+Close copies launched outside Deckiyo before updating. A queued update waits for active Deckiyo work on that CLI and can be cancelled. During installation Deckiyo blocks new tasks on that backend. Automatic updates stay within the current major series. If the reported version differs from the expected release, verify the path and version before trying again. A failed verification does not undo an update the vendor has already installed.
 
-These preferences live in `~/.pilot-deck/config.json`. The desktop updater under **About** is separate. Deckiyo leaves each vendor's global CLI update settings unchanged.
+Deckiyo requests `CODEWHALE_UPDATE_MODE=off` for the CodeWhale child processes it starts. This prevents compatible versions from applying a staged update at startup unless an organization policy takes precedence. It leaves standalone CLI launches and global settings unchanged. Jcode starts with `--no-update`.
+
+These preferences live in `~/.pilot-deck/config.json`. The desktop updater under **About** is separate.

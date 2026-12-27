@@ -24,6 +24,12 @@ pub(crate) struct Policy {
     #[serde(skip_serializing_if = "Option::is_none")]
     install: Option<Grant>,
 }
+impl Policy {
+    fn automatic(&self) -> Option<&Grant> {
+        self.install.as_ref().filter(|g| g.pinned())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Grant {
     agent: Agent,
@@ -226,8 +232,9 @@ impl Deck {
             let approved = policy
                 .as_ref()
                 .filter(|p| p.path == path)
-                .and_then(|p| p.install.as_ref());
+                .and_then(Policy::automatic);
             let automatic = approved.is_some() && approved == grant.as_ref();
+            let pinned = grant.as_ref().is_some_and(Grant::pinned);
             let mut source = slot
                 .origin
                 .as_ref()
@@ -256,7 +263,7 @@ impl Deck {
                     ui.request_repaint();
                 }
             });
-            if check && !a.native() && (grant.is_some() || approved.is_some()) {
+            if check && !a.native() && (pinned || approved.is_some()) {
                 let mut enabled = approved.is_some();
                 field(
                     ui,
@@ -273,7 +280,8 @@ impl Deck {
                             .changed()
                         {
                             if enabled {
-                                slot.confirmation = grant.clone().map(Confirmation::Auto);
+                                slot.confirmation =
+                                    grant.clone().filter(Grant::pinned).map(Confirmation::Auto);
                             } else if self.cli_policy(
                                 a,
                                 Some(Policy {
@@ -287,6 +295,12 @@ impl Deck {
                         }
                     },
                 );
+            }
+            if grant.is_some() && !pinned {
+                ui.text(l.t("cli_manual_only"))
+                    .text_size(12)
+                    .w_fill()
+                    .muted();
             }
             if let Some(note) = slot.note {
                 ui.text(l.t(note)).text_size(12).w_fill().muted();
@@ -303,7 +317,11 @@ impl Deck {
                 && slot.confirmation.is_none()
             {
                 if ui
-                    .button(format!("{}  v{}", l.t("cli_install"), request.target))
+                    .button(if pinned {
+                        format!("{}  v{}", l.t("cli_install"), request.target)
+                    } else {
+                        l.t("cli_vendor_update").to_owned()
+                    })
                     .icon(I::Download)
                     .small()
                     .outline()
@@ -325,15 +343,19 @@ impl Deck {
                     let caption = if auto {
                         l.t("cli_auto_confirm").replace("{agent}", a.name())
                     } else {
-                        l.t("cli_install_confirm")
-                            .replace("{agent}", a.name())
-                            .replace(
-                                "{version}",
-                                &update
-                                    .as_ref()
-                                    .map(|r| r.target.to_string())
-                                    .unwrap_or_default(),
-                            )
+                        l.t(if pinned {
+                            "cli_install_confirm"
+                        } else {
+                            "cli_vendor_caption"
+                        })
+                        .replace("{agent}", a.name())
+                        .replace(
+                            "{version}",
+                            &update
+                                .as_ref()
+                                .map(|r| r.target.to_string())
+                                .unwrap_or_default(),
+                        )
                     };
                     ui.text(caption).text_size(13).font_medium().w_fill();
                     ui.text(path.display().to_string())
@@ -345,6 +367,8 @@ impl Deck {
                         "cli_muse_confirm"
                     } else if source == "cli_via_npm" {
                         "cli_npm_confirm"
+                    } else if pinned {
+                        "cli_opencode_confirm"
                     } else {
                         "cli_native_confirm"
                     }))
@@ -353,7 +377,9 @@ impl Deck {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         if ui.button(l.t("cli_confirm")).primary().small().clicked() {
                             match &confirmation {
-                                Confirmation::Auto(g) if check && Some(g) == grant.as_ref() => {
+                                Confirmation::Auto(g)
+                                    if check && pinned && Some(g) == grant.as_ref() =>
+                                {
                                     if self.cli_policy(
                                         a,
                                         Some(Policy {
@@ -422,6 +448,8 @@ impl Deck {
     }
 
     pub(crate) fn tick_cli_updates(&mut self, wake: Waker) {
+        // A hidden window does not render the update settings panel.
+        self.updates.collect();
         self.finish_cli_update(wake.clone());
         if self.desktop.exiting || self.file.is_none() || self.cli_updating() {
             return;
@@ -477,7 +505,8 @@ impl Deck {
                 if a.valid_path(&path) {
                     if a.native() {
                         if !matches!(self.updates, crate::updates::Updates::Checking(_)) {
-                            self.updates.start(path.clone());
+                            slot.automatic = true;
+                            self.updates.start(path.clone(), wake.clone());
                         }
                     } else {
                         slot.automatic = true;
@@ -488,7 +517,24 @@ impl Deck {
             if let Some(due) = slot.next {
                 next = next.min(due);
             }
-            if a.native() || slot.release.checking() {
+            if a.native() {
+                if slot.automatic && !matches!(self.updates, crate::updates::Updates::Checking(_)) {
+                    slot.automatic = false;
+                    if self.notice.is_empty()
+                        && let crate::updates::Updates::Available(target) = &self.updates
+                        && let Ok(local) = Version::parse(self.version.trim_start_matches('v'))
+                        && compare(a, &local, target).is_lt()
+                    {
+                        self.notice = format!(
+                            "{} · {} v{target}",
+                            a.name(),
+                            self.data.lang.t("update_available")
+                        );
+                    }
+                }
+                continue;
+            }
+            if slot.release.checking() {
                 continue;
             }
             if slot.automatic && slot.pending.is_none() {
@@ -496,7 +542,7 @@ impl Deck {
                 if self.notice.is_empty()
                     && let Some((local, target)) = slot.release.versions()
                     && compare(a, local, target).is_lt()
-                    && policy.is_some_and(|p| p.install.is_none())
+                    && policy.is_some_and(|p| p.automatic().is_none())
                 {
                     self.notice = format!(
                         "{} · {} v{target}",
@@ -504,7 +550,7 @@ impl Deck {
                         self.data.lang.t("update_available")
                     );
                 }
-                if let Some(grant) = policy.and_then(|p| p.install.as_ref()) {
+                if let Some(grant) = policy.and_then(Policy::automatic) {
                     if slot.bind(a, &path).as_ref() == Some(grant) {
                         slot.pending = slot.update(grant);
                         slot.automatic = slot.pending.is_some();
@@ -516,7 +562,7 @@ impl Deck {
             let Some(request) = slot.pending.as_ref() else {
                 continue;
             };
-            if slot.automatic && policy.and_then(|p| p.install.as_ref()) != Some(&request.grant)
+            if slot.automatic && policy.and_then(Policy::automatic) != Some(&request.grant)
                 || request.grant.path != path
             {
                 slot.reset();
@@ -540,10 +586,10 @@ impl Deck {
                 continue;
             };
             let request = slot.pending.take().unwrap();
-            slot.automatic = false;
+            let automatic = std::mem::take(&mut slot.automatic);
             let (tx, rx) = mpsc::channel();
             let task = thread::spawn(move || {
-                let result = source::install(a, &request);
+                let result = source::install(a, &request, automatic);
                 drop(lock);
                 let _ = tx.send(result);
                 wake.wake();

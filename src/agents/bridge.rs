@@ -239,6 +239,7 @@ impl Context<'_> {
                 }
             }
             Agent::Claude => {
+                cmd.env("DISABLE_AUTOUPDATER", "1");
                 if profile.diagnostic {
                     cmd.args(["--tools", "", "--strict-mcp-config"]);
                 }

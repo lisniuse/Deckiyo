@@ -6,7 +6,7 @@ mod probe;
 mod tests;
 type ModelFetch = Receiver<(bool, Result<Vec<String>, String>)>;
 use super::*;
-use crate::engine::command;
+use crate::engine::codewhale_command;
 use serde_json::Value;
 use std::{
     fs,
@@ -203,7 +203,7 @@ enum Change {
     Remove,
 }
 fn output(exe: &Path, config: Option<&Path>, args: &[&str]) -> Result<String, String> {
-    let mut cmd = command(exe);
+    let mut cmd = codewhale_command(exe);
     cmd.arg("--no-project-config");
     if let Some(p) = config {
         cmd.arg("--config").arg(p);
@@ -408,7 +408,7 @@ fn models(exe: &Path, id: &str, online: bool) -> Result<Vec<String>, String> {
         .collect())
 }
 fn update_key(exe: &Path, id: &str, key: &str) -> bool {
-    let Ok(mut child) = command(exe)
+    let Ok(mut child) = codewhale_command(exe)
         .args([
             "--no-project-config",
             "auth",

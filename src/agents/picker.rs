@@ -266,6 +266,7 @@ impl Query {
                 ]
             }
             Agent::Claude => {
+                cmd.env("DISABLE_AUTOUPDATER", "1");
                 cmd.args([
                     "-p",
                     "--verbose",

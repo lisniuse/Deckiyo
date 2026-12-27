@@ -127,9 +127,31 @@ fn claude_channel(url: &str) -> Option<Version> {
 
 // Never put arbitrary output or diagnostics from a custom executable in the UI.
 fn local_version(line: &str) -> Option<Version> {
-    line.lines()
-        .next()?
-        .split_whitespace()
+    let line = line.lines().next()?;
+    // A patch marker can sit outside the semver token, e.g. "1.2.3 (dev)".
+    // Never strip that marker and authorize a stable replacement.
+    if line
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| {
+            matches!(
+                part.to_ascii_lowercase().as_str(),
+                "dev"
+                    | "development"
+                    | "dirty"
+                    | "patched"
+                    | "patch"
+                    | "custom"
+                    | "local"
+                    | "unreleased"
+                    | "snapshot"
+                    | "nightly"
+                    | "debug"
+            )
+        })
+    {
+        return None;
+    }
+    line.split_whitespace()
         .find_map(|word| Version::parse(word.strip_prefix('v').unwrap_or(word)).ok())
 }
 
@@ -388,6 +410,15 @@ mod tests {
         }
         assert_eq!(local_version("error\n1.2.3"), None);
         assert_eq!(local_version("unrecognized"), None);
+        for banner in [
+            "cli 1.2.3 (dev)",
+            "cli v1.2.3 [Patched]",
+            "v1.2.3 local-build",
+            "cli 1.2.3 (sha-dirty)",
+            "1.2.3+custom",
+        ] {
+            assert_eq!(local_version(banner), None, "{banner}");
+        }
     }
 
     #[test]

@@ -69,6 +69,10 @@ impl Deck {
         self.effort = value;
         let Some(i) = self.selected else { return };
         let chat = &mut self.data.chats[i];
+        if let Some(once) = &mut chat.live.next_model {
+            once.effort = value;
+            return;
+        }
         chat.live.effort = value;
         let Some(id) = chat.session.as_ref() else {
             return;

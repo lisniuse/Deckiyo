@@ -1497,5 +1497,8 @@
   "worker_partial_tokens": "Reported subtotal · incomplete",
   "worker_cache_read": "cache read",
   "worker_cache_write": "cache write",
-  "worker_includes": " (includes {cache})"
+  "worker_includes": " (includes {cache})",
+  "relay_pick_once": "Use a different model for your next message only. Your chat settings will stay the same.",
+  "relay_revert_model": "Cancel switch",
+  "relay_next_model": "Next message only · {model}"
 }

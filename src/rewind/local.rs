@@ -150,6 +150,11 @@ impl Deck {
             let incomplete = files.len() != turn.attachments.len();
             let keep = target.keep;
             let c = &mut self.data.chats[i];
+            if let Some(next) = c.live.next_model.take()
+                && selected
+            {
+                self.effort = next.prior_effort;
+            }
             if log.preserve {
                 let mut turns = c.turns[..keep].to_vec();
                 for t in &mut turns {

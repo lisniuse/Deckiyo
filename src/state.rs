@@ -44,6 +44,8 @@ pub struct Turn {
     pub delivered: Vec<PathBuf>,
     pub usage: Option<(u64, u64)>,
     pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resume_model: Option<String>,
     pub model: String,
     pub mode: Mode,
 }
@@ -86,7 +88,15 @@ impl RunningTurn {
         }
     }
 }
+pub(crate) struct NextModel {
+    pub model: String,
+    pub effort: Option<crate::effort::Effort>,
+    pub previous: String,
+    pub prior_effort: Option<crate::effort::Effort>,
+}
+
 pub struct Live {
+    pub(crate) next_model: Option<NextModel>,
     pub(crate) worker_fold: [Option<(usize, bool)>; 2],
     pub(crate) find: crate::find::Find,
     pub(crate) flow: crate::studio::Flow,
@@ -111,6 +121,7 @@ impl Default for Live {
             flow: Default::default(),
             find: Default::default(),
             worker_fold: Default::default(),
+            next_model: None,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             run: None,
             draft: String::new(),
@@ -789,6 +800,11 @@ impl Deck {
                 chat.live.effort
             }
         });
+        if let Some(i) = idx
+            && let Some(next) = &self.data.chats[i].live.next_model
+        {
+            self.effort = next.effort;
+        }
         self.focus = true;
         self.end = true;
         if let Some((_, model)) = &peer
@@ -1171,6 +1187,11 @@ impl Deck {
             run.files = std::mem::take(&mut self.files);
             run.original = Some(std::mem::take(&mut self.draft));
         }
+        // Keep one-message overrides out of preferences, queued work and the next send.
+        let resume = chat.live.next_model.take().map(|next| {
+            self.effort = next.prior_effort;
+            next.previous
+        });
         chat.live.effort = self.effort;
         chat.live.flow.reset();
         chat.live.run = Some(run);
@@ -1186,6 +1207,7 @@ impl Deck {
             chat.external = false;
         }
         chat.turns.push(Turn {
+            resume_model: resume,
             attachments: sent,
             prompt,
             model,

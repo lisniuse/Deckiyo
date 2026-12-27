@@ -30,6 +30,7 @@ fn approval(app: &Deck, i: usize) -> Result<QuotaWait, &'static str> {
         || app.desktop.exiting
         || c.external
         || c.live.run.is_some()
+        || c.live.next_model.is_some()
         || t.imported
         || t.trace.inherited
         || app.workspaces.temporary(&c.cwd)
@@ -420,6 +421,69 @@ mod tests {
         assert!(!app.any_running());
         app.run_quota_wait(201);
         assert_eq!(app.data.chats[0].turns.len(), 2);
+    }
+
+    #[test]
+    fn a_one_message_choice_does_not_change_the_session_or_queue() {
+        use crate::effort::Effort;
+        for agent in [Agent::Codex, Agent::Claude] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = fixture(dir.path(), 200);
+            let id = agent.key("00000000-1234-4000-8000-123456789012");
+            app.data.chats[0].agent = agent;
+            app.data.chats[0].session = Some(id.clone());
+            app.data
+                .agents
+                .paths
+                .insert(agent, dir.path().join("fixture.exe"));
+            app.switch(Some(0));
+            let origin = app.current_provider_binding(agent);
+            app.remember_chat_origin(0, origin);
+            app.set_effort(Some(Effort::High));
+            let before = app.agent_model().to_owned();
+            let preferences = app.data.agents.session_models.clone();
+            app.draft = "unfinished reply".into();
+            app.choose_next_model("alternate".into());
+            assert!(approval(&app, 0).is_err());
+            assert_eq!(app.agent_model(), "alternate");
+            assert_eq!(app.effort, None);
+            app.set_effort(Some(Effort::Low));
+            assert_eq!(app.data.session_efforts.get(&id), Some(&Effort::High));
+            app.switch(None);
+            app.switch(Some(0));
+            assert_eq!(app.effort, Some(Effort::Low));
+            assert_eq!(app.agent_model(), "alternate");
+            app.revert_next_model();
+            assert_eq!(app.effort, Some(Effort::High));
+            assert_eq!(app.agent_model(), before);
+            assert_eq!(app.draft, "unfinished reply");
+            app.choose_next_model("alternate".into());
+            app.send();
+            assert!(app.any_running(), "{}", app.notice);
+            assert_eq!(app.data.chats[0].turns.last().unwrap().model, "alternate");
+            assert_eq!(
+                app.data.chats[0]
+                    .turns
+                    .last()
+                    .unwrap()
+                    .resume_model
+                    .as_ref(),
+                Some(&before)
+            );
+            assert_eq!(app.agent_model(), before);
+            assert_eq!(app.data.agents.session_models, preferences);
+            assert_eq!(app.effort, Some(Effort::High));
+            let end = Instant::now() + Duration::from_secs(5);
+            while app.any_running() && Instant::now() < end {
+                app.poll();
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!app.any_running());
+            app.switch(None);
+            app.switch(Some(0));
+            assert_eq!(app.agent_model(), before);
+            assert_eq!(app.effort, Some(Effort::High));
+        }
     }
 
     #[test]

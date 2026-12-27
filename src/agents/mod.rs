@@ -323,13 +323,18 @@ impl Deck {
             .map_or(Path::new(""), PathBuf::as_path)
     }
     pub fn agent_model(&self) -> &str {
+        if let Some(i) = self.selected
+            && let Some(next) = &self.data.chats[i].live.next_model
+        {
+            return &next.model;
+        }
         if !self.data.model.is_empty() {
             return &self.data.model;
         }
         if let Some(i) = self.selected
             && let Some(turn) = self.data.chats[i].turns.last()
         {
-            return &turn.model;
+            return turn.resume_model.as_deref().unwrap_or(&turn.model);
         }
         self.agent_default_model()
     }

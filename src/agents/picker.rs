@@ -1217,7 +1217,41 @@ impl Deck {
         Err("jc_choose_route")
     }
 
+    pub(crate) fn revert_next_model(&mut self) {
+        if let Some(i) = self.selected
+            && let Some(next) = self.data.chats[i].live.next_model.take()
+        {
+            self.effort = next.prior_effort;
+        }
+    }
+    pub(crate) fn choose_next_model(&mut self, model: String) {
+        let Some(i) = self.selected else { return };
+        let c = &self.data.chats[i];
+        if !matches!(c.agent, Agent::Codex | Agent::Claude)
+            || !valid_model(&model)
+            || c.live.run.is_some()
+            || c.live.flow.editing()
+            || !c.live.flow.queue.is_empty()
+            || c.turns.last().is_none_or(|t| t.error.is_empty())
+            || self.quota_waiting(c).is_some()
+            || self.agent_model() == model
+        {
+            return;
+        }
+        self.revert_next_model();
+        if self.agent_model() == model {
+            return;
+        }
+        self.data.chats[i].live.next_model = Some(crate::state::NextModel {
+            model,
+            previous: self.agent_model().to_owned(),
+            effort: None,
+            prior_effort: self.effort,
+        });
+        self.effort = None;
+    }
     pub(super) fn choose_agent_model(&mut self, model: String, provider: String) {
+        self.revert_next_model();
         if !valid_model(&model)
             || (model == self.agent_model() && provider == self.jcode_selected_provider())
         {
@@ -1251,13 +1285,19 @@ impl Deck {
         self.set_effort(None);
     }
     pub(crate) fn picker_menu(&mut self, ui: &mut Ui<'_>, trigger: &cpui::Response) {
+        self.picker_options(ui, trigger, false);
+    }
+    pub(crate) fn picker_options(&mut self, ui: &mut Ui<'_>, trigger: &cpui::Response, once: bool) {
         let l = self.data.lang;
         let agent = self.agent();
         let current = self.picker_name().to_string();
         let current_provider = self.jcode_selected_provider().to_owned();
         let mut choice = None;
         let original = if let Some(i) = self.selected {
-            self.data.chats[i].turns.last().map_or("", |t| &t.model)
+            self.data.chats[i]
+                .turns
+                .last()
+                .map_or("", |t| t.resume_model.as_deref().unwrap_or(&t.model))
         } else {
             self.agent_default_model()
         }
@@ -1284,6 +1324,12 @@ impl Deck {
                 let session_catalog = agent == Agent::Acp;
                 let picker = &mut self.agents.picker;
                 ui.column().w_fill().gap(5).children(|ui| {
+                    if once {
+                        ui.text(l.t("relay_pick_once"))
+                            .text_size(12)
+                            .w_fill()
+                            .muted();
+                    }
                     ui.row().w_fill().gap(4).children(|ui| {
                         ui.text_input(&mut picker.filter)
                             .placeholder(l.t("jc_search"))
@@ -1428,7 +1474,11 @@ impl Deck {
                 });
             });
         if let Some((model, provider)) = choice {
-            self.choose_agent_model(model, provider);
+            if once {
+                self.choose_next_model(model)
+            } else {
+                self.choose_agent_model(model, provider);
+            }
             ui.request_repaint();
         }
     }

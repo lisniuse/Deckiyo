@@ -6,6 +6,8 @@ pub(crate) struct RecoveryCard {
     compact: bool,
     waiting: bool,
     eligible: bool,
+    can_pick_once: bool,
+    one_message: Option<String>,
     action: Option<Action>,
     model: Option<cpui::Response>,
 }
@@ -21,6 +23,7 @@ enum Action {
     Output,
     Wait,
     Cancel,
+    Revert,
 }
 impl Action {
     fn label(self) -> &'static str {
@@ -34,6 +37,7 @@ impl Action {
             Self::Output => "output_group",
             Self::Wait => "relay_wait",
             Self::Cancel => "relay_cancel_wait",
+            Self::Revert => "relay_revert_model",
         }
     }
 }
@@ -51,6 +55,11 @@ impl RecoveryCard {
         Self {
             compact: saved && app.caps().compact == Support::Native,
             waiting: app.quota_waiting(c).is_some(),
+            one_message: c.live.next_model.as_ref().map(|m| m.model.clone()),
+            can_pick_once: matches!(c.agent, Agent::Claude | Agent::Codex)
+                && Failure::get(t) == Failure::Quota
+                && !c.live.flow.editing()
+                && c.live.flow.queue.is_empty(),
             eligible: saved
                 && app.data.allow_quota_wait
                 && !c.external
@@ -128,8 +137,19 @@ impl RecoveryCard {
                 self.button(ui, Cancel, l, false);
                 return;
             }
+            if let Some(model) = &self.one_message {
+                let text = l.t("relay_next_model").replace("{model}", model);
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(&text)
+                        .text_size(13)
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&text);
+                    self.button(ui, Revert, l, false);
+                });
+            }
             let first = match cause {
-                Failure::Quota if ready && self.eligible => Wait,
+                Failure::Quota if ready && self.eligible && self.one_message.is_none() => Wait,
                 Failure::Context | Failure::Compaction if self.compact => Compact,
                 Failure::Context | Failure::Compaction => Restart,
                 Failure::Auth | Failure::Billing => Providers,
@@ -181,7 +201,7 @@ impl RecoveryCard {
             if app.agent().native() {
                 app.model_menu(ui, &trigger);
             } else {
-                app.picker_menu(ui, &trigger);
+                app.picker_options(ui, &trigger, self.can_pick_once);
             }
         }
         match self.action {
@@ -191,6 +211,7 @@ impl RecoveryCard {
             Some(Action::Restart) => app.open_handoff(ui, live, true),
             Some(Action::Wait) => app.request_quota_wait(ui, i),
             Some(Action::Cancel) => app.cancel_quota_wait(i),
+            Some(Action::Revert) => app.revert_next_model(),
             Some(Action::Compact) => {
                 app.open_desk(ui, Page::Context);
                 app.studio.settings.confirm = true;

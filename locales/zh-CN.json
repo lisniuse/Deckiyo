@@ -1497,5 +1497,8 @@
   "worker_partial_tokens": "子任务已报告小计 · 部分用量缺失",
   "worker_cache_read": "缓存读取",
   "worker_cache_write": "缓存写入",
-  "worker_includes": "（含{cache}）"
+  "worker_includes": "（含{cache}）",
+  "relay_pick_once": "仅为下一条消息切换模型。发送后会恢复原模型和思考强度。",
+  "relay_revert_model": "取消切换",
+  "relay_next_model": "仅下一条消息 · {model}"
 }

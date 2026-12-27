@@ -350,6 +350,7 @@ impl Deck {
         };
         if (c.agent.native() && item.opts.native_route != self.routes.active)
             || c.live.flow.failed.is_some()
+            || c.live.next_model.is_some()
             || c.live.flow.queue_edit.is_some()
             || self.provider_switch(i, &item.opts.model)
             || self.binding_at(c.agent, route, &c.cwd) != item.opts.provider

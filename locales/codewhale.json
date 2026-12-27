@@ -447,6 +447,13 @@
   "",
   ""
  ],
+ "agent_view_on_start": [
+  "history",
+  "启动时打开智能体视图",
+  "Open Agent View on startup",
+  "启动 CodeWhale 时显示智能体列表。此设置只影响 CLI。",
+  "Show the agent list when CodeWhale starts. This setting applies to the CLI."
+ ],
  "max_input_history": [
   "history",
   "输入历史上限",

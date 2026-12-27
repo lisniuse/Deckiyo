@@ -1267,7 +1267,7 @@
   "cli_auto_confirm": "允许自动更新此位置的 {agent} 吗？",
   "cli_install_confirm": "将 {agent} 更新至 v{version} 吗？",
   "cli_npm_confirm": "这将更新共享的 npm 包，并可能执行其安装脚本。请先关闭其他使用此 CLI 的程序。",
-  "cli_native_confirm": "这将运行该程序自带的更新工具。请先关闭其他使用此 CLI 的程序。",
+  "cli_native_confirm": "内置更新工具将决定最终版本，可能与显示的版本不同。请先关闭其他使用此 CLI 的程序。",
   "cli_confirm": "确认更新",
   "cli_major": "检测到新的主版本。请查看发布说明后手动升级。",
   "cli_changed": "安装位置或版本已变化，请重新检查后再更新。",

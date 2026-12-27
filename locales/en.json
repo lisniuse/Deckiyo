@@ -1267,7 +1267,7 @@
   "cli_auto_confirm": "Allow automatic updates for {agent} at this location?",
   "cli_install_confirm": "Update {agent} to v{version}?",
   "cli_npm_confirm": "This updates the shared npm package and may run its installation scripts. Close other copies first.",
-  "cli_native_confirm": "This runs the vendor updater for this installation. Close other copies first.",
+  "cli_native_confirm": "The vendor updater selects the final version, which may differ from the version shown. Close other copies first.",
   "cli_confirm": "Confirm update",
   "cli_major": "A new major version is available. Review the release notes and install it manually.",
   "cli_changed": "The installation or version changed. Check again before updating.",

@@ -64,6 +64,17 @@ impl Npm {
         let shim = cfg!(windows)
             && a == Agent::Pi
             && installed.file_name()?.eq_ignore_ascii_case("pi.cmd");
+        let entry = installed.file_name()?.to_str()?.to_ascii_lowercase();
+        let names: &[&str] = match a {
+            Agent::Codex => &["codex", "codex.js", "codex.exe"],
+            Agent::Claude => &["claude", "cli.js", "claude.exe"],
+            Agent::Pi => &["pi", "cli.js", "pi.cmd"],
+            Agent::OpenCode => &["opencode", "opencode2", "opencode.exe", "opencode.js"],
+            _ => return None,
+        };
+        if !names.contains(&entry.as_str()) {
+            return None;
+        }
         let windows = cfg!(windows);
         let modules = if shim {
             installed.parent()?.join("node_modules")
@@ -270,14 +281,18 @@ pub(super) fn detect(a: Agent, exe: &Path) -> Origin {
     manual
 }
 
-pub(in crate::agents) fn stable(a: Agent, path: &Path) -> Option<Version> {
+pub(in crate::agents) fn stable(
+    a: Agent,
+    path: &Path,
+    local: impl FnOnce() -> Option<Version>,
+) -> Option<Version> {
     let package = if let Origin::Npm(npm) = detect(a, path) {
         npm.package
     } else if a == Agent::OpenCode {
         if !a.valid_path(path) {
             return releases::stable(a);
         }
-        if releases::installed(a, path)?.major >= 2 {
+        if local()?.major >= 2 {
             "@opencode/cli"
         } else {
             "opencode-ai"

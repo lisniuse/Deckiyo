@@ -449,6 +449,33 @@ pub fn bubble(
     if let Some(h) = mark.filter(|h| h.field == crate::find::Field::Prompt) {
         h.show(ui, text, 0, style.size);
     } else if turn.attachments.is_empty() {
+        if turn.trace.transfer {
+            let open = ui.local_mut("show-handoff", || false, |v| *v);
+            if ui
+                .button(l.t("relay_open"))
+                .small()
+                .ghost()
+                .icon(if open {
+                    I::ChevronDown
+                } else {
+                    I::ChevronRight
+                })
+                .clicked()
+            {
+                ui.local_mut("show-handoff", || false, |v| *v = !open);
+                ui.request_repaint();
+            }
+            if !open {
+                ui.text(crate::state::short(
+                    turn.prompt.lines().next().unwrap_or(""),
+                    120,
+                ))
+                .font(crate::fonts::CHAT)
+                .text_size(style.size)
+                .selectable();
+                return;
+            }
+        }
         ui.text(display(&turn.prompt))
             .font(crate::fonts::CHAT)
             .text_size(style.size)

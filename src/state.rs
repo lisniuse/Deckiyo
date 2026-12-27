@@ -179,6 +179,8 @@ pub struct Store {
     pub schedule_read: std::collections::BTreeMap<String, String>,
     pub task_sessions: std::collections::BTreeSet<String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) quota_waits: std::collections::BTreeMap<String, crate::studio::QuotaWait>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub session_efforts: std::collections::BTreeMap<String, crate::effort::Effort>,
     pub pinned_sessions: std::collections::BTreeSet<String>,
     pub pinned_folders: std::collections::BTreeSet<String>,
@@ -276,6 +278,7 @@ impl Default for Store {
             hidden: Vec::new(),
             schedule_read: Default::default(),
             task_sessions: Default::default(),
+            quota_waits: Default::default(),
             session_efforts: Default::default(),
             pinned_sessions: Default::default(),
             pinned_folders: Default::default(),
@@ -1039,6 +1042,9 @@ impl Deck {
                 turns: Vec::new(),
             }
         };
+        if let Some(id) = &chat.session {
+            self.data.quota_waits.remove(id);
+        }
         chat.stamp = crate::history::now();
         if !agent.native() {
             chat.provider = jcode_provider

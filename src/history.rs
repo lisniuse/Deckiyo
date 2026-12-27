@@ -921,6 +921,7 @@ struct TreeEvent {
     split: Option<(usize, bool)>,
     close: bool,
     pick: Option<usize>,
+    handoff: Option<u64>,
     action: Option<HistoryAction>,
     pin_chat: Option<usize>,
     pin_folder: Option<String>,
@@ -1131,6 +1132,14 @@ impl Deck {
                 }
                 if selected && ui.menu_item(l.t("pane_close")).icon(I::Close).clicked() {
                     event.close = true;
+                }
+                if ui
+                    .menu_item(l.t("relay_title"))
+                    .icon(I::ArrowRight)
+                    .disabled(busy || chat.turns.is_empty())
+                    .clicked()
+                {
+                    event.handoff = Some(chat.live.id);
                 }
                 if ui
                     .menu_item(l.t("rename_chat"))
@@ -1528,6 +1537,8 @@ impl Deck {
             self.split_with(i, stacked);
         } else if event.close {
             self.close_current();
+        } else if let Some(id) = event.handoff {
+            self.open_handoff(ui, id, false);
         } else if let Some(action) = event.action {
             self.begin_history_action(ui, action);
         } else if let Some(i) = event.pick {
@@ -1643,6 +1654,7 @@ impl Deck {
                 self.data.agents.session_models.remove(sid);
                 self.data.agents.session_providers.remove(sid);
                 self.data.agents.session_origins.remove(sid);
+                self.data.quota_waits.remove(sid);
                 self.titles.remove(sid);
                 self.data.withdrawn.remove(sid);
                 if !self.data.hidden.contains(sid) {

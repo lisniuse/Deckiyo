@@ -352,6 +352,7 @@ impl Deck {
                         .truncate()
                         .w_fill()
                         .muted();
+                    self.handoff_header(ui, i);
                     if self.data.chats[i].agent.native()
                         && let Some(id) = &self.data.chats[i].session
                         && self.current_run().is_none()
@@ -462,6 +463,8 @@ impl Deck {
         self.search_dialog(ui);
         self.permission_dialogs(ui);
         self.origin_dialog(ui);
+        self.handoff_dialog(ui);
+        self.quota_dialog(ui);
         self.history_dialogs(ui);
         self.rewind_dialog(ui);
         self.desk_dialog(ui);
@@ -723,6 +726,7 @@ impl App for Deck {
     fn update(&mut self, app: &mut cpui::AppControl<'_>) {
         self.desktop_update(app);
         self.tick_local_tasks(app.waker());
+        self.tick_quota_waits(app.waker());
     }
     fn close_requested(&mut self, window: cpui::Window) -> bool {
         window != cpui::Window::MAIN || self.request_window_close()

@@ -60,7 +60,12 @@ pub(crate) fn click_named(ctx: &mut Context, canvas: &mut Offscreen, app: &mut D
         &[Role::Button, Role::CheckBox, Role::Switch],
     );
 }
-fn click_menu_item(ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck, key: &'static str) {
+pub(crate) fn click_menu_item(
+    ctx: &mut Context,
+    canvas: &mut Offscreen,
+    app: &mut Deck,
+    key: &'static str,
+) {
     click_role(
         ctx,
         canvas,
@@ -1380,7 +1385,7 @@ fn recent_menus() {
     }
     preview(&canvas, "chathover");
     assert_eq!(folder_hover, canvas.snapshot().pixels[476 * 1180 + 290]);
-    click(&mut ctx, &mut canvas, &mut app, 190., 476.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "rename_chat");
     preview(&canvas, "rename");
     assert!(matches!(
         app.history_action,
@@ -1397,7 +1402,7 @@ fn recent_menus() {
     app.switch(Some(2));
     app.draft = "保留我的草稿".into();
     secondary_click(&mut ctx, &mut canvas, &mut app, 125., 425.);
-    click(&mut ctx, &mut canvas, &mut app, 186., 511.);
+    click_menu_item(&mut ctx, &mut canvas, &mut app, "delete_now");
     preview(&canvas, "confirmchat");
     assert!(matches!(
         app.history_action,

@@ -121,6 +121,9 @@ impl Deck {
         {
             return false;
         }
+        if let Some(id) = &target.session {
+            self.data.quota_waits.remove(id);
+        }
         if !log.scope.chat() {
             // CodeWhale always creates a branch with patch-undo. Keep its
             // source active and hide only the verified, unused new branch.

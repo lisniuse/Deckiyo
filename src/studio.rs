@@ -3,6 +3,8 @@ pub(crate) mod inbox;
 mod monitor;
 pub(crate) mod parts;
 mod queue;
+mod relay;
+pub(crate) use relay::{Failure, QuotaChange, QuotaWait, RecoveryCard};
 mod review;
 mod team;
 #[cfg(test)]
@@ -43,9 +45,15 @@ pub(crate) struct Trace {
     pub(crate) plan: Vec<(String, u8)>,
     servers: Vec<(String, String)>,
     quota: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    blocked: BTreeMap<String, Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<Failure>,
     pub(crate) steers: Vec<String>,
     children: BTreeMap<String, Vec<String>>,
     parent: Option<Link>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) transfer: bool,
     tag: String,
     previous: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -99,7 +107,8 @@ pub(crate) enum Signal {
     Window(Option<u64>, Option<u64>, bool),
     Cost(f64),
     Servers(Vec<(String, String)>),
-    Quota(Vec<String>),
+    Quota(Vec<String>, QuotaChange),
+    Failure(Failure),
     Child(String, String),
 }
 impl Signal {
@@ -206,7 +215,7 @@ impl Signal {
                 reset.as_deref().unwrap_or("—")
             ));
         }
-        Self::Quota(rows)
+        Self::Quota(rows, QuotaChange::read(info))
     }
 }
 #[derive(Default)]
@@ -261,7 +270,9 @@ impl Flow {
                 }
             }
             Signal::Servers(rows) => x.servers = rows,
-            Signal::Quota(rows) => {
+            Signal::Failure(f) => x.failure = Some(f),
+            Signal::Quota(rows, change) => {
+                change.apply(x);
                 if !rows.is_empty() {
                     x.quota = rows
                 }
@@ -320,6 +331,9 @@ pub(crate) struct Studio {
     paths: Vec<PathBuf>,
     reviews: review::Review,
     team: team::Team,
+    handoff: Option<relay::Handoff>,
+    quota_confirm: Option<(u64, QuotaWait)>,
+    quota_wake: Option<Instant>,
     stats: usize,
     inbox: inbox::Filters,
     settings: monitor::Metrics,

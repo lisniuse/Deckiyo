@@ -1164,6 +1164,7 @@ impl Deck {
             && let Some(id) = &self.data.chats[i].session
             && !self.workspaces.temporary(&self.data.chats[i].cwd)
         {
+            self.data.quota_waits.remove(id);
             self.data.agents.session_models.insert(id.clone(), model);
             if self.data.chats[i].agent == Agent::Jcode {
                 self.data

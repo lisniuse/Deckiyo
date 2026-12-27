@@ -459,9 +459,30 @@ fn field<'a>(v: &'a Value, names: &[&str]) -> Option<&'a str> {
 // Replay a replacement only when the same original text can be identified.
 // A fuzzy match or partial tool payload cannot justify a later overwrite.
 fn edit(input: &Value, old: &str) -> Result<String> {
-    let find = field(input, &["old_string", "oldString", "old_text", "search"]).ok_or(CONFLICT)?;
-    let replace =
-        field(input, &["new_string", "newString", "new_text", "replace"]).ok_or(CONFLICT)?;
+    let find = field(
+        input,
+        &[
+            "search",
+            "old_string",
+            "oldString",
+            "old_str",
+            "oldText",
+            "old_text",
+        ],
+    )
+    .ok_or(CONFLICT)?;
+    let replace = field(
+        input,
+        &[
+            "replace",
+            "new_string",
+            "newString",
+            "new_str",
+            "newText",
+            "new_text",
+        ],
+    )
+    .ok_or(CONFLICT)?;
     if find.is_empty() {
         return Err(CONFLICT);
     }

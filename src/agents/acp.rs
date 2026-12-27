@@ -113,6 +113,7 @@ impl Capabilities {
 
 #[derive(Default)]
 pub(super) struct Acp {
+    children: Option<Box<children::Tracker>>,
     caps: Capabilities,
     session: String,
     tools: BTreeMap<String, String>,
@@ -306,6 +307,9 @@ impl Acp {
     }
 }
 impl Protocol for Acp {
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        self.children.as_deref_mut()
+    }
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         if c.launch.agent.builtin_acp() {
             builtin_acp::configure(cmd, c.launch.agent, c.mode());
@@ -334,6 +338,11 @@ impl Protocol for Acp {
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let p = &v["params"];
         let result = &v["result"];
+        if ch.ready
+            && let Some(children) = &mut self.children
+        {
+            children.opencode(&ch.cx, &self.session, v);
+        }
         if !s(v, "method").is_empty() {
             if ch.cx.launch.agent.builtin_acp()
                 && ch.cx.launch.profile.diagnostic
@@ -406,6 +415,11 @@ impl Protocol for Acp {
                 }
                 if !ch.cx.launch.images.is_empty() && caps["promptCapabilities"]["image"] != true {
                     return Err(ch.cx.lang().t("agent_no_image").into());
+                }
+                if ch.cx.launch.agent == Agent::OpenCode
+                    && caps["sessionCapabilities"]["close"].is_object()
+                {
+                    self.children = Some(Box::default());
                 }
                 self.caps.load_session = Some(caps["loadSession"] == true);
                 let mut params = json!({"cwd":ch.cx.req.cwd,"mcpServers":ch.cx.acp_servers()});

@@ -126,6 +126,36 @@ fn create(root: &Path, base: &Path, name: &str) -> Result<PathBuf, &'static str>
     )?;
     Ok(path)
 }
+// A fresh index forces a content check even with stale stat caches or hidden paths.
+fn verify_content(path: &Path, id: &str, remove: bool) -> Result<(), &'static str> {
+    let uncertain = "tree_check_failed";
+    let dir = tempfile::tempdir().map_err(|_| uncertain)?;
+    let temp = dir.path().join("index");
+    let run =
+        |args: &[&str]| review::git_with_index(path, args, Some(&temp)).map_err(|_| uncertain);
+    run(&["read-tree", id])?;
+    if remove
+        && run(&["ls-files", "--format=%(objectmode)", "-z"])?
+            .split(|c| *c == 0)
+            .any(|row| row == b"160000")
+    {
+        return Err("tree_has_submodule");
+    }
+    let mut args = vec![
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--ignore-submodules=none",
+        "--untracked-files=all",
+    ];
+    if remove {
+        args.push("--ignored");
+    }
+    if !run(&args)?.is_empty() {
+        return Err("tree_hidden_edit");
+    }
+    Ok(())
+}
 fn change(
     cwd: &Path,
     profile: &Path,
@@ -146,12 +176,45 @@ fn change(
         || !head.bytes().all(|b| b.is_ascii_hexdigit())
         || head.len() < 40
         || same_dir(path, cwd)
-        || !git(path, &["status", "--porcelain", "--ignored"])?.is_empty()
+        || !git(
+            path,
+            &[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--ignore-submodules=none",
+                "--untracked-files=all",
+            ],
+        )?
+        .is_empty()
     {
         return Err(mismatch);
     }
     if remove {
         git(cwd, &["merge-base", "--is-ancestor", head, "HEAD"]).map_err(|_| mismatch)?;
+        verify_content(path, head, true)?;
+        // Recheck ownership, checkout and branch after the potentially slow content scan.
+        if !managed_dir(path, profile)
+            || !trees(cwd)?
+                .iter()
+                .any(|t| t.branch == tree.branch && t.head == head && same_dir(&t.path, path))
+            || git(path, &["rev-parse", "--show-prefix"])?
+                .iter()
+                .any(|b| !b.is_ascii_whitespace())
+            || !git(
+                path,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    "--ignore-submodules=none",
+                    "--untracked-files=all",
+                ],
+            )?
+            .is_empty()
+        {
+            return Err(mismatch);
+        }
         git(
             cwd,
             &["worktree", "remove", "--", path.to_str().ok_or(mismatch)?],
@@ -160,7 +223,18 @@ fn change(
         if !git(cwd, &["status", "--porcelain"])?.is_empty() {
             return Err(mismatch);
         }
-        git(cwd, &["merge", "--ff-only", "--no-edit", head])?;
+        verify_content(cwd, "HEAD", false)?;
+        verify_content(path, head, false)?;
+        git(
+            cwd,
+            &[
+                "merge",
+                "--ff-only",
+                "--no-overwrite-ignore",
+                "--no-edit",
+                head,
+            ],
+        )?;
     }
     tree_status(cwd, profile)
 }
@@ -752,6 +826,25 @@ fn worktree_create_review_merge_clean_and_remove() {
             .head
     };
     let old = get_head();
+    let fake = git(&root, &["rev-parse", "HEAD"]).unwrap();
+    let id = std::str::from_utf8(&fake).unwrap().trim();
+    git(
+        &branch,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{id},vendor"),
+        ],
+    )
+    .unwrap();
+    let index = git(&branch, &["write-tree"]).unwrap();
+    let tree = std::str::from_utf8(&index).unwrap().trim();
+    assert_eq!(
+        verify_content(&branch, tree, true),
+        Err("tree_has_submodule")
+    );
+    git(&branch, &["update-index", "--force-remove", "vendor"]).unwrap();
     let registered = tree_status(&root, &base).unwrap();
     assert_eq!(registered.iter().filter(|t| t.here).count(), 1);
     assert_eq!(registered.iter().filter(|t| t.managed).count(), 1);
@@ -764,6 +857,28 @@ fn worktree_create_review_merge_clean_and_remove() {
             .iter()
             .all(|t| t.changes == Some(0))
     );
+    for (flag, clear) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        git(&branch, &["update-index", flag, "--", "demo.txt"]).unwrap();
+        fs::write(branch.join("demo.txt"), "other\n").unwrap();
+        assert!(
+            git(&branch, &["status", "--porcelain", "--ignored"])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            change(&root, &base, listed, &old, true).err(),
+            Some("tree_hidden_edit")
+        );
+        assert_eq!(
+            fs::read_to_string(branch.join("demo.txt")).unwrap(),
+            "other\n"
+        );
+        git(&branch, &["update-index", clear, "--", "demo.txt"]).unwrap();
+        fs::write(branch.join("demo.txt"), "first\n").unwrap();
+    }
     fs::write(branch.join("demo.txt"), "second\n").unwrap();
     assert_eq!(
         fs::read_to_string(root.join("demo.txt")).unwrap(),

@@ -2,6 +2,13 @@ use super::*;
 use std::io::Read;
 use std::process::Stdio;
 pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
+    git_with_index(cwd, args, None)
+}
+pub(super) fn git_with_index(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+) -> Result<Vec<u8>, &'static str> {
     let err = "desk_git_error";
     let mut cmd = crate::engine::command(Path::new("git"));
     cmd.current_dir(cwd)
@@ -17,6 +24,18 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
         "GIT_EXTERNAL_DIFF",
     ] {
         cmd.env_remove(key);
+    }
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index).args([
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.ignorestat=false",
+            "-c",
+            "index.sparse=false",
+        ]);
     }
     cmd.args([
         "-c",
@@ -36,8 +55,10 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
     let mut pipe = child.stdout.take().ok_or(err)?;
     let reader = thread::spawn(move || {
         let mut data = vec![];
-        let _ = (&mut pipe).take(4 * 1024 * 1024 + 1).read_to_end(&mut data);
-        data
+        (&mut pipe)
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut data)
+            .map(|_| data)
     });
     let start = Instant::now();
     let success = loop {
@@ -51,7 +72,7 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
         }
         thread::sleep(Duration::from_millis(12));
     };
-    let bytes = reader.join().map_err(|_| err)?;
+    let bytes = reader.join().map_err(|_| err)?.map_err(|_| err)?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("desk_big");
     }

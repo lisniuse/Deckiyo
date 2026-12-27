@@ -1243,5 +1243,8 @@
   "acp_history_loading": "正在加载 {agent} 的会话记录…",
   "acp_history_error": "未能读取 {agent} 会话，请检查程序路径、登录状态和项目目录后刷新。",
   "builtin_plan": "使用 CLI 的计划模式，工具访问范围由后端控制。",
-  "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。"
+  "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。",
+  "tree_check_failed": "无法核实全部文件，已保留工作树。",
+  "tree_has_submodule": "此工作树包含子模块。请先检查子模块的本地修改，确认安全后再手动移除工作树。",
+  "tree_hidden_edit": "重新与 HEAD 比较时发现本地文件或隐藏修改，已保留工作树。"
 }

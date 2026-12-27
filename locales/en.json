@@ -1243,5 +1243,8 @@
   "acp_history_loading": "Loading {agent} chat history…",
   "acp_history_error": "Could not read {agent} history. Check the CLI path, sign-in and project directory, then refresh.",
   "builtin_plan": "Use the CLI plan mode. The CLI controls which tools can run.",
-  "opencode_build": "Use the CLI build mode and respond to its permission prompts."
+  "opencode_build": "Use the CLI build mode and respond to its permission prompts.",
+  "tree_check_failed": "Could not verify all files. The worktree was kept.",
+  "tree_has_submodule": "This worktree contains submodules. Inspect their changes and remove the worktree manually when safe.",
+  "tree_hidden_edit": "A fresh comparison with HEAD found local files or hidden changes. The worktree was kept."
 }

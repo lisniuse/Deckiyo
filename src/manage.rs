@@ -62,7 +62,7 @@ pub struct Center {
     pub(crate) loaded_runs: std::collections::HashMap<String, String>,
     run_anchors: std::collections::HashMap<String, (usize, String)>,
     run_task: Option<V>,
-    opening: Option<Receiver<Result<delivery::Loaded, String>>>,
+    opening: Option<delivery::Opening>,
     runtime: Option<Server>,
     watcher: Option<Watch>,
     inbox: approvals::Inbox,

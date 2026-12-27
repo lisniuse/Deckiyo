@@ -24,6 +24,9 @@ pub(super) trait Protocol {
     fn recover_rpc_error(&mut self, _: &Context<'_>, _: u64, _: &str) -> bool {
         false
     }
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        None
+    }
     fn cancel(&self) -> Option<V>;
 }
 
@@ -314,8 +317,20 @@ impl Channel<'_> {
                         .replace("{seconds}", &timeout.to_string()));
                 }
                 ch.stdin.check(Duration::from_secs(timeout), ch.cx.lang())?;
+                if let Some(tracker) = protocol.children() {
+                    tracker.expire(&ch.cx);
+                }
                 while let Ok(reply) = ch.cx.input.try_recv() {
-                    if let Reply::Steer(text) = reply {
+                    if let Reply::StopChild(ticket) = reply {
+                        if !ch.ready
+                            || !protocol
+                                .children()
+                                .is_some_and(|t| t.request(&mut ch, ticket))
+                        {
+                            ch.cx
+                                .emit(Event::ChildControl(children::Change::Refused(ticket)));
+                        }
+                    } else if let Reply::Steer(text) = reply {
                         if !ch.ready || !ch.requests.is_empty() || !protocol.steer(&mut ch, text) {
                             ch.cx.emit(crate::studio::Signal::Steered(false).event());
                         }
@@ -411,6 +426,7 @@ impl Channel<'_> {
 
 #[cfg(test)]
 mod tests {
+    mod children_tests;
     use super::*;
     use std::sync::{Arc, Mutex};
 

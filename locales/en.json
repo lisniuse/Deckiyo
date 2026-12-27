@@ -1302,5 +1302,6 @@
   "relay_suggest_step": "Check what remains for {step} and how to verify it.",
   "relay_suggest_delivery": "Compare the delivered files with the original request and list any gaps.",
   "relay_suggest_review": "Review this change for regressions and missing tests.",
-  "relay_suggest_example": "Show a minimal example and a test for an edge case."
+  "relay_suggest_example": "Show a minimal example and a test for an edge case.",
+  "child_stop_failed": "The agent did not confirm this stop. Check the child task before trying again."
 }

@@ -8,6 +8,7 @@ use std::{collections::HashSet, process::Command};
 
 #[derive(Default)]
 pub(super) struct Codex {
+    children: children::Tracker,
     thread: String,
     turn: String,
     streamed: HashSet<String>,
@@ -15,6 +16,9 @@ pub(super) struct Codex {
 }
 
 impl Protocol for Codex {
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        Some(&mut self.children)
+    }
     fn configure(&self, _: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         cmd.args(["app-server", "--listen", "stdio://"]);
         Ok(())
@@ -26,6 +30,7 @@ impl Protocol for Codex {
         !self.turn.is_empty() && ch.rpc(61,"turn/steer",json!({"threadId":self.thread,"expectedTurnId":self.turn,"input":[{"type":"text","text":text,"text_elements":[]}]})).is_ok()
     }
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
+        self.children.codex(ch, v, &self.thread, &self.turn);
         let p = &v["params"];
         let c = &ch.cx;
         let method = s(v, "method");

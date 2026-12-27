@@ -1302,5 +1302,6 @@
   "relay_suggest_step": "核对「{step}」的剩余工作和验证方式。",
   "relay_suggest_delivery": "对照原始需求检查交付物，并列出遗漏项。",
   "relay_suggest_review": "检查本轮修改是否引入回归，以及还缺哪些测试。",
-  "relay_suggest_example": "给这段代码补一个最小示例和一个边界测试。"
+  "relay_suggest_example": "给这段代码补一个最小示例和一个边界测试。",
+  "child_stop_failed": "后端未确认停止，请核对子任务状态后再试。"
 }

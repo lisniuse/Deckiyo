@@ -243,6 +243,23 @@ impl Turn<'_> {
         let l = self.lang;
         let mut calls = Calls::default();
         let mut out = Output::default();
+        let mut children = None;
+        let observe = |item: &Value, watch: &mut Option<crate::agents::children::whale::Watch>| {
+            if !stop.load(Ordering::Acquire) && crate::agents::children::whale::observed(item) {
+                if let Some(current) = watch {
+                    current.refresh();
+                    return;
+                }
+                *watch = Some(crate::agents::children::whale::Watch::start(
+                    self.api,
+                    self.req,
+                    &self.thread,
+                    &self.id,
+                    self.tx,
+                    self.wake,
+                ));
+            }
+        };
         let mut interrupted = false;
         let mut failures = 0;
         let mut canceled_at = None;
@@ -257,6 +274,7 @@ impl Turn<'_> {
                 .filter(|i| i["turn_id"] == self.id)
             {
                 out.item(self.tx, item, l);
+                observe(item, &mut children);
             }
             if matches!(
                 field(turn, "status"),
@@ -274,6 +292,7 @@ impl Turn<'_> {
             let started = std::time::Instant::now();
             loop {
                 if stop.load(Ordering::Acquire) && !interrupted {
+                    children.take();
                     self.interrupt()?;
                     interrupted = true;
                     canceled_at = Some(std::time::Instant::now());
@@ -282,6 +301,14 @@ impl Turn<'_> {
                     return Err(l.t("interrupted").into());
                 }
                 if !interrupted && let Ok(reply) = input.try_recv() {
+                    if let Reply::StopChild(ticket) = reply {
+                        if !children.as_ref().is_some_and(|watch| watch.cancel(ticket)) {
+                            let _ = self.tx.send(Event::ChildControl(
+                                crate::agents::children::Change::Refused(ticket),
+                            ));
+                        }
+                        continue;
+                    }
                     if let Reply::Steer(text) = reply {
                         let ok = pending.is_empty()
                             && self
@@ -300,7 +327,7 @@ impl Turn<'_> {
                         continue;
                     };
                     match reply {
-                        Reply::Steer(_) => unreachable!(),
+                        Reply::Steer(_) | Reply::StopChild(_) => unreachable!(),
                         Reply::Answers { id, body } => {
                             let path = format!(
                                 "user-input/{}/{}",
@@ -352,7 +379,10 @@ impl Turn<'_> {
                         true,
                     ),
                     "item.started" | "item.completed" | "item.failed" | "item.interrupted"
-                    | "item.canceled" | "item.cancelled" => out.item(self.tx, &p["item"], l),
+                    | "item.canceled" | "item.cancelled" => {
+                        out.item(self.tx, &p["item"], l);
+                        observe(&p["item"], &mut children);
+                    }
                     "user_input.required"
                     | "user_input.answered"
                     | "user_input.canceled"

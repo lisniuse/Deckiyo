@@ -8,6 +8,7 @@ use std::process::Command;
 
 #[derive(Default)]
 pub(super) struct Claude {
+    children: children::Tracker,
     text: bool,
     thought: bool,
     answered: bool,
@@ -25,6 +26,9 @@ impl Claude {
     }
 }
 impl Protocol for Claude {
+    fn children(&mut self) -> Option<&mut children::Tracker> {
+        Some(&mut self.children)
+    }
     fn configure(&self, c: &Context<'_>, cmd: &mut Command) -> Result<(), String> {
         cmd.args([
             "-p",
@@ -80,6 +84,7 @@ impl Protocol for Claude {
     }
     fn read(&mut self, ch: &mut Channel<'_>, v: &V) -> Result<(), String> {
         let c = &ch.cx;
+        self.children.claude(c, v);
         let msg = &v["message"];
         use crate::studio::Signal;
         if let Some(id) = v["parent_tool_use_id"].as_str()

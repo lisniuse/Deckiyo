@@ -25,7 +25,8 @@ fn approval(app: &Deck, i: usize) -> Result<QuotaWait, &'static str> {
     let id = c.session.as_ref().ok_or(invalid)?;
     let at = t.trace.reset_time().ok_or(invalid)?;
     let flow = &c.live.flow;
-    if app.file.is_none()
+    if !app.data.allow_quota_wait
+        || app.file.is_none()
         || app.desktop.exiting
         || c.external
         || c.live.run.is_some()
@@ -105,7 +106,24 @@ fn approval(app: &Deck, i: usize) -> Result<QuotaWait, &'static str> {
 }
 
 impl Deck {
+    pub(crate) fn set_quota_wait_enabled(&mut self, enabled: bool) {
+        if self.data.allow_quota_wait == enabled {
+            return;
+        }
+        self.data.allow_quota_wait = enabled;
+        // A queued approval is a one-shot grant. Never resurrect it when re-enabling.
+        self.data.quota_waits.clear();
+        self.studio.quota_confirm = None;
+        self.studio.quota_wake = None;
+        if !self.save_preferences() && enabled {
+            self.data.allow_quota_wait = false;
+        }
+    }
+
     pub(crate) fn quota_waiting(&self, chat: &Chat) -> Option<i64> {
+        if !self.data.allow_quota_wait {
+            return None;
+        }
         self.data
             .quota_waits
             .get(chat.session.as_ref()?)
@@ -169,8 +187,14 @@ impl Deck {
             return Err("relay_wait_changed");
         }
         let session = self.data.chats[i].session.clone().unwrap();
-        self.data.quota_waits.insert(session.clone(), request);
+        // Persist the transcript before granting permission. A failed write of
+        // history.json must never leave an approval behind in config.json.
+        self.data.quota_waits.remove(&session);
         if !self.try_save() {
+            return Err("save_fail");
+        }
+        self.data.quota_waits.insert(session.clone(), request);
+        if !self.save_preferences() {
             self.data.quota_waits.remove(&session);
             return Err("save_fail");
         }
@@ -187,7 +211,11 @@ impl Deck {
     }
 
     pub(crate) fn tick_quota_waits(&mut self, wake: cpui::Waker) {
-        if self.desktop.exiting || self.file.is_none() || self.data.quota_waits.is_empty() {
+        if !self.data.allow_quota_wait
+            || self.desktop.exiting
+            || self.file.is_none()
+            || self.data.quota_waits.is_empty()
+        {
             return;
         }
         let instant = Instant::now();
@@ -300,6 +328,37 @@ mod tests {
         t.trace.failure = Some(Failure::Quota);
         t.trace.blocked.insert("primary".into(), Some(at));
         app
+    }
+
+    #[test]
+    fn disabling_quota_continuations_revokes_approved_requests_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = fixture(dir.path(), 200);
+        let wait = approval(&app, 0).unwrap();
+        app.approve_quota_wait(0, wait.clone(), 100).unwrap();
+        app.set_quota_wait_enabled(false);
+        assert_eq!(app.quota_waiting(&app.data.chats[0]), None);
+        assert!(approval(&app, 0).is_err());
+        assert!(app.approve_quota_wait(0, wait, 100).is_err());
+        let saved: state::Store =
+            state::read(app.file.as_ref().unwrap().join("config.json")).unwrap();
+        assert!(!saved.allow_quota_wait && saved.quota_waits.is_empty());
+        app.set_quota_wait_enabled(true);
+        assert!(approval(&app, 0).is_ok());
+        app.run_quota_wait(201);
+        assert!(!app.any_running());
+    }
+
+    #[test]
+    fn failed_history_save_does_not_commit_a_future_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = fixture(dir.path(), 200);
+        let profile = app.file.clone().unwrap();
+        let wait = approval(&app, 0).unwrap();
+        fs::create_dir(profile.join("history.json")).unwrap();
+        assert!(app.approve_quota_wait(0, wait, 100).is_err());
+        let saved: state::Store = state::read(profile.join("config.json")).unwrap();
+        assert!(app.data.quota_waits.is_empty() && saved.quota_waits.is_empty());
     }
 
     #[test]

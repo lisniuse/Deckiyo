@@ -52,6 +52,7 @@ impl RecoveryCard {
             compact: saved && app.caps().compact == Support::Native,
             waiting: app.quota_waiting(c).is_some(),
             eligible: saved
+                && app.data.allow_quota_wait
                 && !c.external
                 && !t.imported
                 && !t.trace.inherited

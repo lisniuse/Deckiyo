@@ -1487,5 +1487,7 @@
   "child_stop": "停止子任务",
   "child_stop_ask": "确定停止这个子任务？主任务可继续运行，已写入的文件变更会保留。",
   "child_stop_yes": "确认停止",
-  "child_stop_wait": "等待后端确认…"
+  "child_stop_wait": "等待后端确认…",
+  "relay_allow_wait": "允许预约额度恢复后续接一次",
+  "relay_allow_help": "Codex 和 Claude 每次都需要你确认。关闭会取消所有已预约的续接。"
 }

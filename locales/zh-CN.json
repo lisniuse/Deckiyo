@@ -1418,5 +1418,11 @@
   "pr_unknown": "未知",
   "pr_unsaved": "请先完成或放弃未提交的草稿。",
   "pr_waiting": "等待中",
-  "diff_unsaved": "请先保存或取消当前行的批注。"
+  "diff_unsaved": "请先保存或取消当前行的批注。",
+  "muse_ask": "按需询问",
+  "muse_ask_hint": "Muse 会执行其规则已允许的操作，其他操作需要你确认。",
+  "muse_setup": "需要 Muse Code 1.4.25 或更高版本。请先在 Muse 中登录并选择可信工作区。Windows 支持官方安装的 muse.cmd。",
+  "muse_version": "无法确认 Muse Code 版本为 1.4.25 或更高，请检查安装和程序路径。",
+  "muse_task": "定时任务采用按需询问。Muse 已允许的操作可直接执行，遇到新的审批或提问时任务会停止。",
+  "effort_ultra": "极限"
 }

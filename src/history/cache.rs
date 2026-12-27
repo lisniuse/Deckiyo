@@ -156,7 +156,11 @@ impl Deck {
         let acp: Vec<_> = imported
             .iter()
             .copied()
-            .filter(|a| a.builtin_acp() && !settings.disabled.contains(a))
+            .filter(|a| {
+                a.builtin_acp()
+                    && !settings.disabled.contains(a)
+                    && !roots.iter().any(|(agent, _)| agent == a)
+            })
             .map(|a| (a, self.agent_path(a).to_owned()))
             .collect();
         self.sessions_dir.clone_from(&dir);
@@ -336,7 +340,7 @@ impl Deck {
                             && c.session.as_ref() == Some(&job.session)
                             && c.live.revision == Some(job.revision)
                     }) {
-                        if chat.agent.builtin_acp() {
+                        if chat.agent.builtin_acp() && chat.live.transcript.is_none() {
                             chat.live.needs_details = false;
                             if let Ok(Some(mut full)) = result {
                                 remove_withdrawn(&mut full, &self.data.withdrawn);
@@ -444,7 +448,7 @@ impl Deck {
         });
         let agent = chat.agent;
         let cwd = chat.cwd.clone();
-        if agent.builtin_acp() {
+        if agent.builtin_acp() && chat.live.transcript.is_none() {
             let exe = self.agent_path(agent).to_owned();
             thread::spawn(move || {
                 let _ = tx.send(crate::agents::builtin_acp::history::load(

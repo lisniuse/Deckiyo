@@ -30,6 +30,7 @@ impl Agent {
             (Self::Jcode, true) => mark!("jcode-dark"),
             (Self::Antigravity, _) => mark!("antigravity"),
             (Self::OpenCode, _) => mark!("opencode"),
+            (Self::Muse, _) => mark!("muse"),
             (Self::Pi, false) => mark!("pi"),
             (Self::Pi, true) => mark!("pi-dark"),
             (Self::Acp, false) => mark!("acp"),
@@ -643,6 +644,7 @@ impl Deck {
             Agent::Antigravity => "prefs-agy-file",
             Agent::OpenCode => "prefs-oc-file",
             Agent::Pi => "prefs-pi-file",
+            Agent::Muse => "prefs-muse-file",
             Agent::Acp => "prefs-acp-file",
             Agent::CodeWhale => return,
         };
@@ -669,6 +671,9 @@ impl Deck {
         };
         group(ui, l.t("prefs_executable"), |ui| {
             edit.releases.draw(ui, a, &edit.program(&detected), l);
+            if a == Agent::Muse {
+                ui.text(l.t("muse_setup")).muted().text_size(12).w_fill();
+            }
             line(ui);
             ui.column().w_fill().py(12).gap(8).children(|ui| {
                 ui.row().w_fill().items_center().gap(6).children(|ui| {

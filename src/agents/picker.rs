@@ -547,6 +547,31 @@ impl Query {
     }
 
     fn fetch(&self) -> Option<Catalog> {
+        if self.agent == Agent::Muse {
+            let caps =
+                builtin_acp::history::options(self.agent, &self.path, &self.cwd, &self.model)?;
+            let mut catalog = Catalog::default();
+            for model in caps.models {
+                if valid_model(&model) && !catalog.models.contains(&model) {
+                    catalog.models.push(model);
+                }
+            }
+            if valid_model(&caps.model) && !catalog.models.contains(&caps.model) {
+                catalog.models.insert(0, caps.model.clone());
+            }
+            if self.model.is_empty() || self.model == caps.model {
+                catalog.selected = caps.model;
+                catalog.levels = caps
+                    .levels
+                    .iter()
+                    .filter(|s| s.as_str() != "none")
+                    .filter_map(|s| Effort::agent_parse(s))
+                    .collect();
+                catalog.current = Effort::agent_parse(&caps.effort)
+                    .filter(|level| catalog.levels.contains(level));
+            }
+            return Some(catalog);
+        }
         if self.agent == Agent::Pi {
             let caps = pi::options(&self.path, &self.cwd, &self.model).or_else(|| {
                 (!self.model.is_empty())

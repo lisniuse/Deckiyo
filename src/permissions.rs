@@ -9,9 +9,18 @@ pub enum Scope {
 
 impl Mode {
     fn available_for(self, agent: Agent) -> bool {
-        agent.features().permissions && (self != Mode::Chat || agent.features().chat_only)
+        agent.features().permissions
+            && (self != Mode::Chat || agent.features().chat_only)
+            && (self != Mode::Edit || agent != Agent::Muse)
     }
 
+    pub(crate) fn label_for(self, agent: Agent, l: Lang) -> &'static str {
+        match (self, agent) {
+            (Mode::Read, Agent::Muse) => l.t("muse_ask"),
+            (Mode::Read, a) if a == Agent::Claude || a.builtin_acp() => l.t("agent_plan"),
+            _ => self.label(l),
+        }
+    }
     fn symbol(self) -> I {
         match self {
             Self::Read => I::ShieldCheck,
@@ -73,13 +82,7 @@ impl Deck {
     fn draw_permission_picker(&mut self, ui: &mut Ui<'_>, scope: Scope, backend: Agent) {
         let l = self.data.lang;
         let jcode = backend == Agent::Jcode;
-        let label = |mode: Mode| {
-            if mode == Mode::Read && (backend == Agent::Claude || backend.builtin_acp()) {
-                l.t("agent_plan")
-            } else {
-                mode.label(l)
-            }
-        };
+        let label = |mode: Mode| mode.label_for(backend, l);
         let hint = |mode: Mode| {
             if backend == Agent::Pi {
                 l.t(match mode {
@@ -88,6 +91,8 @@ impl Deck {
                     Mode::Yolo => "pi_full",
                     Mode::Chat => "pi_chat",
                 })
+            } else if mode == Mode::Read && backend == Agent::Muse {
+                l.t("muse_ask_hint")
             } else if mode == Mode::Read && backend.builtin_acp() {
                 l.t("builtin_plan")
             } else if mode == Mode::Edit && backend == Agent::OpenCode {

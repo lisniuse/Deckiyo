@@ -25,6 +25,14 @@ pub(crate) fn home(a: Agent) -> Option<PathBuf> {
         .or_else(|| env::home_dir().map(|h| h.join(folder)))
 }
 fn root(a: Agent) -> Option<PathBuf> {
+    if a == Agent::Muse {
+        return env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::home_dir().map(|h| h.join(".local/share")))
+            .map(|p| p.join("muse/sessions"))
+            .filter(|p| p.is_dir());
+    }
     if a == Agent::Pi {
         let base = home(a)?;
         let path = env::var_os("PI_CODING_AGENT_SESSION_DIR")
@@ -171,6 +179,12 @@ fn walk(root: &Path, agent: Agent, depth: usize, f: &mut impl FnMut(&str, &Path,
                 stem.get(stem.len().saturating_sub(36)..).unwrap_or("")
             }
             Agent::Jcode if stem.starts_with("session_") => stem,
+            Agent::Muse if stem == "session" => path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .filter(|s| s.len() == 36)
+                .unwrap_or(""),
             Agent::Claude if stem.len() == 36 => stem,
             Agent::Pi => stem
                 .split_once('_')
@@ -267,6 +281,8 @@ fn jcode_continuation(msg: &V) -> Option<String> {
     }
     Some(crate::history::fingerprint(raw))
 }
+
+mod muse;
 
 #[derive(Default)]
 struct Transcript {
@@ -843,7 +859,9 @@ fn read_transcript(
         details,
         ..Default::default()
     };
-    if a == Agent::Pi {
+    if a == Agent::Muse {
+        latest_input = muse::read(&mut t, path, meta, id)?;
+    } else if a == Agent::Pi {
         if meta.len() > 128 * 1024 * 1024 {
             return None;
         }

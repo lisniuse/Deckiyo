@@ -717,7 +717,9 @@ impl Deck {
             .w_fill()
             .muted()
             .text_size(13);
-        if a == Agent::Pi {
+        if a == Agent::Muse {
+            ui.text(l.t("muse_task")).w_fill().text_size(13);
+        } else if a == Agent::Pi {
             ui.text(l.t("pi_read")).w_fill().text_size(13);
         } else if a == Agent::Jcode {
             ui.text(l.t("jc_read")).w_fill().text_size(13);

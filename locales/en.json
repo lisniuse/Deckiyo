@@ -1418,5 +1418,11 @@
   "pr_unknown": "Unknown",
   "pr_unsaved": "Finish or discard the pending draft before continuing.",
   "pr_waiting": "Pending",
-  "diff_unsaved": "Save or cancel the current line comment first."
+  "diff_unsaved": "Save or cancel the current line comment first.",
+  "muse_ask": "Ask as needed",
+  "muse_ask_hint": "Muse may run actions allowed by its rules. Requests for other actions require your approval.",
+  "muse_setup": "Muse Code 1.4.25 or later. Sign in through Muse and choose a trusted workspace. On Windows, the installed muse.cmd is supported.",
+  "muse_version": "Could not verify Muse Code 1.4.25 or later. Check the installation and executable path.",
+  "muse_task": "Tasks use Ask as needed. Previously approved actions can run without prompting. A new approval request or question stops the task.",
+  "effort_ultra": "Ultra"
 }

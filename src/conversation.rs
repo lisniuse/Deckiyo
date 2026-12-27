@@ -588,7 +588,9 @@ impl Deck {
                                             ui.text(&turn.model).text_size(12).muted();
                                             if !turn.imported {
                                                 ui.text("·").muted();
-                                                ui.text(turn.mode.label(l)).text_size(12).muted();
+                                                ui.text(turn.mode.label_for(chat.agent, l))
+                                                    .text_size(12)
+                                                    .muted();
                                             }
                                             ui.spacer();
                                             if running && waiting {

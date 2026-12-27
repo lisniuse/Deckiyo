@@ -415,6 +415,7 @@ impl Deck {
             ui.text(l.t("desk_choose")).muted();
             return;
         };
+        let agent = self.data.chats[i].agent;
         let flow = &mut self.data.chats[i].live.flow;
         if flow.queue_edit.is_some() && ui.button(l.t("desk_stop_edit")).ghost().clicked() {
             flow.queue_edit = None;
@@ -543,7 +544,7 @@ impl Deck {
                 }
                 ui.text(format!(
                     "{}  ·  {}   {} {}",
-                    q.opts.mode.label(l),
+                    q.opts.mode.label_for(agent, l),
                     q.opts.model,
                     q.files.len(),
                     l.t("desk_files")

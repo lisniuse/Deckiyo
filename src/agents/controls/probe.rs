@@ -325,7 +325,7 @@ fn diagnose(
         exe,
         cwd: dir.path().into(),
         model,
-        temporary: private || matches!(a, Agent::Claude | Agent::Codex | Agent::Pi),
+        temporary: private || matches!(a, Agent::Claude | Agent::Codex | Agent::Pi | Agent::Muse),
         extra_dirs: vec![],
         lang: Lang::En,
         effort: None,

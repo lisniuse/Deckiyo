@@ -185,7 +185,7 @@ impl Deck {
         if agent.native() {
             let Some(api) = self.chat_api() else { return };
             self.background(compact, move |cwd, l| whale(api, &id, &cwd, l, compact));
-        } else if matches!(agent, Agent::Codex | Agent::Pi) && compact {
+        } else if matches!(agent, Agent::Codex | Agent::Pi | Agent::Muse) && compact {
             if self.provider_switch(i, self.agent_model())
                 || !self.chat_origin_matches(i, &self.current_provider_binding(agent))
             {

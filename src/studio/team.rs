@@ -677,6 +677,9 @@ impl Deck {
                             .w_fill()
                             .response();
                     });
+                    if a == Agent::Muse {
+                        ui.text(l.t("muse_ask_hint")).muted().text_size(12).w_fill();
+                    }
                 });
             }
             launch = ui

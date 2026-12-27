@@ -1341,8 +1341,8 @@ impl Deck {
                         if !stopped
                             && turn.error.is_empty()
                             && chat.session.is_none()
-                            // Pi deliberately receives --no-session for temporary chats.
-                            && !(chat.agent==crate::agents::Agent::Pi && self.workspaces.temporary(&chat.cwd))
+                            // Both backends run temporary chats without a persistent session.
+                            && !(matches!(chat.agent,crate::agents::Agent::Pi|crate::agents::Agent::Muse) && self.workspaces.temporary(&chat.cwd))
                             && !turn.answer.is_empty()
                         {
                             turn.error = self.data.lang.t("no_session").into();

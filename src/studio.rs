@@ -375,7 +375,7 @@ impl Deck {
         } else {
             Local
         };
-        let compact = if runtime || matches!(a, Codex | Pi) {
+        let compact = if runtime || matches!(a, Codex | Pi | Muse) {
             Native
         } else {
             No

@@ -216,7 +216,7 @@ impl Channel<'_> {
         self.ask(v, q)
     }
     pub fn ask(&mut self, v: &V, questions: V) -> Result<(), String> {
-        if self.cx.launch.profile.unattended {
+        if self.cx.launch.profile.unattended || self.cx.launch.profile.compact {
             return Err(self.cx.lang().t("backend_interactive_task").into());
         }
         self.next += 1;

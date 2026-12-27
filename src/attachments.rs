@@ -442,18 +442,20 @@ pub fn bubble(
     style: crate::fonts::ChatStyle,
     preview: &mut Option<Preview>,
     images: &mut crate::images::Images,
+    mark: Option<crate::find::Hit>,
 ) {
     let l = style.lang;
-    if turn.attachments.is_empty() {
+    let text = user_text(turn);
+    if let Some(h) = mark.filter(|h| h.field == crate::find::Field::Prompt) {
+        h.show(ui, text, 0, style.size);
+    } else if turn.attachments.is_empty() {
         ui.text(display(&turn.prompt))
             .font(crate::fonts::CHAT)
             .text_size(style.size)
             .line_height(style.size + 8.)
             .selectable();
         return;
-    }
-    let text = user_text(turn);
-    if !text.is_empty() {
+    } else if !text.is_empty() {
         ui.text(text)
             .font(crate::fonts::CHAT)
             .text_size(style.size)

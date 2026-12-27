@@ -96,7 +96,7 @@ fn controls_open_without_leaking_private_fields() {
     assert!(a.draft.contains("> 已完成"));
     ctx.input.push_shortcut(Shortcut::command('f'));
     ctx.frame(&mut canvas, &mut a);
-    assert_eq!(a.studio.page, Page::Find);
+    assert!(a.data.chats[0].live.find.visible());
     let encoded = serde_json::to_string(&a.data.chats[0].turns[0].trace).unwrap();
     assert!(!encoded.contains("secret"));
 }
@@ -555,4 +555,53 @@ fn inbox_failure_details_and_recovery_are_explicit() {
         }
         assert!(a.current_run().is_none());
     }
+}
+
+#[test]
+fn find_opens_nested_details_without_changing_manual_disclosure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample(dir.path());
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1100., 800., 1.).unwrap();
+    let t = &mut app.data.chats[0].turns[0];
+    t.activity = Default::default();
+    t.activity.append(crate::activity::Tool {
+        id: "t".into(),
+        name: "shell".into(),
+        input: "cargo test".into(),
+        status: Status::Success,
+        output: format!(
+            "{}test workspace::restore ... ok\n{}",
+            "line\n".repeat(60),
+            "more\n".repeat(30)
+        ),
+        ..Default::default()
+    });
+    t.answer.clear();
+    t.activity.text(&mut t.answer, "测试通过。");
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    ctx.input.push_shortcut(Shortcut::command('f'));
+    ctx.frame(&mut canvas, &mut app);
+    app.data.chats[0].live.find.query = "restore".into();
+    for _ in 0..12 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    preview(&canvas, "find-tool");
+    app.data.chats[0].live.find.query = "line".into();
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    click_control(&mut ctx, &mut canvas, &mut app, "find_next");
+    for _ in 0..3 {
+        ctx.frame(&mut canvas, &mut app);
+    }
+    assert!(!app.data.chats[0].turns[0].activity.process_open);
+    assert!(!app.data.chats[0].turns[0].activity.tools[0].open);
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    ctx.frame(&mut canvas, &mut app);
+    assert!(!app.data.chats[0].live.find.visible());
 }

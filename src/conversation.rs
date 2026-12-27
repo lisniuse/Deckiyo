@@ -438,6 +438,10 @@ impl Deck {
         let stopping = chat.live.run.as_ref().is_some_and(|r| r.job.stopping());
         let compacting = !stopping && chat.live.run.as_ref().is_some_and(|r| r.compacting);
         let count = chat.turns.len();
+        let find = chat
+            .live
+            .find
+            .bar(ui, &chat.turns, &mut chat.live.jump, l, w);
         let mut recall = false;
         let mut extra = None;
         let mut rewind = None;
@@ -449,6 +453,7 @@ impl Deck {
             .fill()
             .stick_to_end()
             .show(|ui, idx| {
+                let mark = find.filter(|m| m.row == idx);
                 let turn = &mut chat.turns[idx];
                 ui.column()
                     .w_fill()
@@ -478,6 +483,7 @@ impl Deck {
                                                     style,
                                                     &mut self.file_preview,
                                                     &mut self.images,
+                                                    mark,
                                                 );
                                             });
                                     });
@@ -572,10 +578,17 @@ impl Deck {
                                             &mut crate::images::Inline {
                                                 root: &chat.cwd,
                                                 images: &mut self.images,
+                                                mark,
                                             },
                                         );
                                         crate::deliverables::draw(ui, l, &chat.cwd, &turn.activity);
-                                        for msg in &turn.trace.steers {
+                                        for (n, msg) in turn.trace.steers.iter().enumerate() {
+                                            if let Some(h) = mark
+                                                .filter(|m| m.field == crate::find::Field::Steer(n))
+                                            {
+                                                h.show(ui, msg, 0, 13.);
+                                                continue;
+                                            }
                                             ui.text(format!("{}  {}", l.t("desk_injected"), msg))
                                                 .w_fill()
                                                 .muted()
@@ -586,6 +599,11 @@ impl Deck {
                                         }
                                         if !turn.error.is_empty() {
                                             turn_error(ui, turn, chat.agent, l);
+                                            if let Some(h) = mark
+                                                .filter(|m| m.field == crate::find::Field::Error)
+                                            {
+                                                h.show(ui, &turn.error, 0, 13.);
+                                            }
                                         } else if !running
                                             && !turn.trace.jcode_bg_warning.is_empty()
                                         {

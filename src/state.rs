@@ -85,6 +85,7 @@ impl RunningTurn {
     }
 }
 pub struct Live {
+    pub(crate) find: crate::find::Find,
     pub(crate) flow: crate::studio::Flow,
     pub id: u64,
     pub run: Option<RunningTurn>,
@@ -105,6 +106,7 @@ impl Default for Live {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             flow: Default::default(),
+            find: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             run: None,
             draft: String::new(),

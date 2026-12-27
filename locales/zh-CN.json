@@ -1253,5 +1253,8 @@
   "tree_include_missing": "请在仓库根目录添加 .worktreeinclude，使用 .gitignore 规则指定文件。",
   "tree_include_help": "只复制勾选的文件，文件可能包含密钥。移除工作树前请手动清理这些副本。",
   "tree_include_empty": "没有符合规则的 Git 忽略文件。",
-  "tree_include_partial": "工作树已创建，复制未完成。请检查新目录后再使用。"
+  "tree_include_partial": "工作树已创建，复制未完成。请检查新目录后再使用。",
+  "find_everywhere": "搜索消息、工具和错误",
+  "find_prev": "上一处匹配（Shift + Enter）",
+  "find_next": "下一处匹配（Enter）"
 }

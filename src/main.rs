@@ -10,6 +10,7 @@ mod conversation;
 mod deliverables;
 mod effort;
 mod engine;
+mod find;
 mod folder_actions;
 mod fonts;
 mod history;
@@ -568,7 +569,12 @@ impl App for Deck {
                 && self.selected.is_some()
                 && self.hub.page.is_empty()
             {
-                self.open_desk(ui, studio::Page::Find);
+                self.data.chats[self.selected.unwrap()]
+                    .live
+                    .find
+                    .start(None);
+                self.focus = false;
+                self.focused = false;
             }
             for (ch, key) in [
                 ('n', "new"),

@@ -126,6 +126,7 @@ pub struct Images {
 pub struct Inline<'a> {
     pub root: &'a Path,
     pub images: &'a mut Images,
+    pub mark: Option<crate::find::Hit>,
 }
 impl Inline<'_> {
     pub fn thumbnail(&mut self, ui: &mut Ui<'_>, path: &Path, l: Lang) {

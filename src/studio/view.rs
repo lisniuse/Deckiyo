@@ -210,19 +210,23 @@ impl Deck {
         } else if let Some(c) = self.current() {
             let mut go = None;
             let mut result = None;
-            for (index, turn) in c
-                .turns
-                .iter()
-                .enumerate()
-                .rev()
-                .filter(|(_, t)| {
-                    query.is_empty()
-                        || t.prompt.to_lowercase().contains(&query)
-                        || t.answer.to_lowercase().contains(&query)
-                })
-                .take(150)
-            {
-                ui.key(index, |ui| {
+            let rows: Vec<_> = if query.is_empty() {
+                (0..c.turns.len())
+                    .rev()
+                    .take(150)
+                    .map(|i| (i, None))
+                    .collect()
+            } else {
+                crate::find::collect(&c.turns, &query)
+                    .into_iter()
+                    .rev()
+                    .take(150)
+                    .map(|h| (h.row, Some(h)))
+                    .collect()
+            };
+            for (rank, (index, hit)) in rows.into_iter().enumerate() {
+                let turn = &c.turns[index];
+                ui.key(rank, |ui| {
                     ui.row().w_fill().gap(6).children(|ui| {
                         ui.text(format!(
                             "{} · {}",
@@ -236,22 +240,18 @@ impl Deck {
                             result = Some(index);
                         }
                         if icon(ui, I::ArrowUp, l.t("desk_jump")) {
-                            go = Some((c.live.id, index));
+                            go = Some((c.live.id, index, hit));
                         }
                     });
-                    let snippet = if let Some(pos) = turn.answer.to_lowercase().find(&query) {
-                        let head = turn
-                            .answer
-                            .floor_char_boundary(pos.saturating_sub(48).min(turn.answer.len()));
-                        &turn.answer[head..]
+                    if let Some(hit) = hit {
+                        hit.snippet(ui, turn);
                     } else {
-                        &turn.answer
-                    };
-                    ui.text(state::short(snippet, 230))
-                        .text_size(13)
-                        .muted()
-                        .w_fill()
-                        .selectable();
+                        ui.text(state::short(&turn.answer, 230))
+                            .text_size(13)
+                            .muted()
+                            .w_fill()
+                            .selectable();
+                    }
                     line(ui);
                 });
             }
@@ -259,8 +259,17 @@ impl Deck {
                 self.quote_turn(pos);
                 ui.close_dialog(ID);
             }
-            if let Some((id, pos)) = go {
+            if let Some((id, pos, hit)) = go {
+                if let Some(hit) = hit
+                    && let Some(chat) = self.data.chats.iter_mut().find(|c| c.live.id == id)
+                {
+                    chat.live.find.start(Some((query, hit)));
+                }
                 self.visit_chat(id, Some(pos));
+                if hit.is_some() {
+                    self.focus = false;
+                    self.focused = false;
+                }
                 ui.close_dialog(ID);
             }
         } else {

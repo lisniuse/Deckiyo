@@ -73,17 +73,15 @@ impl Destination {
     }
 
     fn elevated(&self) -> bool {
-        !self.agent.features().permissions || matches!(self.mode, Mode::Edit | Mode::Yolo)
+        !self.agent.features().permissions
+            || self.agent == Agent::Muse
+            || matches!(self.mode, Mode::Edit | Mode::Yolo)
     }
     fn permission(&self, l: Lang) -> &'static str {
         if !self.agent.features().permissions {
             l.t("relay_managed")
-        } else if self.mode == Mode::Read
-            && (self.agent.builtin_acp() || self.agent == Agent::Claude)
-        {
-            l.t("agent_plan")
         } else {
-            self.mode.label(l)
+            self.mode.label_for(self.agent, l)
         }
     }
 }
@@ -300,6 +298,9 @@ impl Handoff {
         });
         ui.text(l.t("relay_privacy")).muted().text_size(12).w_fill();
         if self.destination.elevated() {
+            if self.destination.agent == Agent::Muse && self.destination.mode == Mode::Read {
+                ui.text(l.t("muse_ask_hint")).text_size(12).w_fill().muted();
+            }
             ui.checkbox(&mut self.permit, l.t("relay_permit"));
         }
     }
@@ -590,6 +591,7 @@ mod tests {
             .agents
             .paths
             .insert(Agent::Claude, synthetic.clone());
+        app.data.agents.paths.insert(Agent::Muse, synthetic.clone());
         app.data.agents.paths.insert(Agent::Acp, synthetic);
         app.data
             .agents
@@ -616,8 +618,14 @@ mod tests {
             .insert(Agent::Claude, "demo-compact".into());
         app.data.backend_modes.insert(Agent::Claude, Mode::Edit);
         assert_eq!(h.can_send(&app), Err("origin_changed"));
-        for agent in [Agent::Claude, Agent::Acp] {
+        for agent in [Agent::Claude, Agent::Acp, Agent::Muse] {
             let mut edited = Handoff::new(&app, &app.data.chats[0], agent);
+            if agent == Agent::Muse {
+                assert_eq!(
+                    edited.destination.permission(Lang::En),
+                    Lang::En.t("muse_ask")
+                );
+            }
             assert_eq!(edited.can_send(&app), Err("relay_permit"));
             edited.permit = true;
             assert_eq!(edited.can_send(&app), Ok(0));

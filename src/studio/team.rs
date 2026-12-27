@@ -171,6 +171,15 @@ fn change(
         .iter()
         .find(|t| t.head == head && same_dir(&t.path, path))
         .ok_or(mismatch)?;
+    let mut status = vec![
+        "status",
+        "--porcelain",
+        "--ignore-submodules=none",
+        "--untracked-files=all",
+    ];
+    if remove {
+        status.push("--ignored");
+    }
     if !tree.branch.starts_with("deckiyo/")
         || !safe_branch(&tree.branch[8..])
         || !managed_dir(path, profile)
@@ -178,17 +187,7 @@ fn change(
         || !head.bytes().all(|b| b.is_ascii_hexdigit())
         || head.len() < 40
         || same_dir(path, cwd)
-        || !git(
-            path,
-            &[
-                "status",
-                "--porcelain",
-                "--ignored",
-                "--ignore-submodules=none",
-                "--untracked-files=all",
-            ],
-        )?
-        .is_empty()
+        || !git(path, &status)?.is_empty()
     {
         return Err(mismatch);
     }
@@ -203,17 +202,7 @@ fn change(
             || git(path, &["rev-parse", "--show-prefix"])?
                 .iter()
                 .any(|b| !b.is_ascii_whitespace())
-            || !git(
-                path,
-                &[
-                    "status",
-                    "--porcelain",
-                    "--ignored",
-                    "--ignore-submodules=none",
-                    "--untracked-files=all",
-                ],
-            )?
-            .is_empty()
+            || !git(path, &status)?.is_empty()
         {
             return Err(mismatch);
         }
@@ -833,6 +822,8 @@ fn worktree_create_review_merge_clean_and_remove() {
         .unwrap();
     };
     fs::write(root.join("demo.txt"), "first\n").unwrap();
+    fs::write(root.join(".gitignore"), "settings.env\n").unwrap();
+    git(&root, &["add", "--", ".gitignore"]).unwrap();
     commit(&root);
     assert!(create(&root, &base, "../unsafe").is_err());
     let branch = create(&root, &base, "isolated").unwrap();
@@ -914,6 +905,7 @@ fn worktree_create_review_merge_clean_and_remove() {
     );
     assert!(change(&root, &base, &branch, &old, true).is_err());
     commit(&branch);
+    fs::write(branch.join("settings.env"), "fixture").unwrap();
     let head = get_head();
     assert!(change(&root, &base, &branch, &old, false).is_err());
     assert!(change(&root, &base, &branch, &head, true).is_err());
@@ -925,6 +917,12 @@ fn worktree_create_review_merge_clean_and_remove() {
         fs::read_to_string(root.join("demo.txt")).unwrap(),
         "second\n"
     );
+    assert!(change(&root, &base, listed, &head, true).is_err());
+    assert_eq!(
+        fs::read_to_string(branch.join("settings.env")).unwrap(),
+        "fixture"
+    );
+    fs::remove_file(branch.join("settings.env")).unwrap();
     assert_eq!(change(&root, &base, listed, &head, true).unwrap().len(), 1);
     assert!(!branch.exists());
     assert!(root.is_dir());

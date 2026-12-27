@@ -235,7 +235,10 @@ impl Deck {
             return;
         };
         let chat = &self.data.chats[i];
-        if self.rewind.busy(&chat.cwd) || self.maintenance_busy(&chat.cwd) {
+        if self.cli_installing(chat.agent)
+            || self.rewind.busy(&chat.cwd)
+            || self.maintenance_busy(&chat.cwd)
+        {
             return;
         }
         let scheduled = self.data.quota_waits.remove(&id).unwrap();

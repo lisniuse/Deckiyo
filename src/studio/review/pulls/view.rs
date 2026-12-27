@@ -626,12 +626,7 @@ impl Deck {
             ui.request_repaint_after(Duration::from_millis(160));
             return;
         }
-        if self.studio.pulls.cwd != self.data.cwd {
-            self.studio.pulls = State {
-                cwd: self.data.cwd.clone(),
-                ..Default::default()
-            };
-        }
+        self.focus_pull_workspace();
         if let Some(task) = self.studio.pulls.show(ui, l) {
             self.run_pull_task(task)
         }

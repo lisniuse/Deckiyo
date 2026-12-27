@@ -158,7 +158,9 @@ impl Deck {
         let matches = job.cwd == self.data.cwd && self.agent() == job.agent;
         match result {
             Ok(Report::Files(paths)) if matches => self.studio.paths = paths,
-            Ok(Report::Review(v)) if matches => self.studio.reviews = v,
+            Ok(Report::Review(v)) if matches && job.live == self.current().map(|c| c.live.id) => {
+                self.studio.reviews = v
+            }
             Ok(Report::Pull(event)) => self.accept_pull_event(*event),
             Ok(Report::Trees(v)) if matches => self.studio.team.trees = v,
             Ok(Report::Include(v)) if matches => self.studio.team.include = Some(v),

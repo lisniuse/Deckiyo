@@ -486,9 +486,44 @@ impl State {
 }
 
 impl Deck {
+    fn focus_pull_workspace(&mut self) {
+        let cwd = &self.data.cwd;
+        if self.studio.pulls.cwd == *cwd {
+            return;
+        }
+        let mut old = std::mem::take(&mut self.studio.pulls);
+        // Never carry a pending confirmation across a workspace switch. Keep
+        // only unsent drafts and receipts, not every visited repository.
+        old.confirmation = None;
+        old.discard = false;
+        if old.receipt.is_some() || old.draft.dirty() || old.create.is_some() {
+            self.studio.pull_drafts.insert(old.cwd.clone(), old);
+        }
+        self.studio.pulls = self
+            .studio
+            .pull_drafts
+            .remove(cwd)
+            .unwrap_or_else(|| State {
+                cwd: cwd.clone(),
+                ..Default::default()
+            });
+    }
     pub(crate) fn accept_pull_event(&mut self, event: Event) {
         if event.cwd == self.data.cwd {
+            self.focus_pull_workspace();
             self.studio.pulls.apply(event);
+        } else if matches!(event.update, Update::Done(_)) {
+            // An acknowledged write clears its old draft even when another
+            // pane is active. Never display that receipt in the new project.
+            if event.cwd == self.studio.pulls.cwd {
+                self.studio.pulls.apply(event);
+            } else {
+                self.studio
+                    .pull_drafts
+                    .entry(event.cwd.clone())
+                    .or_default()
+                    .apply(event);
+            }
         }
     }
     fn run_pull_task(&mut self, task: Task) {

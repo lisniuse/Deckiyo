@@ -230,19 +230,35 @@ fn isolated_cli_lifecycle() {
     assert_eq!(options.model, "fixture/code");
     assert_eq!(options.models, ["fixture/code"]);
     assert_eq!(options.levels, ["low", "medium", "ultra"]);
-    for (resume, compact) in [(false, false), (true, false), (true, true)] {
+    let probe = tempfile::tempdir().unwrap();
+    for (resume, compact, diagnostic) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
         let mut launch = Deck::new().agent_launch(Agent::Muse, vec![]);
         launch.profile.compact = compact;
+        launch.profile.diagnostic = diagnostic;
         let req = Request {
             exe: muse.clone(),
-            cwd: base.into(),
+            cwd: if diagnostic {
+                probe.path().into()
+            } else {
+                base.into()
+            },
             lang: Lang::En,
             model: "fixture/code".into(),
             provider: String::new(),
-            prompt: "demo".into(),
+            prompt: if diagnostic {
+                "Reply with OK only. Do not use tools."
+            } else {
+                "demo"
+            }
+            .into(),
             session: resume.then(|| Agent::Muse.key("fixture-chat")),
-            effort: Some(crate::effort::Effort::Ultra),
-            temporary: false,
+            effort: (!diagnostic).then_some(crate::effort::Effort::Ultra),
+            temporary: diagnostic,
             extra_dirs: vec![],
             mode: Mode::Read,
         };

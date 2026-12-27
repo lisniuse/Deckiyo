@@ -328,8 +328,14 @@ impl Protocol for Acp {
         if c.launch.agent.builtin_acp() {
             builtin_acp::configure(cmd, c.launch.agent, c.mode());
             if c.req.temporary {
-                let store = crate::workspaces::Workspaces::private_store(&c.req.cwd)
-                    .map_err(|_| c.lang().t("multi_temp_acp").to_owned())?;
+                // A diagnostic runs from an empty tempdir, outside the tree of
+                // managed scratch folders. Muse disables the log entirely.
+                let store = if c.launch.agent == Agent::Muse {
+                    c.req.cwd.clone()
+                } else {
+                    crate::workspaces::Workspaces::private_store(&c.req.cwd)
+                        .map_err(|_| c.lang().t("multi_temp_acp").to_owned())?
+                };
                 builtin_acp::isolate(cmd, c.launch.agent, &store);
             }
         } else if c.launch.agent == Agent::Jcode {

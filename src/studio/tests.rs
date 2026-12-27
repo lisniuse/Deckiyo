@@ -670,6 +670,9 @@ fn worker_rows_and_pending_counts_route_to_their_own_session() {
             .activity
             .append(crate::background::task(&id, label, status, output).unwrap());
     }
+    first.turns[0].activity.tools[0].child_usage = crate::agents::children::usage::codex(
+        &json!({"total":{"totalTokens":12840,"inputTokens":12000,"cachedInputTokens":9234,"outputTokens":840}})
+    ).map(Box::new);
     let (mut job, tx, parent_stop) = Job::simulated();
     let (tx_req, rx_req) = std::sync::mpsc::channel();
     job.replies = tx_req;

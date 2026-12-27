@@ -232,6 +232,7 @@ pub(crate) fn claude(v: &V) -> Option<Tool> {
     };
     let mut t = task(field(v, "task_id"), field(v, "description"), state, detail)?;
     t.ms = v["usage"]["duration_ms"].as_u64();
+    t.child_usage = crate::agents::children::usage::claude_task(v).map(Box::new);
     if let Some(model) = v["model"].as_str() {
         t.input = pretty(serde_json::json!({"model":short(model,84)}));
     }

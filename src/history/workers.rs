@@ -79,6 +79,10 @@ impl Workers {
                     title,
                     l.t(crate::studio::parts::status_key(tool.status))
                 );
+                let tooltip = tool
+                    .child_usage
+                    .as_deref()
+                    .map(|u| format!("{label}\n{}", u.label(l)));
                 let latest = t.trace.last_child_step(&tool.id).or_else(|| {
                     (tool.status == Status::Running && !tool.output.is_empty())
                         .then_some(tool.output.as_str())
@@ -97,7 +101,7 @@ impl Workers {
                             ui.button("")
                                 .ghost()
                                 .aria_label(&label)
-                                .tooltip(&label)
+                                .tooltip(tooltip.as_deref().unwrap_or(&label))
                                 .w_fill()
                                 .response()
                         });

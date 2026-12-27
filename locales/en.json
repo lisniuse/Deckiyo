@@ -1487,5 +1487,13 @@
   "child_stop": "Stop child task",
   "child_stop_ask": "Stop this child task? The parent can continue. File changes will remain.",
   "child_stop_yes": "Stop this task",
-  "child_stop_wait": "Waiting for confirmation…"
+  "child_stop_wait": "Waiting for confirmation…",
+  "worker_task_tokens": "Task snapshot",
+  "worker_response_tokens": "Last child response",
+  "worker_thread_tokens": "Child thread total",
+  "worker_run_tokens": "Reported for this worker",
+  "worker_partial_tokens": "Reported subtotal · incomplete",
+  "worker_cache_read": "cache read",
+  "worker_cache_write": "cache write",
+  "worker_includes": " (includes {cache})"
 }

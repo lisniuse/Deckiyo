@@ -1487,5 +1487,13 @@
   "child_stop": "停止子任务",
   "child_stop_ask": "确定停止这个子任务？主任务可继续运行，已写入的文件变更会保留。",
   "child_stop_yes": "确认停止",
-  "child_stop_wait": "等待后端确认…"
+  "child_stop_wait": "等待后端确认…",
+  "worker_task_tokens": "任务快照",
+  "worker_response_tokens": "子任务末次响应",
+  "worker_thread_tokens": "子线程累计",
+  "worker_run_tokens": "子任务已报告用量",
+  "worker_partial_tokens": "子任务已报告小计 · 部分用量缺失",
+  "worker_cache_read": "缓存读取",
+  "worker_cache_write": "缓存写入",
+  "worker_includes": "（含{cache}）"
 }

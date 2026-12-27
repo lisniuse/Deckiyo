@@ -277,3 +277,123 @@ fn opencode_closes_only_a_running_direct_child_with_negotiated_close_support() {
         });
     }
 }
+
+#[test]
+fn codex_child_usage_is_bound_to_the_confirmed_turn_and_does_not_change_stop_grants() {
+    exchange(Agent::Codex, Mode::Read, |ch, out, rx| {
+        let mut p = codex_start(ch, &out);
+        let usage = |id: &str, turn: &str, total: u64| {
+            json!({
+                "method":"thread/tokenUsage/updated",
+                "params":{"threadId":id,"turnId":turn,"tokenUsage":{
+                    "total":{"totalTokens":total},
+                    "last":{"inputTokens":3,"outputTokens":4,"totalTokens":7}
+                }}
+            })
+        };
+        p.read(ch, &codex_spawn("child")).unwrap();
+        p.read(ch, &usage("child", "child-turn", 1)).unwrap();
+        owner(&mut p, ch, &out, "root");
+        child_turn(&mut p, ch, &out, "child-turn", "inProgress");
+        p.read(ch, &usage("other", "child-turn", 2)).unwrap();
+        p.read(ch, &usage("child", "other-turn", 3)).unwrap();
+        p.read(ch, &usage("root", "root-turn", 123456)).unwrap();
+        for total in [28, 28, 34] {
+            p.read(ch, &usage("child", "child-turn", total)).unwrap();
+        }
+        let mut activity = crate::activity::Activity::default();
+        let mut grants = vec![];
+        let mut parent = vec![];
+        for event in rx.try_iter() {
+            match event {
+                Event::ChildControl(Change::Register { ticket, .. }) => grants.push(ticket),
+                Event::Usage(i, o) => parent.push((i, o)),
+                Event::Tool(t) => activity.append(t),
+                _ => {}
+            }
+        }
+        let usage = activity
+            .tools
+            .iter()
+            .filter_map(|t| t.child_usage.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(usage.len(), 1);
+        assert!(usage[0].label(crate::Lang::En).contains("34 tokens"));
+        assert_eq!(parent, [(3, 4)]);
+        assert_eq!(grants.len(), 1);
+        assert!(p.children().unwrap().request(ch, grants[0]));
+        assert_eq!(out.last()["method"], "thread/read");
+    });
+}
+#[test]
+fn claude_separates_task_progress_from_result_and_parent_context() {
+    exchange(Agent::Claude, Mode::Read, |ch, out, rx| {
+        let mut p = claude::Claude::default();
+        p.read(
+            ch,
+            &json!({"type":"system","subtype":"init","session_id":"root"}),
+        )
+        .unwrap();
+        p.read(
+            ch,
+            &json!({"type":"assistant","session_id":"root","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"launch","name":"Agent","input":{"description":"Test"}},
+            {"type":"tool_use","id":"bash","name":"Bash","input":{}}
+        ],"usage":{"input_tokens":2,"output_tokens":4}}}),
+        )
+        .unwrap();
+        p.read(ch,&json!({"type":"assistant","session_id":"root","parent_tool_use_id":"launch","message":{"role":"assistant",
+            "content":[{"type":"text","text":"nested"}],"usage":{"input_tokens":700,"output_tokens":5}}})).unwrap();
+        p.read(ch,&json!({"type":"system","subtype":"task_started","task_id":"task-1","tool_use_id":"launch","session_id":"root","task_type":"local_agent"})).unwrap();
+        for (session, sub, count) in [
+            ("root", "task_progress", 20),
+            ("root", "task_progress", 20),
+            ("root", "task_notification", 85),
+            ("root", "task_progress", 1111),
+            ("other", "task_notification", 9999),
+        ] {
+            p.read(
+                ch,
+                &json!({"type":"system","subtype":sub,"session_id":session,"task_id":"task-1",
+                "status":"completed","tool_use_id":"launch","usage":{"total_tokens":count}}),
+            )
+            .unwrap();
+        }
+        for id in ["launch", "bash"] {
+            p.read(
+                ch,
+                &json!({"type":"user","session_id":"root","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":id,"content":"done"}]},
+                "tool_use_result":{"agentId":"task-1","status":"completed","totalTokens":63,
+                    "usage":{"input_tokens":43,"output_tokens":20}}}),
+            )
+            .unwrap();
+        }
+        let mut activity = crate::activity::Activity::default();
+        let mut parent = vec![];
+        let mut grants = vec![];
+        for event in rx.try_iter() {
+            match event {
+                Event::ChildControl(Change::Register { ticket, .. }) => grants.push(ticket),
+                Event::Usage(i, o) => parent.push((i, o)),
+                Event::Tool(t) => activity.append(t),
+                _ => {}
+            }
+        }
+        assert_eq!(parent, [(2, 4)]);
+        assert_eq!(activity.tools.len(), 3);
+        let label = |i: usize| {
+            activity.tools[i]
+                .child_usage
+                .as_ref()
+                .map(|u| u.label(crate::Lang::En))
+        };
+        assert!(label(0).unwrap().contains("63 tokens"));
+        assert!(label(1).is_none());
+        assert!(label(2).unwrap().contains("85 tokens"));
+        assert_eq!(activity.tools[2].status, Status::Success);
+        assert_eq!(grants.len(), 1);
+        assert!(!p.children().unwrap().request(ch, grants[0]));
+        none(&out);
+    });
+}

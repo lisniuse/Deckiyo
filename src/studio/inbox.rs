@@ -407,6 +407,11 @@ impl Deck {
                 }
                 parts::status(ui, call.status, l);
             });
+            ui.text(name(call, l))
+                .font_semibold()
+                .text_size(16)
+                .w_fill()
+                .selectable();
             if let Some(model) = child_model(call) {
                 ui.text(format!("{}  ·  {model}", l.t("model")))
                     .w_fill()
@@ -418,11 +423,16 @@ impl Deck {
                     .muted()
                     .text_size(13);
             }
-            ui.text(name(call, l))
-                .font_semibold()
-                .text_size(16)
-                .w_fill()
-                .selectable();
+            if let Some(usage) = call.child_usage.as_deref() {
+                ui.text(usage.label(l))
+                    .w_fill()
+                    .font_medium()
+                    .text_size(13)
+                    .selectable();
+                if let Some(detail) = usage.breakdown(l) {
+                    ui.text(detail).w_fill().muted().text_size(12).selectable();
+                }
+            }
             ui.row().w_fill().gap(7).items_center().children(|ui| {
                 jump = ui
                     .button(l.t("desk_jump"))

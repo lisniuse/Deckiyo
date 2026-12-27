@@ -281,6 +281,19 @@ impl Tracker {
         }
         let key = format!("agent:{id}");
         match method {
+            "thread/tokenUsage/updated" => {
+                if let Some(Target {
+                    id: TargetId::Codex { turn },
+                    ..
+                }) = self.targets.get(&key)
+                    && p["turnId"] == turn.as_str()
+                    && let Some(snapshot) = usage::codex(&p["tokenUsage"])
+                    && let Some(mut task) = crate::background::task(&key, "", Status::Running, "")
+                {
+                    task.child_usage = Some(Box::new(snapshot));
+                    ch.cx.emit(Event::Tool(task));
+                }
+            }
             "turn/started" => {
                 if let Some(Target {
                     id: TargetId::Codex { turn },

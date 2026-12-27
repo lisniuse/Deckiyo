@@ -723,7 +723,7 @@ mod tests {
         h.select_scope(Scope::Recent, true, c, Lang::En);
         h.text = "manually rewritten".into();
         h.select_scope(Scope::Recent, false, c, Lang::En);
-        assert_eq!(h.text,"manually rewritten");
+        assert_eq!(h.text, "manually rewritten");
         assert!(!h.include_files && !h.error.is_empty());
     }
 

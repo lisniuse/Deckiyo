@@ -64,13 +64,19 @@ def run_test(exe, cli, d):
             "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "PATHEXT", "LANG"}}
         for name in ("TMP", "TEMP", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA"):
             env[name] = d
-        env.update(CODEWHALE_HOME=str(root), CODEWHALE_TELEMETRY="0", GATEWAY_API_KEY="local-test",
+        env.update(CODEWHALE_HOME=str(root), CODEWHALE_TELEMETRY="0", CODEWHALE_SECRET_BACKEND="file",
+                   CODEWHALE_UPDATE_MODE="off", GATEWAY_API_KEY="local-test",
                    PILOTDECK_CLI=str(cli), PILOTDECK_PORT=str(server.server_port))
         server.checks = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            subprocess.run([exe, "--ignored", "--exact", "routes::tests::isolated_provider_probe"],
-                           env=env, cwd=d, check=True, timeout=95)
+            run = subprocess.run(
+                [exe, "--ignored", "--exact", "routes::tests::isolated_provider_probe"],
+                env=env, cwd=d, capture_output=True, timeout=95)
+            print((run.stdout + run.stderr).decode("utf8", "replace"), flush=True)
+            run.check_returncode()
+            if b"1 passed" not in run.stdout:
+                raise RuntimeError("The model probe did not run")
             assert server.checks == [(model,) + (True,) * 6 for model in ("probe-v1", "denied")]
         finally:
             server.shutdown()

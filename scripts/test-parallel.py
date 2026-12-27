@@ -74,16 +74,29 @@ def main():
     with workspace() as root, fixture(root) as server:
         (root / "isolated-parallel").touch()
         url = f"http://127.0.0.1:{server.server_port}"
-        env = dict(os.environ, CODEWHALE_HOME=str(root / "state"),
+        build = subprocess.check_output(
+            ["cargo", "test", "--release", "--locked", "--no-run", "--message-format=json"],
+            cwd=Path(__file__).resolve().parents[1], text=True)
+        exe = next(item["executable"] for item in map(json.loads, build.splitlines())
+                   if item.get("executable") and item["target"]["name"] == "deckiyo")
+        env = {k: v for k, v in os.environ.items() if k.upper() in {
+            "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR", "PATHEXT", "LANG"}}
+        for name in ("TMP", "TEMP", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA"):
+            env[name] = str(root)
+        env.update(CODEWHALE_HOME=str(root / "state"),
                    DEEPSEEK_API_KEY="local-test", DEEPSEEK_BASE_URL=url,
-                   CODEWHALE_TELEMETRY="0", PILOTDECK_CLI=str(cli),
+                   CODEWHALE_TELEMETRY="0", CODEWHALE_SECRET_BACKEND="file",
+                   CODEWHALE_UPDATE_MODE="off", PILOTDECK_CLI=str(cli),
                    PILOTDECK_STUB=url, PILOTDECK_WORK=str(root))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            return subprocess.call(
-                ["cargo", "test", "--release", "--locked", "cli_parallel",
-                 "--", "--ignored", "--nocapture"],
-                cwd=Path(__file__).resolve().parents[1], env=env)
+            run = subprocess.run(
+                [exe, "tests::parallel::cli_parallel", "--exact", "--ignored", "--nocapture"],
+                cwd=root, env=env, capture_output=True, timeout=120)
+            print((run.stdout + run.stderr).decode("utf8", "replace"), flush=True)
+            if not run.returncode and b"1 passed" not in run.stdout:
+                raise RuntimeError("The parallel CLI test did not run")
+            return run.returncode
         finally:
             server.shutdown()
 

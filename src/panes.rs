@@ -10,6 +10,15 @@ struct Slot {
     agent: Agent,
     anchor: Option<Anchor>,
     restore: bool,
+    // Keep the unsent choice without carrying permission overrides to a new focus.
+    choice: Choice,
+}
+
+#[derive(Clone, Default)]
+struct Choice {
+    model: String,
+    effort: Option<crate::effort::Effort>,
+    provider: String,
 }
 impl Slot {
     fn from_chat(c: &state::Chat, anchor: Option<Anchor>) -> Self {
@@ -19,6 +28,7 @@ impl Slot {
             agent: c.agent,
             anchor,
             restore: anchor.is_some(),
+            choice: Choice::default(),
         }
     }
     fn index(&self, deck: &Deck) -> Option<usize> {
@@ -32,7 +42,9 @@ impl Slot {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct Snapshot {
-    session: String,
+    session: Option<String>,
+    // A new chat has no session yet. Draft text and files stay in drafts.json.
+    new_chat: Option<(Agent, PathBuf)>,
     anchor: Option<Anchor>,
     expanded: Vec<usize>,
     second: bool,
@@ -106,7 +118,11 @@ impl Deck {
                 .reading
                 .filter(|(id, _)| *id == c.live.id)
                 .map(|(_, a)| a);
-            Slot::from_chat(c, anchor)
+            let mut slot = Slot::from_chat(c, anchor);
+            if c.agent.native() || c.session.is_none() || self.workspaces.temporary(&c.cwd) {
+                slot.choice.model.clone_from(&self.data.model);
+            }
+            slot
         } else {
             Slot {
                 id: None,
@@ -114,6 +130,11 @@ impl Deck {
                 agent: self.agent(),
                 anchor: None,
                 restore: false,
+                choice: Choice {
+                    model: self.data.model.clone(),
+                    effort: self.effort,
+                    provider: self.agents.draft_provider.clone(),
+                },
             }
         }
     }
@@ -122,16 +143,30 @@ impl Deck {
     }
     pub(crate) fn split_snapshot(&self) -> Option<Snapshot> {
         let slot = self.panes.peer.as_ref()?;
-        let c = &self.data.chats[slot.index(self)?];
-        if c.live.draft_only || self.workspaces.temporary(&c.cwd) {
+        let c = slot.index(self).map(|i| &self.data.chats[i]);
+        if self.workspaces.temporary(&slot.cwd)
+            || self.workspaces.temporary(&self.data.cwd)
+            || slot.id.is_some() && c.is_none_or(|c| c.live.draft_only || c.session.is_none())
+            || self.selected.is_some_and(|i| {
+                self.data.chats[i].live.draft_only || self.data.chats[i].session.is_none()
+            })
+        {
             return None;
         }
+        let new_chat = if slot.id.is_none() {
+            Some((slot.agent, slot.cwd.clone()))
+        } else if self.selected.is_none() {
+            Some((self.agent(), self.data.cwd.clone()))
+        } else {
+            None
+        };
         Some(Snapshot {
-            session: c.session.clone()?,
+            session: c.and_then(|c| c.session.clone()),
+            new_chat,
             anchor: slot.anchor,
             expanded: c
-                .turns
-                .iter()
+                .into_iter()
+                .flat_map(|c| c.turns.iter())
                 .enumerate()
                 .filter_map(|(idx, t)| t.activity.process_open.then_some(idx))
                 .collect(),
@@ -141,23 +176,54 @@ impl Deck {
         })
     }
     pub(crate) fn restore_split(&mut self, saved: Snapshot) {
-        if self.data.hidden.contains(&saved.session) {
-            return;
-        }
-        if let Some((i, c)) = self.data.chats.iter().enumerate().find(|(_, c)| {
-            c.session.as_ref() == Some(&saved.session)
-                && !self.workspaces.temporary(&c.cwd)
-                && !c.live.draft_only
-        }) && self.selected != Some(i)
+        let blank = saved
+            .new_chat
+            .filter(|(_, cwd)| cwd.is_dir() && !self.workspaces.temporary(cwd));
+        let peer = if let Some(session) = saved.session {
+            if self.data.hidden.contains(&session) {
+                return;
+            }
+            let Some((i, c)) = self.data.chats.iter().enumerate().find(|(_, c)| {
+                c.session.as_ref() == Some(&session)
+                    && !self.workspaces.temporary(&c.cwd)
+                    && !c.live.draft_only
+            }) else {
+                return;
+            };
+            if self.selected == Some(i) {
+                return;
+            }
+            if self.selected.is_none() {
+                let Some((agent, cwd)) = blank else {
+                    // The active session is no longer available. Keep the remaining chat.
+                    self.switch(Some(i));
+                    return;
+                };
+                self.data.cwd = cwd;
+                self.agents.draft = Some(agent);
+            }
+            Slot::from_chat(c, saved.anchor)
+        } else if let Some((agent, cwd)) = blank
+            && self.selected.is_some()
         {
-            self.panes.peer = Some(Slot::from_chat(c, saved.anchor));
-            self.panes.stacked = saved.stacked;
-            self.panes.second = saved.second;
-            self.panes.ratio = saved.ratio.clamp(0.15, 0.85);
-            self.panes.expanding = saved.expanded;
-        }
+            Slot {
+                id: None,
+                agent,
+                cwd,
+                anchor: None,
+                restore: false,
+                choice: Choice::default(),
+            }
+        } else {
+            return;
+        };
+        self.panes.peer = Some(peer);
+        self.panes.stacked = saved.stacked;
+        self.panes.second = saved.second;
+        self.panes.ratio = saved.ratio.clamp(0.15, 0.85);
+        self.panes.expanding = saved.expanded;
     }
-    pub(crate) fn before_switch_pane(&mut self, i: usize) -> Option<Anchor> {
+    pub(crate) fn before_switch_pane(&mut self, i: usize) -> Option<(Option<Anchor>, String)> {
         let target = self.data.chats.get(i)?.live.id;
         if self.panes.peer() != Some(target) {
             return None;
@@ -166,7 +232,7 @@ impl Deck {
         let peer = self.panes.peer.replace(old)?;
         self.panes.second = !self.panes.second;
         self.panes.expanding.clear();
-        peer.anchor
+        Some((peer.anchor, peer.choice.model))
     }
     fn swap_panes(&mut self) {
         if let Some(i) = self.other_chat() {
@@ -180,6 +246,9 @@ impl Deck {
             self.stash_draft();
             self.data.cwd = new.cwd;
             self.agents.draft = Some(new.agent);
+            self.data.model = new.choice.model;
+            self.agents.draft_provider = new.choice.provider;
+            self.effort = new.choice.effort;
             (self.draft, self.files) = self.take_new_draft();
             self.panes.peer = Some(old);
             self.panes.second = !self.panes.second;
@@ -494,17 +563,21 @@ impl Deck {
                     });
                 }
             });
-        if !active && panel.hovered() && ui.input().pressed && action.is_none() {
+        // Let controls inside the other pane finish a click before moving focus.
+        // Switching on mouse-down can redirect mouse-up to an unrelated control.
+        if !active && self.panes.second != second && panel.clicked() && action.is_none() {
             *action = Some(PaneAction::Activate);
         }
         if !active && panel.hovered() && !ui.dropped_files().is_empty() {
-            *action = Some(PaneAction::Attach(
-                ui.dropped_files()
-                    .iter()
-                    .filter(|p| p.is_file())
-                    .cloned()
-                    .collect(),
-            ));
+            let files: Vec<_> = ui
+                .dropped_files()
+                .iter()
+                .filter(|p| p.is_file())
+                .cloned()
+                .collect();
+            if !files.is_empty() {
+                *action = Some(PaneAction::Attach(files));
+            }
         }
     }
     pub(crate) fn split_view(&mut self, ui: &mut Ui<'_>, width: f32, height: f32) {

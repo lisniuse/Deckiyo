@@ -134,7 +134,10 @@ impl Deck {
                     continue;
                 }
                 let draft = rec.draft.load(self);
-                if self.selected.is_none() && self.agent() == rec.agent && self.data.cwd == rec.cwd
+                if !self.layout.restoring_split()
+                    && self.selected.is_none()
+                    && self.agent() == rec.agent
+                    && self.data.cwd == rec.cwd
                 {
                     if self.draft.is_empty() && self.files.is_empty() {
                         (self.draft, self.files) = draft;

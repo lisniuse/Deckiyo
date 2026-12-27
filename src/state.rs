@@ -727,7 +727,7 @@ impl Deck {
         }
     }
     pub fn switch(&mut self, idx: Option<usize>) {
-        let peer_anchor = idx.and_then(|i| self.before_switch_pane(i));
+        let peer = idx.and_then(|i| self.before_switch_pane(i));
         self.layout.pending = false;
         self.layout.jump = None;
         if let Some(i) = self.selected {
@@ -793,7 +793,12 @@ impl Deck {
         });
         self.focus = true;
         self.end = true;
-        if let Some(anchor) = peer_anchor
+        if let Some((_, model)) = &peer
+            && !model.is_empty()
+        {
+            self.data.model.clone_from(model);
+        }
+        if let Some((Some(anchor), _)) = peer
             && let Some(i) = idx
         {
             self.layout.jump = Some((self.data.chats[i].live.id, anchor));

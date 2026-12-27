@@ -54,6 +54,9 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    pub(crate) fn restoring_split(&self) -> bool {
+        self.pending && self.saved.split.is_some()
+    }
     pub(crate) fn options(&self, mut options: Options) -> Options {
         if let Some((w, h)) = self.saved.size {
             options = options.size(w.clamp(740., 16384.), h.clamp(550., 16384.));
@@ -194,6 +197,9 @@ impl Deck {
             }
             if let Some(split) = self.layout.saved.split.take() {
                 self.restore_split(split);
+                if self.selected.is_none() && self.draft.is_empty() && self.files.is_empty() {
+                    (self.draft, self.files) = self.take_new_draft();
+                }
             }
             match self.layout.saved.page.as_str() {
                 "skills" => self.action(ui, "skills"),

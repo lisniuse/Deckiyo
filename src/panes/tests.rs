@@ -274,3 +274,128 @@ fn keys_cycle_matches_without_sending_draft() {
         assert!(!deck.any_running());
     }
 }
+
+#[test]
+fn restart_restores_split_with_an_unsent_draft_on_either_side() {
+    for focus_draft in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("sample");
+        std::fs::create_dir(&folder).unwrap();
+        let make = || {
+            let mut d = fixture(tmp.path(), Lang::En);
+            d.data.cwd = folder.clone();
+            for c in &mut d.data.chats {
+                c.cwd = folder.clone();
+            }
+            d
+        };
+        let mut a = make();
+        a.load_drafts();
+        a.switch(Some(0));
+        a.draft = "existing chat draft".into();
+        a.data.model = "my-selected-model".into();
+        a.split_with(0, false);
+        a.select_agent(Agent::Codex);
+        a.draft = "new chat draft".into();
+        a.data.model = "alternative-model".into();
+        a.effort = Some(crate::effort::Effort::High);
+        a.mode_override = Some(Mode::Yolo);
+        a.swap_panes();
+        assert_eq!(a.data.model, "my-selected-model");
+        assert!(a.mode_override.is_none());
+        assert_eq!(a.draft, "existing chat draft");
+        a.swap_panes();
+        assert_eq!(a.data.model, "alternative-model");
+        assert_eq!(a.effort, Some(crate::effort::Effort::High));
+        assert!(a.mode_override.is_none());
+        if !focus_draft {
+            a.swap_panes();
+        }
+        a.save_layout();
+        a.flush_drafts();
+        let layout = std::fs::read_to_string(tmp.path().join("window.json")).unwrap();
+        assert!(!layout.contains("chat draft") && !layout.contains("alternative-model"));
+        let mut b = make();
+        b.data.agents.default = Agent::Codex;
+        b.read_layout(tmp.path());
+        b.load_drafts();
+        let mut theme = crate::theme(false);
+        theme.motion = 0.;
+        let mut ctx = Context::new(theme);
+        let mut canvas = Offscreen::new(1350., 780., 1.).unwrap();
+        for _ in 0..6 {
+            ctx.frame(&mut canvas, &mut b);
+        }
+        assert!(b.panes.open());
+        assert_eq!(b.panes.second, focus_draft);
+        if !focus_draft {
+            b.swap_panes();
+        }
+        assert_eq!(b.selected, None);
+        assert_eq!(b.agent(), Agent::Codex);
+        assert_eq!(b.draft, "new chat draft");
+        assert!(b.mode_override.is_none());
+        b.swap_panes();
+        assert_eq!(b.selected, Some(0));
+        assert_eq!(b.draft, "existing chat draft");
+        assert_eq!(b.agent(), Agent::CodeWhale);
+    }
+}
+
+#[test]
+fn scrolling_and_closing_the_other_pane_does_not_change_the_active_conversation() {
+    use cpui::accesskit::Role;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = fixture(tmp.path(), Lang::En);
+    for c in &mut a.data.chats {
+        let t = &mut c.turns[0];
+        t.answer = "Content in the other pane.\n\n".repeat(125);
+    }
+    a.switch(Some(0));
+    a.split_with(1, false);
+    a.draft = "left".into();
+    a.mode_override = Some(Mode::Chat);
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1370., 810., 1.).unwrap();
+    let geometry = |ctx: &Context, label: &str| {
+        ctx.accessibility()
+            .nodes
+            .into_iter()
+            .filter(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+            .filter_map(|(_, n)| n.bounds())
+            .map(|r| (((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32))
+            .collect::<Vec<_>>()
+    };
+    let draw = |ctx: &mut Context, canvas: &mut Offscreen, app: &mut Deck| {
+        for _ in 0..6 {
+            ctx.frame(canvas, app);
+        }
+    };
+    draw(&mut ctx, &mut canvas, &mut a);
+    let jump = a.data.lang.t("jump_latest");
+    assert!(geometry(&ctx, jump).is_empty());
+    ctx.input.pointer = Some((1030., 350.));
+    ctx.input.scroll = -470.;
+    draw(&mut ctx, &mut canvas, &mut a);
+    let positions = geometry(&ctx, jump);
+    assert_eq!(positions.len(), 1);
+    let (x, y) = positions[0];
+    assert!(x > 865. && y > 400., "{positions:?}");
+    assert_eq!(a.selected, Some(0));
+    assert_eq!(a.draft, "left");
+    click(&mut ctx, &mut canvas, &mut a, x, y);
+    draw(&mut ctx, &mut canvas, &mut a);
+    assert!(geometry(&ctx, jump).is_empty());
+    assert_eq!(a.selected, Some(0));
+    let (x, y) = geometry(&ctx, a.data.lang.t("pane_close"))
+        .into_iter()
+        .find(|(x, _)| *x > 1100.)
+        .unwrap();
+    click(&mut ctx, &mut canvas, &mut a, x, y);
+    assert!(!a.panes.open());
+    assert_eq!(a.selected, Some(0));
+    assert_eq!(a.draft, "left");
+    assert_eq!(a.mode_override, Some(Mode::Chat));
+}

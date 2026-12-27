@@ -839,3 +839,59 @@ fn backend_switcher_and_visible_sidebar_agree() {
     );
     preview(&canvas, "backend-menu-dark");
 }
+
+#[test]
+fn codewhale_history_keeps_latest_visible_and_folds_older_runs() {
+    use crate::tests::click_named;
+    let mut a = Deck::new();
+    a.data.lang = Lang::Zh;
+    a.data.cwd = "Atlas".into();
+    a.center.fixture = true;
+    a.hub.page = TASKS;
+    a.center.current = TASKS;
+    a.center.root = a.data.cwd.clone();
+    a.center.exe = a.data.exe.clone();
+    a.data.dark = true;
+    let task = json!({"id":"summary","name":"项目日报"});
+    let runs = json!([
+        {"id":"old","automation_id":"summary","status":"failed","scheduled_for":"2026-10-01T09:00:00Z","error":"模型暂不可用"},
+        {"id":"latest","automation_id":"summary","thread_id":"thr_test","turn_id":"turn_b","status":"completed","started_at":"2026-10-02T09:00:00Z","_answer":"完成了 **3 项** 本地检查，测试均已通过。"}
+    ]);
+    a.center.feed = vec![delivery::Entry::new(&task, &runs)];
+    a.center.run_task = Some(task);
+    let older = run_history::label(a.data.lang, run_history::timestamp(&runs[0]));
+    a.center.detail = Some(("task_runs", runs));
+    let mut t = crate::theme(true);
+    t.motion = 0.;
+    let mut ctx = Context::new(t);
+    let mut canvas = Offscreen::new(1000., 740., 1.).unwrap();
+    for _ in 0..6 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    let visible = |ctx: &Context, key| {
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(Lang::Zh.t(key)))
+    };
+    assert!(visible(&ctx, "task_follow"));
+    assert!(!visible(&ctx, "task_retry"));
+    click_named(
+        &mut ctx,
+        &mut canvas,
+        &mut a,
+        &Lang::Zh.t("runs_earlier").replace("{n}", "1"),
+    );
+    click_named(
+        &mut ctx,
+        &mut canvas,
+        &mut a,
+        &format!("{older} · {}", Lang::Zh.t("task_failed")),
+    );
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    assert!(visible(&ctx, "task_retry"));
+    assert!(a.center.pending.is_none() && a.center.busy.is_none() && a.center.opening.is_none());
+    preview(&canvas, "native-scheduled-history");
+}

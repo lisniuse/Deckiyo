@@ -1337,5 +1337,15 @@
   "pr_unknown": "未知",
   "pr_unsaved": "请先完成或放弃未提交的草稿。",
   "pr_waiting": "等待中",
-  "diff_unsaved": "请先保存或取消当前行的批注。"
+  "diff_unsaved": "请先保存或取消当前行的批注。",
+  "runs_latest": "最近一次执行",
+  "runs_earlier": "更早的运行记录（{n}）",
+  "runs_no_time": "未知时间",
+  "runs_interrupted": "已中断",
+  "runs_scheduled": "按计划",
+  "runs_manual": "手动执行",
+  "runs_catch_up": "补跑",
+  "runs_original_time": "原计划时间 {time}",
+  "runs_legacy": "旧版只记录最近一次执行时间，可打开关联会话查看完整对话。",
+  "runs_more": "加载更早的记录（还剩 {n} 条）"
 }

@@ -6,6 +6,7 @@ mod editor;
 mod jobs;
 mod local;
 mod policy;
+pub(crate) mod run_history;
 pub(crate) mod runtime;
 mod timing;
 mod view;
@@ -59,6 +60,7 @@ pub struct Center {
     jobs: jobs::Panel,
     pub(crate) feed: Vec<delivery::Entry>,
     pub(crate) loaded_runs: std::collections::HashMap<String, String>,
+    run_anchors: std::collections::HashMap<String, (usize, String)>,
     run_task: Option<V>,
     opening: Option<Receiver<Result<delivery::Loaded, String>>>,
     runtime: Option<Server>,

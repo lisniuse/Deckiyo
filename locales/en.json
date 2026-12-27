@@ -1337,5 +1337,15 @@
   "pr_unknown": "Unknown",
   "pr_unsaved": "Finish or discard the pending draft before continuing.",
   "pr_waiting": "Pending",
-  "diff_unsaved": "Save or cancel the current line comment first."
+  "diff_unsaved": "Save or cancel the current line comment first.",
+  "runs_latest": "Latest run",
+  "runs_earlier": "Earlier runs ({n})",
+  "runs_no_time": "Time unavailable",
+  "runs_interrupted": "Interrupted",
+  "runs_scheduled": "Scheduled",
+  "runs_manual": "Manual",
+  "runs_catch_up": "Catch-up",
+  "runs_original_time": "Originally scheduled for {time}",
+  "runs_legacy": "Earlier versions kept only the last run time. Open the linked chat for the full conversation.",
+  "runs_more": "Load older runs ({n} left)"
 }

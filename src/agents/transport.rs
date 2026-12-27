@@ -922,6 +922,22 @@ mod tests {
         }
     }
     #[test]
+    fn muse_requires_acknowledged_permissions_even_when_current_mode_matches() {
+        exchange(Agent::Muse, Mode::Read, |ch, out, _| {
+            let mut acp = acp::Acp::default();
+            let options = json!({"sessionId":"s1","configOptions":[{
+                "id":"approval-policy","category":"mode","currentValue":"promptUnmatched",
+                "options":[{"value":"promptUnmatched"},{"value":"allowAll"}]
+            }]});
+            acp.read(ch, &json!({"id":2,"result":options})).unwrap();
+            let message = out.last();
+            assert_eq!(message["method"], "session/set_config_option");
+            assert_eq!(message["params"]["configId"], "approval-policy");
+            assert!(acp.read(ch, &json!({"id":6,"result":{}})).is_err());
+            assert!(!ch.ready);
+        });
+    }
+    #[test]
     fn unattended_requests_never_wait_on_a_hidden_approval() {
         for agent in Agent::ALL.into_iter().filter(|a| !a.native()) {
             exchange(agent, Mode::Read, |ch, out, _| {

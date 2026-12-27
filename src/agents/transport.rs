@@ -238,6 +238,9 @@ impl Channel<'_> {
         if cx.stop.load(Ordering::Acquire) {
             return Ok(true);
         }
+        if cx.launch.agent == Agent::Muse && !muse::supports_acp(&cx.req.exe) {
+            return Err(cx.lang().t("muse_version").into());
+        }
         let mut cmd = cx
             .launch
             .agent
@@ -853,6 +856,8 @@ mod tests {
     #[test]
     fn builtin_acp_selects_mode_before_prompt_and_never_auto_answers_questions() {
         for (a, mode, initial, wanted) in [
+            (Agent::Muse, Mode::Read, "allowAll", "promptUnmatched"),
+            (Agent::Muse, Mode::Yolo, "promptUnmatched", "allowAll"),
             (Agent::OpenCode, Mode::Read, "build", "plan"),
             (Agent::OpenCode, Mode::Edit, "plan", "build"),
             (Agent::Antigravity, Mode::Read, "default", "plan"),
@@ -867,7 +872,7 @@ mod tests {
                 assert_eq!(
                     cmd.get_args()
                         .any(|arg| arg == "--dangerously-skip-permissions"),
-                    mode == Mode::Yolo
+                    a == Agent::Antigravity && mode == Mode::Yolo
                 );
                 let report = |active: &str| {
                     json!({"configOptions":[

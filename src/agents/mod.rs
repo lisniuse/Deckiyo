@@ -3,6 +3,7 @@ mod acp;
 pub(crate) mod builtin_acp;
 pub(crate) mod credentials;
 mod features;
+mod muse;
 mod native;
 pub(crate) use acp::Capabilities;
 pub(crate) mod bridge;
@@ -55,6 +56,7 @@ pub enum Agent {
     #[serde(rename = "opencode")]
     OpenCode,
     Pi,
+    Muse,
     Acp,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -91,7 +93,7 @@ pub struct Manager {
 }
 
 impl Agent {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::CodeWhale,
         Self::Codex,
         Self::Claude,
@@ -99,6 +101,7 @@ impl Agent {
         Self::Antigravity,
         Self::OpenCode,
         Self::Pi,
+        Self::Muse,
         Self::Acp,
     ];
     pub fn name(self) -> &'static str {
@@ -110,6 +113,7 @@ impl Agent {
             Self::Antigravity => "Antigravity CLI",
             Self::OpenCode => "OpenCode",
             Self::Pi => "Pi",
+            Self::Muse => "Muse Code",
             Self::Acp => "ACP",
         }
     }
@@ -122,11 +126,12 @@ impl Agent {
             Self::Antigravity => "AG",
             Self::OpenCode => "OC",
             Self::Pi => "PI",
+            Self::Muse => "MU",
             Self::Acp => "ACP",
         }
     }
     pub(crate) fn builtin_acp(self) -> bool {
-        matches!(self, Self::Antigravity | Self::OpenCode)
+        matches!(self, Self::Antigravity | Self::OpenCode | Self::Muse)
     }
     pub(crate) fn managed_acp(self) -> bool {
         self == Self::Acp || self.builtin_acp()
@@ -179,6 +184,7 @@ impl Agent {
             Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
+            Self::Muse => "muse",
             Self::Acp => return PathBuf::new(),
         };
         let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -194,6 +200,13 @@ impl Agent {
                 dirs.push(h.join(format!(".{program}/bin")));
             }
         }
+        if self == Self::Muse
+            && let Some(dir) = env::var_os("MUSE_INSTALL_DIR")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        {
+            dirs.insert(0, dir);
+        }
         #[cfg(windows)]
         if let Some(local) = env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -203,6 +216,9 @@ impl Agent {
                 local.join("jcode/bin"),
                 local.join("Microsoft/WinGet/Links"),
             ]);
+            if self == Self::Muse {
+                dirs.push(local.join("Programs/muse"));
+            }
             if self.builtin_acp() {
                 dirs.push(local.join(program).join("bin"));
             }
@@ -222,8 +238,8 @@ impl Agent {
                     "x64"
                 };
                 let target = if arch == "arm64" { "aarch64" } else { "x86_64" };
-                if self == Self::Pi {
-                    let shim = dir.join("pi.cmd");
+                if matches!(self, Self::Pi | Self::Muse) {
+                    let shim = dir.join(format!("{program}.cmd"));
                     if self.valid_path(&shim) {
                         return shim;
                     }
@@ -389,7 +405,10 @@ impl Context<'_> {
     }
     fn session(&self) -> Result<Option<&str>, String> {
         if self.req.temporary
-            && matches!(self.launch.agent, Agent::Claude | Agent::Codex | Agent::Pi)
+            && matches!(
+                self.launch.agent,
+                Agent::Claude | Agent::Codex | Agent::Pi | Agent::Muse
+            )
         {
             return Ok(None);
         }
@@ -419,7 +438,7 @@ pub fn run(cx: Context<'_>) -> Result<bool, String> {
         Agent::Pi => Channel::run(cx, pi::Pi::default()),
         Agent::Claude => Channel::run(cx, claude::Claude::default()),
         Agent::Codex => Channel::run(cx, codex::Codex::default()),
-        Agent::Jcode | Agent::Antigravity | Agent::OpenCode | Agent::Acp => {
+        Agent::Jcode | Agent::Antigravity | Agent::OpenCode | Agent::Muse | Agent::Acp => {
             Channel::run(cx, acp::Acp::default())
         }
         Agent::CodeWhale => unreachable!(),

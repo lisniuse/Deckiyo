@@ -389,6 +389,7 @@ impl Protocol for Acp {
                     return ch.result(v, json!({"outcome":{"outcome":"cancelled"}}));
                 }
                 if (ch.cx.launch.agent == Agent::Jcode || ch.cx.launch.agent.builtin_acp())
+                    && ch.cx.launch.agent != Agent::Muse
                     && ch.cx.mode() == Mode::Yolo
                 {
                     return ch.result(v,json!({"outcome":{"outcome":"selected","optionId":Self::option(v,"allow_once")}}));
@@ -433,7 +434,7 @@ impl Protocol for Acp {
                 if let Some(id) = self
                     .requested_mode
                     .as_ref()
-                    .filter(|id| **id != self.caps.current)
+                    .filter(|id| ch.cx.launch.agent == Agent::Muse || **id != self.caps.current)
                 {
                     if !self.caps.modes.iter().any(|(key, _)| key == id) {
                         return Err(ch.cx.lang().t("acp_changed").into());
@@ -451,6 +452,13 @@ impl Protocol for Acp {
                 self.configure_model(ch)
             }
             Some(6) => {
+                if ch.cx.launch.agent == Agent::Muse {
+                    let mut check = Capabilities::default();
+                    check.update(result);
+                    if self.requested_mode.as_deref() != Some(check.current.as_str()) {
+                        return Err(ch.cx.lang().t("acp_changed").into());
+                    }
+                }
                 self.observe(ch, result);
                 if self
                     .requested_mode

@@ -976,6 +976,7 @@ impl Deck {
                         crate::agents::Agent::Codex
                             | crate::agents::Agent::Claude
                             | crate::agents::Agent::Pi
+                            | crate::agents::Agent::Muse
                     ))
                 && let Some((index, next)) = c
                     .turns
@@ -1050,6 +1051,7 @@ impl Deck {
                 crate::agents::Agent::Claude
                     | crate::agents::Agent::Codex
                     | crate::agents::Agent::Pi
+                    | crate::agents::Agent::Muse
             )
             && !chat.turns.is_empty()
         {

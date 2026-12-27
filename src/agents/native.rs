@@ -7,6 +7,13 @@ pub(super) fn config_home(agent: Agent) -> Option<PathBuf> {
     match agent {
         Agent::Pi => history::home(agent),
         Agent::Antigravity => Some(home.join(".gemini/antigravity-cli")),
+        Agent::Muse => Some(
+            env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(".config"))
+                .join("muse"),
+        ),
         Agent::OpenCode => Some(
             env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
@@ -21,6 +28,9 @@ pub(super) fn paths(a: Agent, cwd: &Path) -> Vec<PathBuf> {
     let Some(home) = config_home(a) else {
         return vec![];
     };
+    if a == Agent::Muse {
+        return vec![home.join("settings.json"), cwd.join(".muse/settings.json")];
+    }
     if a == Agent::Pi {
         return vec![
             home.join("models.json"),

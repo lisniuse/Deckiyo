@@ -13,6 +13,7 @@ pub enum Effort {
     Max,
     Minimal,
     Xhigh,
+    Ultra,
 }
 
 impl Effort {
@@ -26,7 +27,7 @@ impl Effort {
     ];
     pub fn flag(self) -> &'static str {
         [
-            "auto", "off", "low", "medium", "high", "max", "minimal", "xhigh",
+            "auto", "off", "low", "medium", "high", "max", "minimal", "xhigh", "ultra",
         ][self as usize]
     }
     pub(crate) fn agent_parse(s: &str) -> Option<Self> {
@@ -34,6 +35,7 @@ impl Effort {
             "none" => Some(Self::Off),
             "minimal" => Some(Self::Minimal),
             "xhigh" => Some(Self::Xhigh),
+            "ultra" => Some(Self::Ultra),
             _ => Self::parse(s).filter(|e| *e != Self::Auto),
         }
     }
@@ -57,6 +59,7 @@ impl Effort {
             "effort_max",
             "effort_minimal",
             "effort_xhigh",
+            "effort_ultra",
         ][self as usize])
     }
 }

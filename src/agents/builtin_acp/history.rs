@@ -294,7 +294,7 @@ fn read(
     id: Option<&str>,
     discovery: Option<(&Path, &str)>,
 ) -> Option<Vec<Chat>> {
-    if !agent.builtin_acp() || !ui::valid(exe) {
+    if !agent.builtin_acp() || !agent.valid_path(exe) {
         return None;
     }
     let launch = Launch {
@@ -357,7 +357,12 @@ pub(in crate::agents) fn options(
         .prefix("deckiyo-options-")
         .tempdir()
         .ok()?;
-    let mut result = read(agent, exe, cwd, None, Some((tmp.path(), model)))?;
+    let root = if agent == Agent::Muse {
+        tmp.path()
+    } else {
+        cwd
+    };
+    let mut result = read(agent, exe, root, None, Some((tmp.path(), model)))?;
     Some(result.pop()?.live.acp)
 }
 pub(crate) fn list(agent: Agent, exe: &Path) -> Option<Vec<Chat>> {
@@ -374,7 +379,7 @@ mod tests {
     #[test]
     fn loading_and_failed_replay_name_the_backend_and_preserve_the_draft() {
         use crate::i18n::Lang;
-        for a in [Agent::Antigravity, Agent::OpenCode] {
+        for a in [Agent::Antigravity, Agent::OpenCode, Agent::Muse] {
             let dir = tempfile::tempdir().unwrap();
             let mut app = Deck::new();
             app.data

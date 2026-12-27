@@ -33,6 +33,9 @@ fn npm(path: &Path) -> Option<Command> {
 }
 impl Agent {
     pub(super) fn valid_path(self, p: &Path) -> bool {
+        if self == Self::Muse && !ui::valid(p) {
+            return muse::binary(p).is_some();
+        }
         #[cfg(windows)]
         if self == Self::Pi && !ui::valid(p) {
             return npm(p).is_some();
@@ -40,6 +43,10 @@ impl Agent {
         ui::valid(p)
     }
     pub(super) fn command(self, p: &Path) -> Option<Command> {
+        if self == Self::Muse {
+            let path = muse::binary(p)?;
+            return Some(crate::engine::command(&path));
+        }
         #[cfg(windows)]
         if self == Self::Pi && !ui::valid(p) {
             return npm(p);

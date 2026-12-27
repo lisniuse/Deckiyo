@@ -30,6 +30,10 @@ fn links(a: Agent) -> Option<(&'static str, &'static str)> {
             "https://antigravity.google/docs/getting-started?tab=cli",
             "https://antigravity.google/changelog",
         )),
+        Agent::Muse => Some((
+            "https://dev.meta.ai/docs/muse-code",
+            "https://dev.meta.ai/docs/muse-code/changelog",
+        )),
         Agent::Pi => Some((
             "https://pi.dev/",
             "https://github.com/earendil-works/pi/releases",
@@ -79,6 +83,7 @@ fn agy_manifest(os: &str, arch: &str) -> Option<String> {
 }
 fn stable(a: Agent) -> Option<Version> {
     let (url, prefix) = match a {
+        Agent::Muse => return super::muse::stable(),
         Agent::Pi => {
             let bytes = app_update::fetch(
                 "https://registry.npmjs.org/@earendil-works%2fpi-coding-agent/latest",
@@ -128,7 +133,7 @@ fn local_version(line: &str) -> Option<Version> {
         .find_map(|word| Version::parse(word.strip_prefix('v').unwrap_or(word)).ok())
 }
 
-fn installed(a: Agent, exe: &Path) -> Option<Version> {
+pub(super) fn installed(a: Agent, exe: &Path) -> Option<Version> {
     if !a.valid_path(exe) {
         return None;
     }

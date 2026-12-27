@@ -1243,5 +1243,11 @@
   "acp_history_loading": "正在加载 {agent} 的会话记录…",
   "acp_history_error": "未能读取 {agent} 会话，请检查程序路径、登录状态和项目目录后刷新。",
   "builtin_plan": "使用 CLI 的计划模式，工具访问范围由后端控制。",
-  "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。"
+  "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。",
+  "muse_ask": "按需询问",
+  "muse_ask_hint": "Muse 会执行其规则已允许的操作，其他操作需要你确认。",
+  "muse_setup": "需要 Muse Code 1.4.25 或更高版本。请先在 Muse 中登录并选择可信工作区。Windows 支持官方安装的 muse.cmd。",
+  "muse_version": "无法确认 Muse Code 版本为 1.4.25 或更高，请检查安装和程序路径。",
+  "muse_task": "定时任务采用按需询问。Muse 已允许的操作可直接执行，遇到新的审批或提问时任务会停止。",
+  "effort_ultra": "极限"
 }

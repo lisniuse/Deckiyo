@@ -61,7 +61,9 @@ impl Entry {
                     && !id.contains(char::is_whitespace)
                     && !id.contains(':')
             }
-            Agent::Acp | Agent::Pi | Agent::Antigravity | Agent::OpenCode => !self.model.is_empty(),
+            Agent::Acp | Agent::Pi | Agent::Antigravity | Agent::OpenCode | Agent::Muse => {
+                !self.model.is_empty()
+            }
             Agent::CodeWhale => false,
         }
     }
@@ -279,7 +281,7 @@ impl Deck {
         let title = match a {
             Agent::Codex => format!("{} · {}", l.t("mb_presets"), l.t("protocol_responses")),
             Agent::Claude => format!("{} · {}", l.t("mb_presets"), l.t("protocol_messages")),
-            Agent::Acp | Agent::Pi | Agent::Antigravity | Agent::OpenCode => {
+            Agent::Acp | Agent::Pi | Agent::Antigravity | Agent::OpenCode | Agent::Muse => {
                 l.t("mb_acp_presets").to_string()
             }
             _ => l.t("mb_presets").to_string(),
@@ -308,7 +310,9 @@ impl Deck {
         ui.text(l.t(match a {
             Agent::Jcode => "multi_jcode_provider",
             Agent::Acp => "multi_acp_provider",
-            Agent::Pi | Agent::Antigravity | Agent::OpenCode => "backend_own_providers",
+            Agent::Pi | Agent::Antigravity | Agent::OpenCode | Agent::Muse => {
+                "backend_own_providers"
+            }
             _ => "multi_provider_hint",
         }))
         .w_fill()

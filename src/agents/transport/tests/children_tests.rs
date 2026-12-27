@@ -204,3 +204,76 @@ fn claude_stops_a_bound_local_agent_and_preserves_the_parent() {
         none(&out);
     });
 }
+
+#[test]
+fn opencode_closes_only_a_running_direct_child_with_negotiated_close_support() {
+    for close in [false, true] {
+        exchange(Agent::OpenCode, Mode::Read, |ch, out, rx| {
+            let mut p = acp::Acp::default();
+            let capabilities = if close {
+                json!({"sessionCapabilities":{"close":{}}})
+            } else {
+                json!({})
+            };
+            p.read(
+                ch,
+                &json!({"id":1,"result":{"protocolVersion":1,"agentCapabilities":capabilities}}),
+            )
+            .unwrap();
+            assert_eq!(out.last()["method"], "session/new");
+            p.read(
+                ch,
+                &json!({"id":2,"result":{
+                    "sessionId":"parent","configOptions":[{"id":"mode","category":"mode",
+                    "currentValue":"plan","options":[{"value":"plan"},{"value":"build"}]}]
+                }}),
+            )
+            .unwrap();
+            assert_eq!(out.last()["method"], "session/prompt");
+            let start = json!({"method":"_opencode/session/child_update","params":{"rootSessionId":"parent",
+                "parentSessionId":"parent","childSessionId":"child","type":"status","status":"running"}});
+            for (field, value) in [
+                ("rootSessionId", json!("other")),
+                ("parentSessionId", json!("nested")),
+                ("childSessionId", json!("parent")),
+                ("status", json!("created")),
+                ("_meta", json!({"isReplay":true})),
+                ("type", json!("update")),
+            ] {
+                let mut foreign = start.clone();
+                foreign["params"][field] = value;
+                p.read(ch, &foreign).unwrap();
+            }
+            assert!(
+                !rx.try_iter()
+                    .any(|e| matches!(e, Event::ChildControl(Change::Register { .. })))
+            );
+            p.read(ch, &start).unwrap();
+            if !close {
+                assert!(p.children().is_none());
+                none(&out);
+                return;
+            }
+            let id = ticket(&rx);
+            assert!(p.children().unwrap().request(ch, id));
+            let request = out.last();
+            assert_eq!(request["method"], "session/close");
+            assert_eq!(request["params"], json!({"sessionId":"child"}));
+            p.read(ch, &json!({"id":request["id"],"result":{}}))
+                .unwrap();
+            assert!(
+                !rx.try_iter()
+                    .any(|e| matches!(e,Event::Tool(t) if t.status==Status::Stopped))
+            );
+            let mut finished = start;
+            finished["params"]["status"] = json!("interrupted");
+            p.read(ch, &finished).unwrap();
+            assert!(!p.children().unwrap().request(ch, id));
+            assert!(
+                rx.try_iter()
+                    .any(|e| matches!(e,Event::Tool(t) if t.status==Status::Stopped))
+            );
+            assert!(!ch.done);
+        });
+    }
+}

@@ -2,6 +2,7 @@
 //! and process IDs never confer control of another task.
 mod claude;
 mod codex;
+mod opencode;
 pub(crate) mod whale;
 
 use super::{Agent, Channel, Context, Event};
@@ -133,12 +134,14 @@ fn clean(id: &str) -> bool {
 pub(super) struct Tracker {
     codex: codex::Children,
     claude: claude::Children,
+    closing: BTreeMap<String, (u64, Instant)>,
     targets: BTreeMap<String, Target>,
 }
 
 enum TargetId {
     Codex { turn: String },
     Claude { call: String },
+    OpenCode { root: String },
 }
 struct Target {
     ticket: u64,
@@ -181,6 +184,7 @@ impl Tracker {
     pub(super) fn expire(&mut self, c: &Context<'_>) {
         self.codex.expire();
         self.claude.expire();
+        self.closing.retain(|_, (_, start)| start.elapsed() < ACK);
         for t in self.targets.values_mut() {
             if t.requested.is_some_and(|start| start.elapsed() >= ACK) {
                 t.requested = None;
@@ -202,6 +206,9 @@ impl Tracker {
             }
             TargetId::Claude { .. } if ch.cx.launch.agent == Agent::Claude => {
                 self.claude.request(ch, key, ticket)
+            }
+            TargetId::OpenCode { root } if ch.cx.launch.agent == Agent::OpenCode => {
+                opencode::close(ch, root, key, ticket, &mut self.closing)
             }
             _ => false,
         };

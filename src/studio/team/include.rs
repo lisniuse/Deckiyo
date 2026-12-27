@@ -85,15 +85,7 @@ fn paths(bytes: &[u8]) -> Result<Vec<PathBuf>, &'static str> {
 }
 impl Plan {
     pub(super) fn scan(cwd: &Path) -> Result<Self, &'static str> {
-        let root = git(cwd, &["rev-parse", "--show-toplevel"])?;
-        let root = PathBuf::from(
-            std::str::from_utf8(&root)
-                .map_err(|_| INVALID)?
-                .trim_end_matches(['\r', '\n']),
-        );
-        if !root.is_absolute() {
-            return Err(INVALID);
-        }
+        let root = team::toplevel(cwd)?;
         let rules = Path::new(".worktreeinclude");
         if !root.join(rules).try_exists().map_err(|_| INVALID)? {
             return Err("tree_include_missing");
@@ -173,6 +165,18 @@ impl Plan {
     ) -> Result<Report, String> {
         let files = self.prepare(cwd).map_err(|k| l.t(k))?;
         let dest = team::create(cwd, base, name).map_err(|k| l.t(k))?;
+        // The source may rely on a local change to .gitignore. Check all
+        // destinations against the actual checkout before writing any file.
+        for (rel, _) in &files {
+            if !ignored_destination(&dest, rel) {
+                return Err(format!(
+                    "{}  {}\n{}",
+                    l.t("tree_include_exposed"),
+                    rel.display(),
+                    dest.display()
+                ));
+            }
+        }
         for (rel, bytes) in files {
             if store(&dest, &rel, &bytes).is_err() {
                 return Err(format!(
@@ -198,6 +202,20 @@ impl Plan {
             ui.checkbox(&mut entry.selected, label);
         }
     }
+}
+fn ignored_destination(dest: &Path, rel: &Path) -> bool {
+    // Copying rule files could invalidate the preflight of a later entry.
+    let Some(name) = rel.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case(".gitignore") {
+        return false;
+    }
+    let Some(path) = rel.to_str() else {
+        return false;
+    };
+    resolve(dest, rel, true).is_ok_and(|p| p.try_exists().is_ok_and(|exists| !exists))
+        && git(dest, &["check-ignore", "-q", "--", path]).is_ok()
 }
 fn store(dest: &Path, rel: &Path, bytes: &[u8]) -> Result<(), &'static str> {
     let path = resolve(dest, rel, true)?;
@@ -248,5 +266,67 @@ mod tests {
         for bad in ["../escape", ".Git/config", "/root"] {
             assert!(store(dest.path(), Path::new(bad), bytes).is_err());
         }
+    }
+
+    #[test]
+    fn destination_must_ignore_every_selection_before_copying_any_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let p = temp.path().join("project");
+        fs::create_dir(&p).unwrap();
+        git(&p, &["init", "-q"]).unwrap();
+        fs::write(p.join(".gitignore"), "a.local\nprivate/\n").unwrap();
+        fs::write(p.join(".worktreeinclude"), "*.local\nprivate/*.txt\n").unwrap();
+        git(&p, &["add", ".gitignore", ".worktreeinclude"]).unwrap();
+        git(
+            &p,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "test: ignore only a.local",
+            ],
+        )
+        .unwrap();
+        fs::write(p.join(".gitignore"), "a.local\nz.local\nprivate/\n").unwrap();
+        fs::write(p.join("a.local"), "first secret").unwrap();
+        fs::write(p.join("z.local"), "last secret").unwrap();
+        fs::create_dir(p.join("private")).unwrap();
+        fs::write(p.join("private/one.txt"), "nested").unwrap();
+        let mut plan = Plan::scan(&p).unwrap();
+        assert_eq!(plan.entries.len(), 3);
+        for e in &mut plan.entries {
+            e.selected = true;
+        }
+        let error = plan
+            .create(&p, temp.path(), "unsafe", Lang::Zh)
+            .err()
+            .unwrap();
+        assert!(error.contains("z.local"), "{error}");
+        let dest = team::trees(&p)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.branch == "deckiyo/unsafe")
+            .unwrap()
+            .path;
+        assert!(!dest.join("a.local").exists());
+        assert!(!dest.join("z.local").exists());
+        assert!(!dest.join("private/one.txt").exists());
+        assert!(git(&dest, &["status", "--porcelain"]).unwrap().is_empty());
+        let mut safe = Plan::scan(&p).unwrap();
+        for e in &mut safe.entries {
+            e.selected = e.path != Path::new("z.local");
+        }
+        let Report::Created(safe) = safe.create(&p, temp.path(), "safe", Lang::Zh).unwrap() else {
+            panic!("expected a new checkout")
+        };
+        assert_eq!(fs::read(safe.join("a.local")).unwrap(), b"first secret");
+        assert_eq!(fs::read(safe.join("private/one.txt")).unwrap(), b"nested");
+        assert!(!safe.join("z.local").exists());
+        assert!(git(&safe, &["status", "--porcelain"]).unwrap().is_empty());
     }
 }

@@ -19,9 +19,17 @@ pub(super) fn git_with_index(
     cmd.current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_PAGER", "cat");
+    // check-ignore consumes filenames directly and rejects pathspec magic.
+    if args.first() == Some(&"check-ignore") {
+        cmd.env_remove("GIT_LITERAL_PATHSPECS");
+    } else {
+        cmd.env("GIT_LITERAL_PATHSPECS", "1");
+    }
     for key in [
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
         "GIT_DIR",
         "GIT_INDEX_FILE",
         "GIT_WORK_TREE",

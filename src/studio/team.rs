@@ -54,6 +54,18 @@ pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
             .zip(b.canonicalize().ok())
             .is_some_and(|(a, b)| a == b)
 }
+fn toplevel(cwd: &Path) -> Result<PathBuf, &'static str> {
+    let bytes = git(cwd, &["rev-parse", "--show-toplevel"])?;
+    let root = PathBuf::from(
+        std::str::from_utf8(&bytes)
+            .map_err(|_| "desk_git_error")?
+            .trim_end_matches(['\r', '\n']),
+    );
+    if !root.is_absolute() {
+        return Err("desk_git_error");
+    }
+    Ok(root)
+}
 fn managed_dir(path: &Path, profile: &Path) -> bool {
     let parent = profile.join("worktrees");
     tools::plain_dir(path)

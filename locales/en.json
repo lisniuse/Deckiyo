@@ -1254,6 +1254,7 @@
   "tree_include_help": "Only checked files will be copied. They may contain secrets. Remove local copies manually before deleting the worktree.",
   "tree_include_empty": "No ignored files matched the rules.",
   "tree_include_partial": "Worktree created, but copying stopped. Check the new directory before use.",
+  "tree_include_exposed": "Worktree created without copying files. This path is not safely ignored in the new checkout.",
   "find_everywhere": "Search messages, tools and errors",
   "find_prev": "Previous match (Shift + Enter)",
   "find_next": "Next match (Enter)",

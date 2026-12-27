@@ -79,7 +79,8 @@ pub(crate) fn completed_image(item: &Value) -> Option<Tool> {
 }
 
 #[derive(Default)]
-struct Output {
+struct Output<'a> {
+    snapshot: Option<&'a mut crate::rewind::files::Capture>,
     // Item details are cumulative on replay. Keep byte offsets so reconnecting
     // or receiving a final item after deltas cannot repeat the response.
     seen: HashMap<String, usize>,
@@ -87,7 +88,7 @@ struct Output {
     compactions: HashSet<String>,
     has_text: [bool; 2],
 }
-impl Output {
+impl Output<'_> {
     fn text(&mut self, tx: &Sender<Event>, id: &str, kind: &str, text: &str, delta: bool) {
         if id.is_empty() || !matches!(kind, "agent_message" | "agent_reasoning") {
             return;
@@ -160,6 +161,32 @@ impl Output {
             _ => Status::Running,
         };
         let old = self.tools.insert(id.into(), status);
+        if let Some(c) = &mut self.snapshot
+            && old != Some(status)
+            && matches!(
+                name,
+                "write" | "edit" | "write_file" | "edit_file" | "apply_patch" | "delete_file"
+            )
+            && meta["input_redacted"] != true
+            && meta["response_redacted"] != true
+        {
+            // Use the structured call input for verification, never the result
+            // text. Do not put private metadata in the displayed activity.
+            let input = if !meta["tool_input"].is_null() {
+                meta["tool_input"].to_string()
+            } else if status == Status::Running {
+                detail.to_owned()
+            } else {
+                String::new()
+            };
+            c.observe(&Tool {
+                id: id.into(),
+                name: name.into(),
+                input,
+                status,
+                ..Default::default()
+            });
+        }
         if old.is_none() {
             let mut call = completed_image(item).unwrap_or_else(|| {
                 let input = if name == "present" && !meta["tool_input"].is_null() {
@@ -239,10 +266,18 @@ impl Turn<'_> {
             wake.wake();
         }
     }
-    fn watch(&self, stop: &AtomicBool, input: &Receiver<Reply>) -> Result<Value, String> {
+    fn watch(
+        &self,
+        stop: &AtomicBool,
+        input: &Receiver<Reply>,
+        snapshot: Option<&mut crate::rewind::files::Capture>,
+    ) -> Result<Value, String> {
         let l = self.lang;
         let mut calls = Calls::default();
-        let mut out = Output::default();
+        let mut out = Output {
+            snapshot,
+            ..Default::default()
+        };
         let mut interrupted = false;
         let mut failures = 0;
         let mut canceled_at = None;
@@ -380,6 +415,7 @@ pub(super) fn run(
     stop: &AtomicBool,
     input: &Receiver<Reply>,
     wake: Option<&cpui::Waker>,
+    snapshot: Option<&mut crate::rewind::files::Capture>,
 ) -> Result<bool, String> {
     if stop.load(Ordering::Acquire) {
         return Ok(true);
@@ -434,7 +470,7 @@ pub(super) fn run(
     if api.can_steer {
         let _ = tx.send(crate::studio::Signal::Ready.event());
     }
-    let turn = live.watch(stop, input).inspect_err(|_| {
+    let turn = live.watch(stop, input, snapshot).inspect_err(|_| {
         let _ = live.interrupt();
     })?;
     if !matches!(
@@ -619,6 +655,31 @@ impl Turn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_runtime_tools_can_prove_a_turn_without_exposing_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let mut capture = crate::rewind::files::begin(dir.path(), cwd.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut out = Output {
+            snapshot: Some(&mut capture),
+            ..Default::default()
+        };
+        let done = json!({"id":"a","kind":"tool_call","status":"completed","detail":"success",
+            "metadata":{"tool_name":"write","tool_input":{"path":"demo.txt","content":"local sample"}}});
+        std::fs::write(cwd.path().join("demo.txt"), "local sample").unwrap();
+        out.item(&tx, &done, Lang::En);
+        out.item(&tx, &done, Lang::En);
+        drop(out);
+        let id = capture.finish().unwrap();
+        let shown = crate::rewind::files::review(dir.path(), cwd.path(), id).unwrap();
+        assert_eq!(shown[0].after.as_deref(), Some("local sample"));
+        assert!(
+            rx.try_iter().all(
+                |event| !matches!(event,Event::Tool(ref t) if t.input.contains("local sample"))
+            )
+        );
+    }
     #[test]
     fn compaction_tracks_live_items_across_snapshots_and_terminal_events() {
         let (tx, rx) = mpsc::channel();

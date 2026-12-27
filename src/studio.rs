@@ -3,7 +3,7 @@ pub(crate) mod inbox;
 mod monitor;
 pub(crate) mod parts;
 mod queue;
-mod review;
+pub(crate) mod review;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -319,6 +319,7 @@ pub(crate) struct Studio {
     note: String,
     paths: Vec<PathBuf>,
     reviews: review::Review,
+    pub(crate) cards: review::inline::Cards,
     team: team::Team,
     stats: usize,
     inbox: inbox::Filters,

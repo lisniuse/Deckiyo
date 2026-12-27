@@ -439,6 +439,7 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 }
 struct Review {
     live: u64,
+    single_turn: bool,
     editing: bool,
     bound: bool,
     preserve: bool,
@@ -513,6 +514,18 @@ impl Deck {
         })
     }
     pub(crate) fn begin_rewind(&mut self, idx: usize, editing: bool, ui: &mut crate::Ui<'_>) {
+        self.open_rewind(idx, editing, false, ui);
+    }
+    pub(crate) fn restore_turn_files(&mut self, idx: usize, ui: &mut crate::Ui<'_>) {
+        self.open_rewind(idx, false, true, ui);
+    }
+    fn open_rewind(
+        &mut self,
+        idx: usize,
+        editing: bool,
+        single_turn: bool,
+        ui: &mut crate::Ui<'_>,
+    ) {
         if self.rewind.unresolved {
             self.rewind.show_recovery = true;
             return;
@@ -524,6 +537,17 @@ impl Deck {
             return;
         };
         let Some(turn) = c.turns.get(idx) else { return };
+        if single_turn
+            && (turn.trace.inherited
+                || self.workspaces.temporary(&c.cwd)
+                || !turn
+                    .checkpoint
+                    .as_deref()
+                    .is_some_and(|id| id != files::NONE && files::available(id)))
+        {
+            self.notice = self.data.lang.t("rewind_files_missing").into();
+            return;
+        }
         let lang = self.data.lang;
         if !c.live.flow.queue.is_empty() || self.maintenance_busy(&c.cwd) {
             self.notice = lang.t("desk_drain").into();
@@ -543,6 +567,7 @@ impl Deck {
         let expected = c
             .turns
             .iter()
+            .take(if single_turn { 0 } else { c.turns.len() })
             .map(|turn| {
                 let prompt = if c.agent.native() {
                     turn.prompt.clone()
@@ -567,11 +592,11 @@ impl Deck {
                     .iter()
                     .any(|t| matches!(t.continuation, Some(Continuation::Context))),
             expected,
-            checkpoints: c.turns[idx..]
+            checkpoints: c.turns[idx..if single_turn { idx + 1 } else { c.turns.len() }]
                 .iter()
                 .map(|t| t.checkpoint.clone().unwrap_or_default())
                 .collect(),
-            portable: context(&c.turns[..idx]).is_some(),
+            portable: !single_turn && context(&c.turns[..idx]).is_some(),
             target: t,
         };
         let bound = self.rewind_bound(c);
@@ -582,19 +607,38 @@ impl Deck {
         };
         self.rewind.review = Some(Review {
             live: c.live.id,
+            single_turn,
             editing,
             bound,
             preserve: bound || editing,
-            scope: Scope::default(),
+            scope: if single_turn {
+                Scope::Files
+            } else {
+                Scope::default()
+            },
             confirm: false,
             plan: None,
             error: String::new(),
             prompt: state::short(&attachments::notification_text(turn), 80),
-            count: c.turns.len() - idx,
+            count: if single_turn { 1 } else { c.turns.len() - idx },
             workspace: c.cwd.clone(),
         });
         self.rewind_worker(false, move |stop| {
-            Reply::Prepared(input.prepare(api, stop).map(Box::new))
+            let plan = if single_turn {
+                // A card restores only the displayed turn, without reconstructing
+                // or modifying the provider session or any following turns.
+                files::preview(&input.dir, &input.target.cwd, &input.checkpoints)
+                    .map_err(|key| lang.t(key).to_owned())
+                    .map(|paths| Plan {
+                        input,
+                        method: Method::Fresh,
+                        paths,
+                        unavailable: None,
+                    })
+            } else {
+                input.prepare(api, stop)
+            };
+            Reply::Prepared(plan.map(Box::new))
         });
         ui.open_dialog(dialog::ID);
     }
@@ -611,6 +655,7 @@ impl Deck {
         };
         let c = &self.data.chats[i];
         if self.desktop.exiting
+            || r.single_turn && (scope != Scope::Files || plan.input.checkpoints.len() != 1)
             || !c.live.flow.queue.is_empty()
             || self.maintenance_busy(&c.cwd)
             || self.workspace_busy(&c.cwd)

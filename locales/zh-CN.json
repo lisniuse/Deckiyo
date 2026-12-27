@@ -1140,7 +1140,7 @@
   "desk_review": "变更审查",
   "desk_git": "工作区相对 HEAD",
   "desk_snapshot": "已验证的轮次检查点",
-  "desk_diff_hint": "打开文件，点击行号添加批注。工作区差异可能包含其他来源的修改。",
+  "desk_diff_hint": "打开文件，点击或拖动行号添加批注。工作区差异可能包含其他来源的修改。",
   "desk_feedback": "批注放入输入框",
   "desk_review_prompt": "请逐条处理下面的审查意见，修改前先核对文件当前内容与引用行是否一致。",
   "desk_existing": "上次的批注尚未处理，请先加入草稿或删除后再刷新。",
@@ -1243,5 +1243,18 @@
   "acp_history_loading": "正在加载 {agent} 的会话记录…",
   "acp_history_error": "未能读取 {agent} 会话，请检查程序路径、登录状态和项目目录后刷新。",
   "builtin_plan": "使用 CLI 的计划模式，工具访问范围由后端控制。",
-  "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。"
+  "opencode_build": "使用 OpenCode 的构建模式，按后端请求确认权限。",
+  "turn_restore": "还原本轮文件",
+  "turn_restore_help": "仅撤销本轮已验证的文件修改，保留对话和后续轮次。",
+  "diff_added": "新增",
+  "diff_deleted": "删除",
+  "diff_modified": "修改",
+  "diff_renamed": "重命名",
+  "diff_no_text": "没有可预览的文本改动。",
+  "turn_more": "显示更多文件（剩余 {n} 个）",
+  "turn_files": "本轮变更 · {n} 个文件",
+  "turn_loading": "正在读取本轮改动…",
+  "turn_unavailable": "此轮次的变更记录不可用。",
+  "diff_range_hint": "点击或拖动行号添加批注，按住 Shift 点击可扩选同一差异块内最多 200 行。",
+  "diff_no_newline": "文件末尾没有换行符"
 }

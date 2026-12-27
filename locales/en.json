@@ -1140,7 +1140,7 @@
   "desk_review": "Review changes",
   "desk_git": "Workspace vs HEAD",
   "desk_snapshot": "Verified checkpoint",
-  "desk_diff_hint": "Open a file and click a line number to add a note. Workspace diffs include changes from any source.",
+  "desk_diff_hint": "Click or drag line numbers to add a note. Workspace diffs include changes from any source.",
   "desk_feedback": "Add notes to draft",
   "desk_review_prompt": "Review these comments against the current files. Confirm that the referenced lines still match before making changes.",
   "desk_existing": "Unsent notes are still open. Add them to the draft or remove them before refreshing.",
@@ -1243,5 +1243,18 @@
   "acp_history_loading": "Loading {agent} chat history…",
   "acp_history_error": "Could not read {agent} history. Check the CLI path, sign-in and project directory, then refresh.",
   "builtin_plan": "Use the CLI plan mode. The CLI controls which tools can run.",
-  "opencode_build": "Use the CLI build mode and respond to its permission prompts."
+  "opencode_build": "Use the CLI build mode and respond to its permission prompts.",
+  "turn_restore": "Restore files from this turn",
+  "turn_restore_help": "Undo only the file edits verified for this turn. Keep the conversation and later turns.",
+  "diff_added": "Added",
+  "diff_deleted": "Deleted",
+  "diff_modified": "Modified",
+  "diff_renamed": "Renamed",
+  "diff_no_text": "No text changes to preview.",
+  "turn_more": "Show more files ({n} left)",
+  "turn_files": "Files changed this turn · {n}",
+  "turn_loading": "Reading the saved changes…",
+  "turn_unavailable": "The saved changes for this turn are unavailable.",
+  "diff_range_hint": "Click or drag the line numbers to comment. Shift-click extends your selection within a hunk, up to 200 lines.",
+  "diff_no_newline": "No newline at end of file"
 }

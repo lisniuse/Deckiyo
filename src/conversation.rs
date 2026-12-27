@@ -575,6 +575,29 @@ impl Deck {
                                             },
                                         );
                                         crate::deliverables::draw(ui, l, &chat.cwd, &turn.activity);
+                                        if !running
+                                            && let Some(profile) = self.file.as_deref()
+                                            && let Some(id) =
+                                                turn.checkpoint.as_deref().filter(|id| {
+                                                    *id != crate::rewind::files::NONE
+                                                        && crate::rewind::files::available(id)
+                                                })
+                                        {
+                                            use crate::studio::review::inline::{Action, Request};
+                                            let req = Request {
+                                                profile,
+                                                cwd: &chat.cwd,
+                                                id,
+                                                lang: l,
+                                                width: w,
+                                                can_restore: !busy && !turn.trace.inherited,
+                                            };
+                                            match self.studio.cards.draw(ui, req) {
+                                                Some(Action::Review) => extra = Some((idx, 3)),
+                                                Some(Action::Restore) => extra = Some((idx, 4)),
+                                                None => {}
+                                            }
+                                        }
                                         for msg in &turn.trace.steers {
                                             ui.text(format!("{}  {}", l.t("desk_injected"), msg))
                                                 .w_fill()
@@ -716,6 +739,7 @@ impl Deck {
                 0 => self.quote_turn(idx),
                 1 => self.branch_dialog(idx, ui),
                 2 => self.resume_draft(idx),
+                4 => self.restore_turn_files(idx, ui),
                 _ => {
                     self.studio_review_turn(idx, ui);
                 }

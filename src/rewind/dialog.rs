@@ -73,6 +73,8 @@ impl Deck {
                     .text_color(t.accent);
                 ui.text(l.t(if r.confirm {
                     "rewind_confirm"
+                } else if r.single_turn {
+                    "turn_restore"
                 } else if r.editing {
                     "rewind_edit"
                 } else {
@@ -102,7 +104,9 @@ impl Deck {
                             .font_medium()
                             .tooltip(&r.prompt);
                         ui.text(
-                            l.t(if r.scope.chat() {
+                            l.t(if r.single_turn {
+                                "turn_restore_help"
+                            } else if r.scope.chat() {
                                 "rewind_count"
                             } else {
                                 "rewind_count_files"
@@ -134,7 +138,7 @@ impl Deck {
                         .text_color(t.danger)
                         .font_medium()
                         .w_fill();
-                } else {
+                } else if !r.single_turn {
                     let can_restore = !p.paths.is_empty() && p.unavailable.is_none();
                     ui.row().w_fill().gap(6).children(|ui| {
                         for (scope, key) in [
@@ -244,10 +248,10 @@ impl Deck {
                         cancel = true;
                     }
                 }
-                let disabled = r
-                    .plan
-                    .as_ref()
-                    .is_none_or(|p| r.scope.chat() && p.portable(r.preserve) && !p.input.portable);
+                let disabled = r.plan.as_ref().is_none_or(|p| {
+                    r.scope.chat() && p.portable(r.preserve) && !p.input.portable
+                        || r.scope.files() && (p.paths.is_empty() || p.unavailable.is_some())
+                });
                 let b = ui
                     .button(l.t(if r.confirm {
                         "rewind_restore"

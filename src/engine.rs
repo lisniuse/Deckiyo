@@ -297,15 +297,15 @@ impl Job {
         let flag = stop.clone();
         let (replies, input) = mpsc::channel();
         thread::spawn(move || {
+            // Generic ACP can grant edits independently of the desktop mode.
+            let read_only =
+                !launch.agent.managed_acp() && matches!(req.mode, Mode::Chat | Mode::Read);
+            let mut snapshot = profile_dir
+                .as_deref()
+                .filter(|_| !req.temporary && !read_only)
+                .and_then(|dir| crate::rewind::files::begin(dir, &req.cwd));
             let result = if !launch.agent.native() {
-                // Only generic ACP may grant edits independently of the desktop mode.
-                let read_only =
-                    !launch.agent.managed_acp() && matches!(req.mode, Mode::Chat | Mode::Read);
-                let capture = profile_dir
-                    .as_deref()
-                    .filter(|_| !req.temporary && !read_only)
-                    .and_then(|dir| crate::rewind::files::begin(dir, &req.cwd))
-                    .map(std::cell::RefCell::new);
+                let capture = snapshot.map(std::cell::RefCell::new);
                 let checkpoint = history_hint.map(|h| h.checkpoint(&req, launch.agent));
                 let result = crate::agents::run(crate::agents::Context {
                     capture: capture.as_ref(),
@@ -336,20 +336,23 @@ impl Job {
                         }
                         match connection.get() {
                             Some(Some(api)) => {
-                                break interactive::run(
+                                let result = interactive::run(
                                     api,
                                     &req,
                                     &tx,
                                     &flag,
                                     &input,
                                     wake.as_ref(),
+                                    snapshot.as_mut(),
                                 );
+                                finish_native_snapshot(snapshot.take(), &tx);
+                                break result;
                             }
                             Some(None) => break Err(req.lang.t("runtime_start_error").into()),
                             None => thread::sleep(Duration::from_millis(40)),
                         }
                     },
-                    None => run(req, tx.clone(), &flag, limit),
+                    None => run(req, tx.clone(), &flag, limit, snapshot),
                 }
             };
             let stopped = result.unwrap_or_else(|e| {
@@ -476,11 +479,20 @@ impl TurnProcess {
 
 // Only an interrupted child counts as stopped. A late click during
 // snapshot collection must not discard a successfully completed reply.
+fn finish_native_snapshot(snapshot: Option<crate::rewind::files::Capture>, tx: &Sender<Event>) {
+    if let Some(id) = snapshot
+        .and_then(|c| c.finish())
+        .filter(|id| id != crate::rewind::files::NONE)
+    {
+        let _ = tx.send(Event::Checkpoint(id));
+    }
+}
 fn run(
     req: Request,
     tx: Sender<Event>,
     stop: &AtomicBool,
     limit: Option<std::num::NonZeroU32>,
+    mut snapshot: Option<crate::rewind::files::Capture>,
 ) -> Result<bool, String> {
     if stop.load(Ordering::Acquire) {
         return Ok(true);
@@ -518,12 +530,17 @@ fn run(
                 if let Event::Session(id) = &ev {
                     saved = Some(id.clone());
                 }
+                if let Event::Tool(tool) = &ev
+                    && let Some(c) = snapshot.as_mut()
+                {
+                    c.observe(tool);
+                }
                 if tx.send(ev).is_err() {
                     break;
                 }
             }
         }
-        saved
+        (saved, snapshot)
     });
     let errors = thread::spawn(move || {
         let mut buf = Vec::new();
@@ -560,11 +577,13 @@ fn run(
             }
         }
     };
-    if let Ok(Some(id)) = reader.join()
-        && let Some(home) = home
-        && let Some(details) = crate::history::latest(&home, &id, &prompt)
-    {
-        let _ = details_tx.send(Event::Snapshot(details));
+    if let Ok((saved, snapshot)) = reader.join() {
+        if let (Some(id), Some(home)) = (saved, home)
+            && let Some(details) = crate::history::latest(&home, &id, &prompt)
+        {
+            let _ = details_tx.send(Event::Snapshot(details));
+        }
+        finish_native_snapshot(snapshot, &details_tx);
     }
     let error = errors.join().unwrap_or_default();
     if !status.success() {

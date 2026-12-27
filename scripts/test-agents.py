@@ -217,6 +217,7 @@ def run(executable, agent, cli, home, url):
     if agent == "jcode":
         tests.append("rewind::tests::acp_new_session_only_receives_retained_text")
         tests.append("agents::jcode::background::sync_wait_loopback")
+        tests.append("agents::history::journal::tests::journal_import_loopback")
     for test in tests:
         if agent == "jcode" and test.endswith("diagnostic_loopback"):
             config_dir = home / "JCODE_HOME/config/jcode"

@@ -282,6 +282,7 @@ fn jcode_continuation(msg: &V) -> Option<String> {
     Some(crate::history::fingerprint(raw))
 }
 
+pub(crate) mod journal;
 mod muse;
 
 #[derive(Default)]
@@ -857,6 +858,7 @@ fn read_transcript(
     details: bool,
     index: Option<&Rollouts>,
 ) -> Option<(Chat, Option<u64>)> {
+    let mut modified = meta.modified().ok()?;
     let mut latest_input = None;
     let mut note_input = |row: &V| {
         latest_input = row["timestamp"]
@@ -895,22 +897,16 @@ fn read_transcript(
             }
         }
     } else if a == Agent::Jcode {
-        let reader = BufReader::new(fs::File::open(path).ok()?);
-        if meta.len() > 128 * 1024 * 1024 {
-            return None;
-        }
-        let snap: V = serde_json::from_reader(reader).ok()?;
-        if snap["id"] != id || !snap["parent_id"].is_null() {
-            return None;
-        }
-        t.cwd = snap["working_dir"].as_str()?.into();
-        t.title = snap["title"].as_str().unwrap_or_default().into();
-        t.model = snap["model"].as_str().unwrap_or_default().into();
-        for msg in snap["messages"].as_array()? {
+        let snapshot = journal::load(path, meta, id)?;
+        modified = snapshot.modified;
+        t.cwd = snapshot.cwd;
+        t.title = snapshot.title;
+        t.model = snapshot.model;
+        for msg in snapshot.messages {
             let before = t.turns.len();
-            t.jcode_message(msg);
+            t.jcode_message(&msg);
             if t.turns.len() > before {
-                note_input(msg);
+                note_input(&msg);
             }
         }
     } else {
@@ -961,12 +957,7 @@ fn read_transcript(
         session: Some(a.session_key(&t.cwd, id)),
         cwd: t.cwd,
         turns: t.turns,
-        stamp: meta
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_millis() as u64,
+        stamp: modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
         local_pin: false,
         provider: String::new(),
         external: true,
@@ -1041,7 +1032,7 @@ impl RecallHint {
         });
         let before = path.and_then(|path| {
             let meta = fs::symlink_metadata(&path).ok()?;
-            let current = Revision::from(&meta)?;
+            let current = Revision::transcript(agent, &path, &meta)?;
             if Some(current) != self.revision {
                 // A CLI may have appended one or more turns since the last
                 // import. Count them from this file only, on the job worker.
@@ -1130,7 +1121,7 @@ fn interrupted_at(
         if !meta.is_file() {
             return None;
         }
-        let revision = Revision::from(&meta)?;
+        let revision = Revision::transcript(agent, path, &meta)?;
         if last_read == Some(revision)
             || checkpoint
                 .before

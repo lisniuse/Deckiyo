@@ -68,6 +68,12 @@ struct Link {
     team: bool,
 }
 impl Trace {
+    pub(crate) fn last_child_step(&self, id: &str) -> Option<&str> {
+        self.children
+            .get(id)
+            .and_then(|steps| steps.last())
+            .map(String::as_str)
+    }
     pub(crate) fn child(&mut self, id: String, text: String) {
         if !text.is_empty() && (self.children.len() < 64 || self.children.contains_key(&id)) {
             let items = self.children.entry(id).or_default();

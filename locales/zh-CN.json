@@ -1424,5 +1424,12 @@
   "muse_setup": "需要 Muse Code 1.4.25 或更高版本。请先在 Muse 中登录并选择可信工作区。Windows 支持官方安装的 muse.cmd。",
   "muse_version": "无法确认 Muse Code 版本为 1.4.25 或更高，请检查安装和程序路径。",
   "muse_task": "定时任务采用按需询问。Muse 已允许的操作可直接执行，遇到新的审批或提问时任务会停止。",
-  "effort_ultra": "极限"
+  "effort_ultra": "极限",
+  "worker_count": "{n} 个后台任务和子代理",
+  "worker_all": "查看所有任务",
+  "worker_needed": "{n} 个会话需要处理",
+  "worker_quota": "等待额度恢复",
+  "worker_parent_model": "主会话模型",
+  "inbox_unread": "未读",
+  "worker_progress": "最新进度"
 }

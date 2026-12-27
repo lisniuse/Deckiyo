@@ -198,9 +198,14 @@ impl Form {
             failed: false,
         }
     }
+    pub(crate) fn approval(&self) -> bool {
+        self.review.is_some() || self.questions.iter().any(|q| q.id == "permission")
+    }
     pub fn status(&self, l: Lang) -> &'static str {
         l.t(if self.review.is_some() {
             "review_title"
+        } else if self.approval() {
+            "task_waiting"
         } else {
             "ask_waiting"
         })

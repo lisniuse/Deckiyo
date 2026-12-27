@@ -643,3 +643,84 @@ fn selected_send_key_queues_once_and_plain_enter_can_insert_lines() {
         assert_eq!(a.data.chats[0].live.flow.queue.len(), 1);
     }
 }
+
+#[test]
+fn worker_rows_and_pending_counts_route_to_their_own_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = sample(tmp.path());
+    let mut senders = vec![];
+    let mut theme = crate::theme(false);
+    theme.motion = 0.;
+    let mut ctx = Context::new(theme);
+    let mut canvas = Offscreen::new(1230., 820., 1.).unwrap();
+    let first = &mut a.data.chats[0];
+    first.title = "审查搜索逻辑".into();
+    first.turns[0].model="gpt-5.4".into();
+    first.cwd = PathBuf::from("Atlas");
+    first.turns[0].prompt = "检查搜索结果和空状态。".into();
+    first.turns[0].answer = "正在并行检查搜索逻辑和键盘导航。".into();
+    first.turns[0].activity.tools.clear();
+    for (label, output, status) in [
+        ("检查搜索结果", "读取 src/search.rs", Status::Running),
+        ("验证键盘导航", "完成", Status::Success),
+        ("检查空状态", "未通过", Status::Failed),
+    ] {
+        let id = format!("agent:{}", first.turns[0].activity.tools.len());
+        first.turns[0]
+            .activity
+            .append(crate::background::task(&id, label, status, output).unwrap());
+    }
+    let (job, tx, _) = Job::simulated();
+    senders.push(tx);
+    first.live.run = Some(RunningTurn::new(job, None));
+    a.data.cwd = first.cwd.clone();
+    for (i, label) in ["选择测试范围", "运行项目测试", "更新文档"]
+        .iter()
+        .enumerate()
+    {
+        let mut chat:Chat=serde_json::from_value(json!({"agent":"codex","title":label,"session":format!("fixture-{i}"),"cwd":"Atlas","turns":[]})).unwrap();
+        chat.turns.push(Turn {
+            prompt: label.to_string(),
+            ..Default::default()
+        });
+        if i == 2 {
+            chat.live.unread = true;
+        } else {
+            let (job, tx, _) = Job::simulated();
+            senders.push(tx);
+            let mut run = RunningTurn::new(job, None);
+            run.questions.push(crate::questions::Form::parse(&json!({"id":"q","request":{"questions":[{"id":if i==1{"permission"}else{"range"},"question":label,"allow_free_text":true}]}})).unwrap());
+            chat.live.run = Some(run);
+        }
+        a.data.chats.push(chat);
+    }
+    for _ in 0..8 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    preview(&canvas, "workers-zh");
+    let title = format!(
+        "检查搜索结果 · {}",
+        Lang::Zh.t(parts::status_key(Status::Running))
+    );
+    crate::tests::click_named(&mut ctx, &mut canvas, &mut a, &title);
+    assert_eq!(
+        a.studio.selected_task,
+        Some((a.data.chats[0].live.id, 0, 0))
+    );
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    preview(&canvas, "worker-detail");
+    ctx.input.push_shortcut(Shortcut::new(cpui::Key::Escape));
+    for _ in 0..6 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    a.data.closed_folders.insert(history::identity(&a.data.cwd));
+    for _ in 0..4 {
+        ctx.frame(&mut canvas, &mut a);
+    }
+    let label = Lang::Zh.t("worker_needed").replace("{n}", "2");
+    crate::tests::click_named(&mut ctx, &mut canvas, &mut a, &label);
+    assert!(matches!(a.selected, Some(1 | 2)));
+    assert!(a.current_run().is_some_and(|r| !r.questions.is_empty()));
+}

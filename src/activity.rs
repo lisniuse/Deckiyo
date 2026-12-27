@@ -280,6 +280,9 @@ impl Activity {
             }
             previous.status = t.status;
             previous.ms = t.ms.or(previous.ms);
+            if previous.input.is_empty() {
+                previous.input = t.input.clone();
+            }
             if previous.target.is_empty() || t.background_id() == Some("runtime:wait") {
                 previous.target = t.target;
             }

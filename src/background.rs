@@ -232,6 +232,9 @@ pub(crate) fn claude(v: &V) -> Option<Tool> {
     };
     let mut t = task(field(v, "task_id"), field(v, "description"), state, detail)?;
     t.ms = v["usage"]["duration_ms"].as_u64();
+    if let Some(model) = v["model"].as_str() {
+        t.input = pretty(serde_json::json!({"model":short(model,84)}));
+    }
     Some(t)
 }
 
@@ -259,6 +262,20 @@ pub(crate) fn codex_agents(item: &V) -> Vec<Tool> {
                 && let Some(t) = task(&format!("agent:{id}"), "", Status::Running, "")
             {
                 events.push(t);
+            }
+        }
+    }
+    if item["tool"] == "spawnAgent" {
+        let prompt = pretty(V::String(field(item, "prompt").into()));
+        let model = pretty(V::String(field(item, "model").into()));
+        for t in &mut events {
+            if !prompt.is_empty() {
+                t.target = short(prompt.lines().next().unwrap_or(""), 100);
+            }
+            if !prompt.is_empty() || !model.is_empty() {
+                t.input = pretty(
+                    serde_json::json!({"prompt":short(&prompt,4000),"model":short(&model,84)}),
+                );
             }
         }
     }

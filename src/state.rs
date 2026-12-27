@@ -85,6 +85,7 @@ impl RunningTurn {
     }
 }
 pub struct Live {
+    pub(crate) worker_fold: [Option<(usize, bool)>; 2],
     pub(crate) find: crate::find::Find,
     pub(crate) flow: crate::studio::Flow,
     pub id: u64,
@@ -107,6 +108,7 @@ impl Default for Live {
         Self {
             flow: Default::default(),
             find: Default::default(),
+            worker_fold: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             run: None,
             draft: String::new(),

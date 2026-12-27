@@ -16,8 +16,11 @@ fn toggle<T: Ord>(set: &mut BTreeSet<T>, key: T) {
         set.insert(key);
     }
 }
-fn waiting(c: &Chat) -> bool {
-    c.live.run.as_ref().is_some_and(|r| !r.questions.is_empty())
+pub(crate) fn waiting(c: &Chat) -> bool {
+    c.live
+        .run
+        .as_ref()
+        .is_some_and(|r| !r.job.stopping() && r.questions.iter().any(|q| !q.sending))
         || c.live.flow.failed.is_some()
         || c.live.flow.paused && !c.live.flow.queue.is_empty()
 }
@@ -27,7 +30,7 @@ pub(crate) fn failed(c: &Chat) -> bool {
             !t.error.is_empty() && !t.trace.dismissed && !crate::conversation::cancelled(t)
         })
 }
-pub(super) fn attention(c: &Chat) -> bool {
+pub(crate) fn attention(c: &Chat) -> bool {
     waiting(c) || failed(c)
 }
 pub(crate) fn task(tool: &Tool) -> bool {
@@ -37,7 +40,28 @@ pub(crate) fn task(tool: &Tool) -> bool {
             .iter()
             .any(|name| tool.name.eq_ignore_ascii_case(name))
 }
+pub(crate) fn child_model(tool: &Tool) -> Option<String> {
+    let data: V = serde_json::from_str(&tool.input).ok()?;
+    data.get("model")
+        .and_then(V::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| crate::short(s, 64))
+}
 pub(crate) fn name(tool: &Tool, l: Lang) -> String {
+    if task(tool)
+        && !tool.input.is_empty()
+        && let Ok(obj) = serde_json::from_str::<V>(&tool.input)
+    {
+        for key in ["description", "title", "task", "prompt", "message", "name"] {
+            if let Some(title) = obj[key]
+                .as_str()
+                .and_then(|s| s.lines().next())
+                .filter(|s| !s.is_empty())
+            {
+                return crate::short(title, 100);
+            }
+        }
+    }
     match tool.background_id() {
         Some("runtime:wait" | "runtime:todo") => tool.background_title(l),
         _ if !tool.target.is_empty() => tool.target.clone(),
@@ -339,6 +363,10 @@ fn roster(
 }
 
 impl Deck {
+    pub(crate) fn open_worker(&mut self, ui: &mut Ui<'_>, key: (u64, usize, usize)) {
+        self.open_desk(ui, Page::Inbox);
+        self.studio.selected_task = Some(key);
+    }
     fn task_detail(&mut self, ui: &mut Ui<'_>, (id, idx, j): (u64, usize, usize)) {
         let l = self.data.lang;
         if ui
@@ -372,6 +400,17 @@ impl Deck {
                 }
                 parts::status(ui, call.status, l);
             });
+            if let Some(model) = child_model(call) {
+                ui.text(format!("{}  ·  {model}", l.t("model")))
+                    .w_fill()
+                    .muted()
+                    .text_size(13);
+            } else if !t.model.is_empty() {
+                ui.text(format!("{}  ·  {}", l.t("worker_parent_model"), t.model))
+                    .w_fill()
+                    .muted()
+                    .text_size(13);
+            }
             ui.text(name(call, l))
                 .font_semibold()
                 .text_size(16)
@@ -410,6 +449,8 @@ impl Deck {
                 ui.text(
                     l.t(if matches!(call.status, Status::Failed | Status::Denied) {
                         "error_details"
+                    }else if call.status==Status::Running{
+                        "worker_progress"
                     } else {
                         "desk_result"
                     }),
@@ -433,8 +474,12 @@ impl Deck {
         let approvals = self.approval_count();
         let mut notices = vec![];
         let mut active = vec![];
-        let mut counts = [0, approvals, 0];
+        let mut counts = [0, approvals, 0, 0];
         for c in &self.data.chats {
+            if self.quota_waiting(c).is_some() {
+                active.push(c);
+                continue;
+            }
             if waiting(c) {
                 counts[1] += 1;
             } else if c.live.run.is_some() {
@@ -442,6 +487,9 @@ impl Deck {
             }
             if failed(c) {
                 counts[2] += 1;
+            }
+            if c.live.unread && !attention(c) {
+                counts[3] += 1;
             }
             if attention(c) {
                 notices.push(c)
@@ -468,12 +516,13 @@ impl Deck {
                 (I::Play, "desk_active", colors.ring),
                 (I::Clock, "desk_waiting", colors.warning),
                 (I::Error, "desk_failed", colors.danger),
+                (I::MessageSquare, "inbox_unread", colors.ring),
             ]) {
                 ui.row()
                     .w_fill()
                     .rounded(10)
-                    .gap(9)
-                    .px(13)
+                    .gap(6)
+                    .px(8)
                     .py(12)
                     .items_center()
                     .border(1, colors.border)
@@ -615,7 +664,19 @@ impl Deck {
                     if view::list_row(ui, &c.title, false, |ui| {
                         ui.image(c.agent.icon(colors.is_dark())).size(16, 16);
                         ui.text(&c.title).w_fill().truncate();
-                        if let Some(r) = &c.live.run {
+                        if let Some(at) = self.quota_waiting(c) {
+                            parts::badge(
+                                ui,
+                                I::Clock,
+                                colors.warning,
+                                &format!(
+                                    "{} · {}",
+                                    l.t("worker_quota"),
+                                    crate::history::workers::remaining(at, l)
+                                ),
+                            );
+                            ui.request_repaint_after(Duration::from_secs(1));
+                        } else if let Some(r) = &c.live.run {
                             ui.text(duration_text(r.started.elapsed().as_millis() as u64, l))
                                 .muted()
                                 .text_size(12);

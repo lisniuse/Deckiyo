@@ -1424,5 +1424,12 @@
   "muse_setup": "Muse Code 1.4.25 or later. Sign in through Muse and choose a trusted workspace. On Windows, the installed muse.cmd is supported.",
   "muse_version": "Could not verify Muse Code 1.4.25 or later. Check the installation and executable path.",
   "muse_task": "Tasks use Ask as needed. Previously approved actions can run without prompting. A new approval request or question stops the task.",
-  "effort_ultra": "Ultra"
+  "effort_ultra": "Ultra",
+  "worker_count": "{n} background tasks and agents",
+  "worker_all": "View all tasks",
+  "worker_needed": "{n} chats need your attention",
+  "worker_quota": "Waiting for quota",
+  "worker_parent_model": "Parent model",
+  "inbox_unread": "Unread",
+  "worker_progress": "Latest activity"
 }

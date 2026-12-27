@@ -46,25 +46,46 @@ fn symbol(p: Page) -> I {
 impl Deck {
     pub(crate) fn studio_header(&mut self, ui: &mut Ui<'_>) {
         let l = self.data.lang;
-        let count = self
-            .data
-            .chats
-            .iter()
-            .filter(|c| inbox::attention(c) || c.live.unread)
-            .count()
-            + self.approval_count();
+        let mut pending = self.approval_count();
+        let mut unread = 0;
+        for c in &self.data.chats {
+            if self.quota_waiting(c).is_some() {
+                continue;
+            }
+            if inbox::attention(c) {
+                pending += 1
+            } else if c.live.unread {
+                unread += 1
+            }
+        }
+        let count = if pending > 0 { pending } else { unread };
         let label = if count > 0 {
             count.to_string()
         } else {
             l.t("desk_title").into()
         };
-        let b = ui
-            .button(label)
-            .ghost()
-            .icon(I::Bell)
-            .aria_label(l.t("desk_title"))
-            .tooltip(l.t("desk_title"));
-        if (if count == 0 { b.icon_only() } else { b.small() }).clicked() {
+        let tip = format!(
+            "{}\n{} · {pending}     {} · {unread}",
+            l.t("desk_title"),
+            l.t("desk_needs"),
+            l.t("inbox_unread")
+        );
+        let mut theme = ui.theme();
+        if pending > 0 {
+            theme.foreground = theme.warning;
+        } else if unread > 0 {
+            theme.foreground = theme.ring;
+        }
+        let show = ui.with_theme(theme, |ui| {
+            let b = ui
+                .button(label)
+                .ghost()
+                .icon(I::Bell)
+                .aria_label(l.t("desk_title"))
+                .tooltip(&tip);
+            (if count == 0 { b.icon_only() } else { b.small() }).clicked()
+        });
+        if show {
             self.open_desk(ui, Page::Inbox);
         }
     }

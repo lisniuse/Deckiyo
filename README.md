@@ -6,7 +6,7 @@
 
 <p align="center">Formerly PilotDeck. Existing profiles in <code>~/.pilot-deck/</code> continue to work.</p>
 
-<p align="center"><strong>A native desktop client for CodeWhale, Codex CLI, Claude Code, Jcode, Antigravity CLI, OpenCode, Pi and custom ACP agents</strong></p>
+<p align="center"><strong>A native desktop client for CodeWhale, Codex CLI, Claude Code, Jcode, Antigravity CLI, OpenCode, Pi, Muse Code and custom ACP agents</strong></p>
 
 <p align="center">
   English · <a href="README.zh-CN.md">简体中文</a> ·
@@ -14,11 +14,11 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Open a project, choose an agent in the composer and run independent conversations side by side. Deckiyo keeps the project tree, streaming replies and tool activity in one native window on Windows, macOS and Linux.
+Run two agents side by side in the same project. Ask one to fix a bug, have another review the change, and decide exactly what context to share between them. Deckiyo runs on Windows, macOS and Linux.
 
-![Pi chat showing how to prevent stale search results with a TypeScript request ID check](docs/screenshots/pi-chat-en.png)
+![CodeWhale fixes stale search results while Codex CLI suggests regression tests](docs/screenshots/split-en.png)
 
-*This [Pi example](#set-up-pi) uses a fictional `studio/coder` model. All screenshots use sample conversations and projects.*
+*All screenshots use sample projects and conversations. The sections below describe this branch. See the [release notes](https://github.com/lisniuse/Deckiyo/releases) for the features in each download.*
 
 ## Choose an agent
 
@@ -35,9 +35,10 @@ Open **Settings → Agent backends** and choose an agent from the second sidebar
 | Antigravity CLI | Built-in ACP connection through `agy` | Plan, accept edits or full access |
 | OpenCode | Built-in ACP connection through `opencode` | Plan, build or build with automatic approval |
 | Pi | Native JSONL RPC via `pi --mode rpc` | Read only, edit, chat only or full access |
+| Muse Code | Built-in ACP for version 1.4.25 or later | Ask as needed or full access. Both modes can write files |
 | Custom ACP | Agent Client Protocol v1 | Modes advertised by the connected session |
 
-The sidebar and conversation search show only the active backend. Pins, project counts and recent chats update when you switch. Folders added manually remain available across backends. Switching agents in an existing chat opens a separate conversation in the same folder. Each backend and folder has its own unsent draft and attachments. Enable **Show native CLI history** separately for Codex, Claude Code, Jcode, Antigravity CLI, OpenCode or Pi to include local transcripts. For Antigravity and OpenCode, Deckiyo fetches a list of sessions first and loads messages and tool calls when you open a chat. If loading fails, select **Reload chat**. Your draft stays in place until the history is available. Importing a transcript leaves it untouched. Continuing or rewinding a chat can change the backend's history. Hiding an entry leaves the original file intact. A custom ACP server must support session loading to continue saved chats.
+The sidebar and conversation search show only the active backend. Pins, project counts and recent chats update when you switch. Folders added manually remain available across backends. Switching agents opens a new chat in the same folder. Use **Hand off to agent** to share a selection of the conversation. Each backend and folder has its own unsent draft and attachments. Enable **Show native CLI history** separately for Codex, Claude Code, Jcode, Antigravity CLI, OpenCode, Pi or Muse Code to include local transcripts. For Antigravity and OpenCode, Deckiyo fetches a list of sessions first and loads messages and tool calls when you open a chat. If loading fails, select **Reload chat**. Your draft stays in place until the history is available. Importing a transcript leaves it untouched. Continuing or rewinding a chat can change the backend's history. Hiding an entry leaves the original file intact. A custom ACP server must support session loading to continue saved chats.
 
 Use the model button in the composer to search models or adjust reasoning effort. For Codex CLI, Claude Code and Jcode, Deckiyo checks CLI sign-in and API key status before listing models. Jcode lists a separate row for each provider of a model. Select a row to save both the model and its provider for this conversation. Hover to see the authentication method. In the Jcode picker, Deckiyo hides OpenCode Zen models marked `-free` and `big-pickle` because Zen restricts those models to the OpenCode client. Select a different model manually if a saved chat used one of them. Jcode provider detection checks Antigravity sign-in with the local CLI. If an older chat saved only a model ID with multiple providers, choose a row before sending. Custom ACP sessions supply their own available models. The list does not test billing, quotas or per-model access by sending prompts. The slider follows the levels reported by the CLI. Model and effort selections belong to the conversation.
 
@@ -47,9 +48,15 @@ Set **Default permissions** separately for each built-in backend. A choice in th
 
 Image-only prompts keep their own turn in imported history. Imported images appear as a placeholder and count. Existing Deckiyo attachment links remain available.
 
-Open a conversation and expand the completed activity to inspect tool calls. Deckiyo reads details on demand from matching native records, including its own conversations when library import is off. If the original file is missing, previously saved summaries remain available. For Antigravity, OpenCode, Pi and custom ACP chats, Deckiyo saves bounded, redacted tool excerpts in local history for new calls.
+Open a conversation and expand the completed activity to inspect tool calls. Deckiyo reads details on demand from matching native records, including its own conversations when library import is off. If the original file is missing, previously saved summaries remain available. For Antigravity, OpenCode, Pi, Muse Code and custom ACP chats, Deckiyo saves bounded, redacted tool excerpts in local history for new calls.
+
+**Muse Code** uses your CLI sign-in. Detect the executable under **Settings → Agent backends → Muse Code**, test the ACP connection and choose a model. Its default **Ask as needed** mode can write files, including during delegated and scheduled work. Choose a trusted directory. [Read the setup and permission guide](docs/agent-updates.md).
 
 ### Set up Pi
+
+![Pi chat showing how to prevent stale search results with a TypeScript request ID check](docs/screenshots/pi-chat-en.png)
+
+*The model `studio/coder` in this example is fictional.*
 
 Install [Pi](https://pi.dev/) and sign in through its CLI. Choose a version that emits the `agent_settled` RPC event. Deckiyo was tested with Pi 1.10.0. On Windows you can select the native executable or the npm `pi.cmd` launcher. Deckiyo resolves the launcher to Node and the Pi entry point.
 
@@ -83,30 +90,30 @@ In **Providers & models**, each external backend supports multiple presets. Past
 | Codex CLI | CLI account or a Responses API endpoint | Tool output limit. HTTP and stream retries apply only to custom providers configured in Deckiyo |
 | Claude Code | CLI account or an Anthropic Messages endpoint | Generation limit and request retries |
 | Jcode | Existing provider ID or `profile:name`. Jcode manages credentials | Generation limit for Anthropic, OpenAI, OpenRouter and Bedrock, retry count and maximum backoff |
-| Antigravity CLI, OpenCode and Pi | Named model presets. The CLI manages credentials and routing | Handshake timeout only |
+| Antigravity CLI, OpenCode, Pi and Muse Code | Named model presets. The CLI manages credentials and routing | Handshake timeout only |
 | Custom ACP | Named model presets. The ACP program handles authentication and routing | Handshake timeout only. The server controls output and retries |
 
 For custom Codex CLI and Claude Code endpoints, enter a trusted HTTPS URL and the **name** of the environment variable holding the key. Loopback addresses also accept HTTP. Leave both fields blank to use the CLI account. For a custom endpoint, enter model IDs for that endpoint. The picker distinguishes unverified entries and successful tests. Failed models stay in settings for retesting. Returning a different model ID may indicate an alias and leaves the requested ID unverified.
 
-To check a saved Codex, Claude Code, Jcode, Antigravity, OpenCode or Pi preset without activating it, select **Test model**, choose a model and confirm with **Run test**. Only then does Deckiyo send a short prompt from an empty folder. **The provider may charge for this request**, and the CLI may retain a test session. **Test ACP connection** checks only the protocol handshake. It sends no prompt and cannot verify model access.
+To check a saved Codex, Claude Code, Jcode, Antigravity, OpenCode, Pi or Muse Code preset without activating it, select **Test model**, choose a model and confirm with **Run test**. Only then does Deckiyo send a short prompt from an empty folder. **The provider may charge for this request**, and the CLI may retain a test session. **Test ACP connection** checks only the protocol handshake. It sends no prompt and cannot verify model access.
 
 ![Testing a saved Claude Code preset with a choice of two example models](docs/screenshots/agent-models-en.png)
 
 ### Controls for the selected backend
 
 - **Skills** can import a local SKILL.md or save instructions directly. Each enabled copy accompanies every request from Deckiyo. Native CLI skill directories remain independent.
-- **MCP** manages stdio servers. For Antigravity, OpenCode and Pi, **Read native MCP configuration** displays the configured server names and enabled state. The native configuration stays under CLI control. Codex and Claude Code use per-process configuration. Jcode entries use a deckiyo_ prefix in its native mcp.json. To use file delivery with Jcode, register the tool and select full access for a trusted project. The embedded deckiyo_present tool accepts relative paths. The client verifies that a file is inside the workspace before offering to open it. Claude Code allows this specific read-only tool when enabled.
+- **MCP** manages stdio servers. For Antigravity, OpenCode, Pi and Muse Code, **Read native MCP configuration** displays the configured server names and enabled state. The native configuration stays under CLI control. Codex and Claude Code use per-process configuration. Jcode entries use a deckiyo_ prefix in its native mcp.json. To use file delivery with Jcode, register the tool and select full access for a trusted project. The embedded deckiyo_present tool accepts relative paths. The client verifies that a file is inside the workspace before offering to open it. Claude Code allows this specific read-only tool when enabled.
 - **Scheduled tasks** have their own backend selector. Choose a backend beside the page title to see its tasks or create a task for that CLI. Changing the chat backend leaves saved tasks unchanged. Changing a local task to a different local backend starts a separate conversation on its next run. When moving between CodeWhale and the local scheduler, an existing daily or weekday schedule with one permanent folder opens as a paused copy. Pause the original before enabling the copy.
-- **Background tasks** appear in the activity timeline when the backend reports them. Expand the elapsed time to inspect individual results. A task without a final status stays unconfirmed. This view does not control processes.
+- **Background tasks** appear in the activity timeline when the backend reports them. Expand the elapsed time to inspect individual results. A task without a final status stays unconfirmed. When a backend supports stopping a child task independently, the details panel offers a confirmation step.
 - **Antigravity and OpenCode activity.** Deckiyo displays reported child sessions, tool activity and compaction events. When an OpenCode shell starts in the background, the launch and the shell have independent states. Missing exit reports remain unconfirmed.
 - **Jcode task queries.** In read-only and edit modes, Deckiyo shares the IDs and last known states of up to 32 recent tasks from the current chat. Jcode groups listing, cancelling and cleanup under the same `bg` tool, so it stays disabled in these modes. If Jcode blocks an automatic list request after a reply, Deckiyo keeps the answer and shows a diagnostic when it can verify the system follow-up. Other failures remain visible.
-- **Local scheduling** for additional agents runs only while Deckiyo is open, including in the tray. Choose a local time, weekdays, a minute interval or one run. Each task keeps its provider, model, folder and chat. If the binding changes or an older task lacks it, review the task, choose **Use current settings**, and save to start a new chat. A custom ACP agent without session loading starts a new chat each time. The most recent missed run stays on the task card with a reason. Choose **Run once** or **Skip this run**. Deckiyo never automatically replays missed requests. Codex, Jcode and Pi use read-only mode. Claude Code, Antigravity and OpenCode use plan mode. Custom ACP agents use their own policy. If a local task requires interactive approval or an answer, Deckiyo stops the run and records the reason. If the configured destination changes, review and rebind the task before running it again. A task can incur provider charges.
+- **Local scheduling** for additional agents runs only while Deckiyo is open, including in the tray. Choose a local time, weekdays, a minute interval or one run. Each task keeps its provider, model, folder and chat. If the binding changes or an older task lacks it, review the task, choose **Use current settings**, and save to start a new chat. A custom ACP agent without session loading starts a new chat each time. The most recent missed run stays on the task card with a reason. Choose **Run once** or **Skip this run**. Deckiyo never automatically replays missed requests. Codex, Jcode and Pi use read-only mode. Claude Code, Antigravity and OpenCode use plan mode. Muse Code uses **Ask as needed**, which can write files. Custom ACP agents use their own policy. If a local task requires interactive approval or an answer, Deckiyo stops the run and records the reason. If the configured destination changes, review and rebind the task before running it again. A task can incur provider charges.
 - **Background processes** lists active Deckiyo CLI turns and CodeWhale jobs. Stopping a turn targets the owned process group. Detached programs and unrelated system processes are excluded.
-- **Temporary chats** use ephemeral requests for Codex and Claude Code. Earlier text is supplied from memory, so these chats have no persistent CLI thread. Jcode uses a disposable home. For named profiles, the selected connection settings are copied without credentials. The child receives the key through its environment. Temporary profiles with extra headers or extra body fields are blocked. Anthropic-compatible Jcode profiles support Bearer and x-api-key authentication. Antigravity uses a private CLI data directory. OpenCode uses a separate database. Deckiyo removes these stores on exit and retries interrupted cleanup at startup. File-based logins or custom settings may be unavailable inside an isolated Antigravity profile. Custom ACP does not offer temporary chats. Temporary chat cleanup does not delete provider logs.
+- **Temporary chats** use ephemeral requests for Codex, Claude Code, Pi and Muse Code. Earlier text is supplied from memory, so these chats have no persistent CLI thread. Jcode uses a disposable home. For named profiles, the selected connection settings are copied without credentials. The child receives the key through its environment. Temporary profiles with extra headers or extra body fields are blocked. Anthropic-compatible Jcode profiles support Bearer and x-api-key authentication. Antigravity uses a private CLI data directory. OpenCode uses a separate database. Deckiyo removes these stores on exit and retries interrupted cleanup at startup. File-based logins or custom settings may be unavailable inside an isolated Antigravity profile. Custom ACP does not offer temporary chats. Temporary chat cleanup does not delete provider logs.
 
 CodeWhale retains its original runtime and management controls. The CodeWhale-specific instructions below describe that backend.
 
-Developers can run python scripts/test-agents.py followed by codex, claude or jcode and the absolute CLI path. The test uses an isolated profile and a loopback model. Set DECKIYO_TEST_MCP to the absolute release executable path to include delivery. Run `python scripts/test-builtin-acp.py agy <executable>` for an isolated handshake or `python scripts/test-builtin-acp.py opencode <executable>` to verify two local turns, history reload, native rewind, temporary storage and cleanup.
+Developers can run `python scripts/test-agents.py` followed by `codex`, `claude` or `jcode` and the absolute CLI path. The test uses an isolated profile and a loopback model. Set `DECKIYO_TEST_MCP` to the absolute release executable path to include delivery. Run `python scripts/test-builtin-acp.py agy <executable>` for an isolated handshake or `python scripts/test-builtin-acp.py opencode <executable>` to verify two local turns, history reload, native rewind, temporary storage and cleanup.
 
 ## Performance
 
@@ -118,14 +125,15 @@ Run `cargo test --release --locked tests::long_chat_performance -- --exact --ign
 
 | Windows x64 development snapshot (release profile) | Measured result |
 | --- | ---: |
-| Executable size | **13.07 MiB** |
-| Time to a visible main window | **156 ms** median |
-| Idle working set | **31.45 MiB** median |
+| Executable size | **25.08 MiB** |
+| Time to a visible main window | **142.94 ms** median |
+| Idle working set | **36.38 MiB** median |
+| Offscreen scrolling in a 500-turn chat | **0.58 ms** median, **0.86 ms** p95 |
 
 <details>
 <summary>How we measured it</summary>
 
-We measured an earlier development build of 0.2.0 on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up launch, then ran 10 launches in an isolated profile with empty history, no CodeWhale process and automatic checks disabled. We timed process launch until the main window became visible and sampled the working set five seconds later. Startup ranged from 141 to 169 ms. These measurements cover the desktop app alone. Model response time depends on the provider, network and task.
+On December 27, 2026, we tested a release build of this branch on Windows 11 Pro (build 26300) with a Ryzen 7 9800X3D. We discarded one warm-up and timed 10 launches with an isolated profile, empty history, automatic checks off and the CodeWhale service disabled. Time from process start to the visible window ranged from 139.20 to 170.49 ms. We sampled the working set five seconds after the window appeared. The 500-turn offscreen test above measures scrolling. These measurements exclude agent processes, model inference and network latency.
 
 To reproduce the measurement, build in release mode and run [the benchmark](scripts/measure-windows.ps1) in PowerShell 7 on Windows.
 
@@ -150,7 +158,7 @@ Choose the release file ending in the name above. Windows and Linux ARM64 builds
 3. Check **Providers & models** for that backend. You can use existing credentials or [set up a provider](#configure-and-test-a-backend).
 4. Pick a project folder in the title bar. Start with read-only access where available and ask, “Where does this project load its configuration?” Expand the tool calls to inspect the files the agent read.
 
-Deckiyo ships as a single executable for each platform. The agent runs separately. This build was tested with CodeWhale `0.10.5`. Existing CodeWhale users can keep their configuration and credentials.
+Deckiyo ships as one executable per platform. Install each agent separately. Existing CodeWhale users can keep their configuration and credentials.
 
 ![Light theme with a project tree, recent chats and the model selector beside Send](docs/screenshots/home-en.png)
 
@@ -174,11 +182,23 @@ Select **Worked for 12s** in this CodeWhale chat to see how the agent put togeth
 | Check your setup | Open **Configuration** and select **Check config** to review credential and endpoint issues. |
 | Keep working in the background | Close the window and choose **Minimize to tray**. Change a remembered choice under **Settings → General**. |
 
-Press **Enter** to send and **Shift + Enter** for a new line. Use **Ctrl + N** for a new chat, **Ctrl + K** to search, **Ctrl + O** to open a folder, and **Ctrl + ,** for settings. On macOS use **Command** in place of Ctrl.
+By default, press **Enter** to send and **Shift + Enter** for a new line. In **Settings → Keyboard shortcuts**, choose **Ctrl + Enter** or **Shift + Enter** to send instead. The page shows the matching shortcuts for line breaks and live instructions. Use **Ctrl + N** for a new chat, **Ctrl + K** to search chats, **Ctrl + O** to open a folder and **Ctrl + ,** for settings. On macOS use **Command** in place of Ctrl.
 
-Click the bell in the title bar to open the **Agent workspace**. The inbox puts approvals, questions, paused queues and interrupted chats first. Open **Error details** for the original diagnostic. **Continue in chat** prepares a draft for review. Nothing is sent until you submit it.
+### Split a chat, hand off work and recover from interruptions
 
-Background tasks are grouped by workspace and conversation. Search by folder, chat or task, or filter by status. Completed tasks start collapsed. Open a task to see the inputs, steps, timings and output the backend reported, or jump to its source message.
+- In the title bar, open **Chat layout** to split the view horizontally or vertically. You can also right-click a chat and choose **Open on the right** or **Open below**. Drag the divider to resize. Narrow windows stack the panes. Click either composer to switch focus. Each pane keeps its own draft, attachments and reading position. **Ctrl + Shift + T** reopens a recently closed view. Closing a view leaves the conversation and its running tasks intact. The shortcut cannot restore deleted chats.
+- Choose **Hand off to agent** in the title bar or a chat's context menu. Pick a backend and model. Include the initial goal and recent turns, excerpts of earlier user instructions with recent progress, the full conversation text or your own notes. You can include relative paths of changed files. The editable preview is limited to 64 KiB. Excerpts mark omissions. For longer transcripts, choose excerpts or write a shorter note. Remove sensitive material before confirming. The original conversation and draft stay available, with links between the two chats.
+- The selected provider receives the preview. Attachments, tool output and permissions do not transfer automatically. Check the target folder and permission mode, especially when the new agent can write files.
+
+![Review the handoff text, target model, folder and permissions before sharing with Claude Code](docs/screenshots/handoff-en.png)
+
+**If you hit a quota**, Codex and Claude can report a reset time. In eligible saved chats, choose **Continue at reset** and confirm one request. Leave Deckiyo running or reopen it within 24 hours after the reset. The continuation uses read-only or plan mode, may incur a charge and leaves queued messages paused. Cancel it in the chat, or disable continuations in **Settings → General → Chats** to clear all approvals. With an empty queue, switching models on either agent's quota card affects only the next message.
+
+**For other interruptions**, the recovery card offers actions such as continuing generation, adjusting output limits, compacting context, starting a new chat or checking provider settings. Expand **Error details** to inspect the diagnostic. Enable **Suggest a follow-up** in **Settings → General → Chats** for optional local suggestions. Selecting one fills the draft. Suggestions default to off.
+
+Click the bell to open the **Agent workspace**. The inbox counts requests for your attention separately from unread replies. An orange question mark means the agent needs an answer. A shield means it needs approval, a clock marks an upcoming quota reset and a red alert marks a failure. Click the count beside a collapsed project to go straight to a waiting chat.
+
+Expand a chat with child tasks in the sidebar or open **Background tasks and subagents**. Inspect the reported assignment, model, steps, tools, duration and results. A token count appears only when Deckiyo can attribute it to that task. Labels distinguish totals, snapshots and partial counts. For supported Codex, Claude, CodeWhale Runtime and OpenCode jobs, confirm a stop in the task details. Only verified child jobs offer this control. The parent chat stays active.
 
 ![Agent workspace with an interrupted session and grouped tasks](docs/screenshots/inbox-en.png)
 
@@ -186,22 +206,36 @@ Background tasks are grouped by workspace and conversation. Search by folder, ch
 
 ### Work on a running conversation
 
-- Press **Enter** during a turn to queue a follow-up with its attachments. Drag a queue item or use its arrow buttons to reorder it. Pause, edit, delete or combine compatible messages. Delivery pauses after an error, a stop or a restart. Check the selected permissions before resuming.
-- Press **Ctrl+Enter** or **Command+Enter** to send an additional text instruction to an active CodeWhale Runtime or Codex turn. With an empty draft, this sends the first queued text. An unconfirmed instruction stays available for manual review. Check the conversation before retrying.
+- Use your send shortcut during a turn to queue a follow-up with its attachments. Drag a queue item or use its arrow buttons to reorder it. Pause, edit, delete or combine compatible messages. Delivery pauses after an error, a stop or a restart. Check the selected permissions before resuming.
+- Press **Ctrl + Enter** by default, or **Ctrl + Shift + Enter** if **Ctrl + Enter** is your send shortcut, to send an additional text instruction to an active CodeWhale Runtime or Codex turn. With an empty draft, this sends the first queued text. An unconfirmed instruction stays available for manual review. Check the conversation before retrying.
 - Type **@** after a space or at the start of a draft to reference a workspace file or folder. Use **Ctrl+F** or **Command+F** to search the current conversation. The reply controls let you quote an answer or create a branch through that answer.
 - Click the pencil on an attached image or open a chat image and choose **Annotate**. Click to place a numbered pin or drag a rectangle. Add notes, then attach the marked copy to your draft. The source image stays unchanged.
-- A task checklist appears above the composer when the agent reports steps. Click the ring next to the model for usage and MCP details. Supported saved CodeWhale and Codex sessions offer manual compaction, which can consume model tokens.
+- A task checklist appears above the composer when the agent reports steps. Click the ring next to the model for usage and MCP details. Supported saved CodeWhale Runtime, Codex, Pi and Muse Code sessions offer manual compaction, which can consume model tokens.
+
+- Expand a long question to review the full prompt and context while you answer.
 - **Usage and limits** groups recorded inputs, outputs and known USD costs by agent, model, project or date. Quotas depend on backend reports. An optional DeepSeek balance check sends the environment's DEEPSEEK_API_KEY to the official DeepSeek endpoint only when you choose it.
 
 Non-temporary drafts and queues are saved locally as plain text in `~/.pilot-deck/drafts.json`. Pasted images are archived under the profile. Files selected on disk remain linked to their paths. Keep this folder private.
 
 ### Review and parallel work
 
-**Review changes** compares the workspace with Git HEAD. The code button below a reply uses that turn's verified checkpoint when available. The heading identifies the source. A workspace diff can include edits by other people. Open a file, click line numbers, save comments and add them to the draft together. Verify the paths and feedback before sending.
+A file card below a reply shows edits attributed to that turn's verified checkpoint. Expand a file to see its diff. Open **Review changes** and click a line number or drag across several lines to add a comment. Collect feedback in the chat draft and review it before sending. Each chat keeps separate comments. A confirmed restore is available only when the checkpoint and current files still match.
 
-**Branches and team** creates a separate conversation with retained text up to a completed reply. The original keeps running. Side branches omit prior tool results and attachments and accept up to 64 KiB of retained text. To delegate, enter separate assignments and start them together. Each configured built-in backend gets only its assignment in a new session with read-only mode requested. The custom ACP endpoint controls its own permissions and is excluded. Collect the results in the parent draft and review them before submitting.
+**Review changes** can also compare the whole workspace against Git HEAD. The heading identifies the source. A workspace diff may include your own edits and changes by other people.
+
+**Branches and team** creates a separate conversation with retained text up to a completed reply. The original keeps running. Side branches omit prior tool results and attachments and accept up to 64 KiB of retained text. To delegate, enter separate assignments and start them together. Each built-in backend gets only its assignment in a new session. Deckiyo requests read-only or plan mode where available. Muse Code uses **Ask as needed** and may write files. The custom ACP endpoint controls its own permissions and is excluded. Collect the results in the parent draft and review them before submitting.
 
 **Git worktrees** creates a branch from HEAD in `~/.pilot-deck/worktrees/`. Uncommitted changes stay in the original checkout. The list shows the branch, commit and number of changed files when available. Open separate worktrees for concurrent edits. The panel supports confirmed fast-forward merges into a clean workspace and removal of clean, merged worktrees. Removal keeps the Git branch.
+
+To initialize a worktree, create `.worktreeinclude` at the repository root using `.gitignore` patterns. For example, list `.env.local` and `config/dev.local.json` on separate lines. Preview the matches and choose the files to copy. Deckiyo accepts up to 512 regular files totaling 32 MiB. Both checkouts must ignore the selected files. Existing files are never overwritten. **Check for secrets before copying.** Handle these local copies before removing the worktree.
+
+Before merging or removing a worktree, Deckiyo rechecks both paths, branches, commits and file contents. It checks for hidden edits on files marked `assume-unchanged` or `skip-worktree` and blocks the action if it cannot establish a safe state.
+
+### GitHub pull requests
+
+Install and sign in to the GitHub CLI (`gh`). In a repository with a single standard GitHub.com `origin`, open **Agent workspace → GitHub PRs**. Browse PRs, inspect CI checks and diffs, comment, approve or request changes. You can create a PR or draft PR from an already pushed branch. Writes and merges require confirmation and a fresh check of the target. Deckiyo never pushes your branch automatically.
+
+![Review a pull request, its files, checks and comments in the GitHub PR panel](docs/screenshots/pull-request-en.png)
 
 Click a sent attachment to view it. Files link to their original location. Deckiyo keeps pasted screenshots for saved chats under `~/.pilot-deck/attachments/sent/` until you remove the chat. Temporary chats do not keep a permanent copy.
 
@@ -219,7 +253,7 @@ Click a sent attachment to view it. Files link to their original location. Decki
 | Jcode | A private daemon rewinds a copy of a closed session. Deckiyo checks the retained messages and replaces the unchanged original atomically. Keeping the original uses a new session with retained text. |
 | OpenCode | For a matching OpenCode 2 export, Deckiyo imports a new session containing only the retained turns and verifies it. The source remains intact. Unsupported formats use retained text. |
 | Pi | Deckiyo verifies the active branch, then asks Pi to fork before the selected user message. The original session remains intact. |
-| Antigravity CLI and custom ACP | The next send starts a new session with the retained user and assistant text. |
+| Antigravity CLI, Muse Code and custom ACP | The next send starts a new session with the retained user and assistant text. |
 
 The preview identifies the method. A new session can also be used for interrupted or unsupported histories. It carries up to 64 KiB of retained text, consumes context tokens and omits previous tools and attachments. Rewinding to the first message starts with empty context. If a branch replaces the original in the sidebar, the original backend record remains available. A failed history check stops a native rewind.
 
@@ -265,6 +299,8 @@ Replies show progress updates, visible reasoning and tool calls in the order Cod
 
 ## Find a conversation
 
+Press **Ctrl + F** to search the focused conversation. Matches include questions, replies, live instructions, reasoning summaries shared by the backend, tool names and arguments, command output, code and errors. Press **Enter** or **Shift + Enter** to move between matches. Deckiyo expands and highlights the matching content. **Esc** restores the previous disclosure state.
+
 Press **Ctrl + K** (**Command + K** on macOS) to search titles, workspace paths, prompts and replies locally. Hover over a result or use **↑** and **↓** to preview the latest matching exchange. Click a result or press **Enter** to jump to that exchange. Matches on the title or path alone open at the latest reply. **Esc** closes search and keeps your draft.
 
 ![Project groups, matching snippets and a Markdown conversation preview](docs/screenshots/search-en.png)
@@ -303,7 +339,9 @@ Under **Configuration → Settings → Extensions**, turn on **Scan only CodeWha
 - **MCP servers** lets you add HTTP, SSE and local stdio servers, test connections, browse tools and enable or remove servers. Changes go directly to CodeWhale. Supply an environment variable name for bearer authentication.
 - **Scheduled tasks** lists all workspaces and supports one-time, hourly, daily, weekly and cron schedules. New tasks start paused unless you enable them. You can edit, pause, resume, run once or review past runs.
 
-New schedules default to a dedicated conversation that keeps context across runs. You can also use an eligible current chat or start fresh each time. Existing schedules keep their original destination until you change it. In the sidebar, open a task to read its latest successful result and ask follow-up questions. Run history shows up to 30 runs with Markdown replies when available.
+Runs are grouped by task and date, with the latest result visible first. Expand an older run and jump to its conversation when available. CodeWhale lists the most recent 30 runs. For other backends, only turns marked by the scheduler count as runs. Older tasks without markers keep the previous run time and linked conversation.
+
+New CodeWhale schedules default to a dedicated conversation that keeps context across runs. You can also use an eligible current chat or start fresh each time. Existing schedules keep their original destination until you change it. In the sidebar, open a task to read its latest successful result and ask follow-up questions. Run history shows up to 30 runs with Markdown replies when available.
 
 Each schedule keeps its own working directory. A task created in a temporary chat uses a persistent directory under `~/.pilot-deck/schedules/` for that chat. Check the folder before confirming. Closing the chat does not remove the task or its output. Temporary files are not copied over.
 
@@ -333,7 +371,7 @@ Choose separate fonts and sizes for the interface, chat text and code blocks in 
 
 ![Separate font families and sizes for the interface, chat and code, with a preview](docs/screenshots/fonts-en.png)
 
-On normal exit Deckiyo remembers the window size, position, maximized state, sidebar, last page, saved chat and reading position in `~/.pilot-deck/window.json`. Wayland controls window placement. Temporary chats, drafts, confirmation dialogs and temporary permission overrides are excluded. No message is resent.
+On normal exit Deckiyo saves window size, position, maximized state, sidebar, page, persistent chats, split orientation, divider position and reading positions in `~/.pilot-deck/window.json`. Wayland controls window placement. Ordinary drafts live separately in `drafts.json`. Temporary chats, confirmation dialogs and temporary permission overrides are excluded. Approved quota continuations and schedules follow their own run rules.
 
 ## Startup and updates
 
@@ -342,18 +380,20 @@ On normal exit Deckiyo remembers the window size, position, maximized state, sid
 - **Settings → General → Launch Deckiyo at login** starts the app for your account only. It is off by default. Keep the executable in a stable location.
 - **Settings → About** shows the running version and checks GitHub for a newer stable release. Automatic checks run at startup and every 24 hours while the app stays open. You can disable them and still check manually.
 - **Install updates automatically** is off by default. If enabled, Deckiyo downloads the matching archive, checks its size and SHA-256 digest against the GitHub release metadata, and replaces the executable. The new version starts on your next launch. Active chats keep running. If the app directory is read-only, use the release page for manual installation.
-- **Settings → Agent backends** checks each CLI separately. All seven built-in backends provide stable version checks and official installation or release links. Claude Code also shows its latest channel when it differs. Custom ACP shows the installed version only. Deckiyo updates leave the CLI executables unchanged.
+- In **Settings → Agent backends → Executable and connection**, choose daily checks separately for each of the eight built-in CLIs. Idle installation requires a verified source that accepts an exact target version. Both switches default to off. Updaters that choose the final version require confirmation each time. CodeWhale and Jcode offer checks and official upgrade guidance. Custom ACP supports manual checks of the installed version. See [CLI update policies](docs/agent-updates.md).
+
+![Per-CLI daily checks and idle installation controls](docs/screenshots/cli-updates-en.png)
 
 ![Deckiyo version, automatic checks and installation controls](docs/screenshots/updates-en.png)
 
 ## Permissions and local data
 
-In **Settings → Agent backends**, select an agent and save its default permissions under **Chats**. CodeWhale, Codex CLI, Jcode and Pi start in **Read only**. Claude Code, Antigravity CLI and OpenCode start in **Plan**. Custom ACP controls its own permissions and may act without asking Deckiyo.
+In **Settings → Agent backends**, select an agent and save its default permissions under **Chats**. CodeWhale, Codex CLI, Jcode and Pi start in **Read only**. Claude Code, Antigravity CLI and OpenCode start in **Plan**. Muse Code starts in **Ask as needed** and has no read-only sandbox. Custom ACP controls its own permissions and may act without asking Deckiyo.
 
 Confirming **Allow edits** or **Full access (YOLO)** as a default applies it across all workspaces for that backend, including resumed chats. A running turn keeps its current permissions. Scheduled tasks keep their own rules. To change permissions temporarily, use the composer. Leaving the chat restores the saved default.
 
 > [!WARNING]
-> **Full access (YOLO)** can run commands and change files outside the workspace with your account privileges. CodeWhale skips approvals and disables its sandbox. Codex requests full access, and Claude Code requests permission bypass. Jcode uses its full tool profile and Deckiyo approves individual tool requests automatically. Antigravity receives `--dangerously-skip-permissions`. OpenCode uses Build mode and Deckiyo approves individual permission requests once. Questions still require an answer. Each CLI can enforce additional restrictions.
+> **Full access (YOLO)** can run commands and change files outside the workspace with your account privileges. CodeWhale skips approvals and disables its sandbox. Codex requests full access, and Claude Code requests permission bypass. Jcode uses its full tool profile and Deckiyo approves individual tool requests automatically. Antigravity receives `--dangerously-skip-permissions`. OpenCode uses Build mode and Deckiyo approves individual permission requests once. Muse Code requests unrestricted permissions. Questions still require an answer. Each CLI can enforce additional restrictions.
 
 Jcode limits read-only mode to reading, listing and searching. Allowing edits adds file changes. These tool lists do not restrict file paths.
 

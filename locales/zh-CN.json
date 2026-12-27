@@ -1431,5 +1431,15 @@
   "worker_quota": "等待额度恢复",
   "worker_parent_model": "主会话模型",
   "inbox_unread": "未读",
-  "worker_progress": "最新进度"
+  "worker_progress": "最新进度",
+  "relay_suggest": "建议下一步",
+  "relay_suggest_help": "根据最新回复、计划和工具状态，在本机生成下一步建议。点击只会填入输入框。",
+  "relay_to_draft": "将建议填入草稿",
+  "relay_dismiss": "忽略这条建议",
+  "relay_suggest_failure": "解释受阻步骤的原因，并给出安全的验证办法。",
+  "relay_suggest_plan": "计划里还有哪些步骤没完成，怎么验证？",
+  "relay_suggest_step": "核对「{step}」的剩余工作和验证方式。",
+  "relay_suggest_delivery": "对照原始需求检查交付物，并列出遗漏项。",
+  "relay_suggest_review": "检查本轮修改是否引入回归，以及还缺哪些测试。",
+  "relay_suggest_example": "给这段代码补一个最小示例和一个边界测试。"
 }

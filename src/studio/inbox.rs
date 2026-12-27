@@ -449,7 +449,7 @@ impl Deck {
                 ui.text(
                     l.t(if matches!(call.status, Status::Failed | Status::Denied) {
                         "error_details"
-                    }else if call.status==Status::Running{
+                    } else if call.status == Status::Running {
                         "worker_progress"
                     } else {
                         "desk_result"

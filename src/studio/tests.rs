@@ -655,7 +655,7 @@ fn worker_rows_and_pending_counts_route_to_their_own_session() {
     let mut canvas = Offscreen::new(1230., 820., 1.).unwrap();
     let first = &mut a.data.chats[0];
     first.title = "审查搜索逻辑".into();
-    first.turns[0].model="gpt-5.4".into();
+    first.turns[0].model = "gpt-5.4".into();
     first.cwd = PathBuf::from("Atlas");
     first.turns[0].prompt = "检查搜索结果和空状态。".into();
     first.turns[0].answer = "正在并行检查搜索逻辑和键盘导航。".into();

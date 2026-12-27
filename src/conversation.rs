@@ -889,6 +889,7 @@ impl Deck {
                     ui.key(("ask", chat.live.id), |ui| form.draw(ui, &run.job, l, w, h));
                 } else {
                     self.studio_bar(ui, w);
+                    self.suggested_followup(ui, w);
                     self.composer(ui, w, h < 700.);
                 }
             });

@@ -540,6 +540,24 @@ impl Deck {
                         });
                     });
                 }
+                if matches(q, &["relay_suggest", "relay_suggest_help"]) {
+                    found = true;
+                    group(ui, l.t("prefs_chats"), |ui| {
+                        field(ui, l.t("relay_suggest"), l.t("relay_suggest_help"), |ui| {
+                            let mut enabled = self.data.suggest_followup;
+                            if ui
+                                .switch(&mut enabled, "")
+                                .aria_label(l.t("relay_suggest"))
+                                .changed()
+                            {
+                                self.data.suggest_followup = enabled;
+                                if !self.save_preferences() {
+                                    self.data.suggest_followup = !enabled;
+                                }
+                            }
+                        });
+                    });
+                }
                 if matches(
                     q,
                     &[

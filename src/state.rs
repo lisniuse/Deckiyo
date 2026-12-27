@@ -206,6 +206,7 @@ pub struct Store {
     pub(crate) send_key: crate::conversation::SendKey,
     pub completion_banner: bool,
     pub completion_sound: bool,
+    pub(crate) suggest_followup: bool,
     pub runtime_workspace: Option<PathBuf>,
     pub runtime_autostart: bool,
     // Preserve absence during deserialization so startup can backfill old profiles once.
@@ -274,6 +275,7 @@ impl Default for Store {
             send_key: Default::default(),
             completion_banner: true,
             completion_sound: false,
+            suggest_followup: false,
             runtime_workspace: None,
             runtime_autostart: true,
             max_output_tokens: Some(DEFAULT_OUTPUT_TOKENS),

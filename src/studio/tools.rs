@@ -14,9 +14,28 @@ pub(super) enum Report {
 pub(super) struct Worker {
     pub cwd: PathBuf,
     pub mutating: bool,
+    roots: Vec<PathBuf>,
     live: Option<u64>,
     agent: Agent,
     rx: Receiver<Result<Report, String>>,
+}
+fn overlaps(roots: &[PathBuf], path: &Path) -> bool {
+    let related = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+    if roots.iter().any(|r| related(r, path)) {
+        return true;
+    }
+    let resolve = |p: &Path| {
+        PathBuf::from(history::identity(
+            &p.canonicalize().unwrap_or_else(|_| p.to_owned()),
+        ))
+    };
+    let path = resolve(path);
+    roots.iter().any(|r| related(&resolve(r), &path))
+}
+impl Worker {
+    pub(super) fn busy(&self, path: &Path) -> bool {
+        self.mutating && overlaps(&self.roots, path)
+    }
 }
 pub(super) fn plain_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| {
@@ -76,15 +95,28 @@ impl Deck {
         mutating: bool,
         work: impl FnOnce(PathBuf, Lang) -> Result<Report, String> + Send + 'static,
     ) {
+        self.background_in(mutating, vec![], work);
+    }
+    pub(super) fn background_in(
+        &mut self,
+        mutating: bool,
+        mut roots: Vec<PathBuf>,
+        work: impl FnOnce(PathBuf, Lang) -> Result<Report, String> + Send + 'static,
+    ) {
         if self.studio.worker.is_some() {
             return;
         }
         let cwd = self.data.cwd.clone();
+        if mutating && !roots.contains(&cwd) {
+            roots.push(cwd.clone());
+        }
         if mutating
             && (self.rewind.applying()
-                || self.data.chats.iter().any(|c| {
-                    c.live.run.is_some() && (c.cwd.starts_with(&cwd) || cwd.starts_with(&c.cwd))
-                }))
+                || self
+                    .data
+                    .chats
+                    .iter()
+                    .any(|c| c.live.run.is_some() && overlaps(&roots, &c.cwd)))
         {
             self.studio.note = self.data.lang.t("rewind_files_busy").into();
             return;
@@ -95,6 +127,7 @@ impl Deck {
             agent: self.agent(),
             cwd: cwd.clone(),
             mutating,
+            roots,
             rx,
         });
         let wake = self.desktop.waker.clone();

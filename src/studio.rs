@@ -420,10 +420,7 @@ impl Deck {
         }
     }
     pub(crate) fn maintenance_busy(&self, path: &Path) -> bool {
-        self.studio
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.mutating && (w.cwd.starts_with(path) || path.starts_with(&w.cwd)))
+        self.studio.worker.as_ref().is_some_and(|w| w.busy(path))
     }
     pub(crate) fn studio_finish(&mut self) {
         self.flush_drafts();

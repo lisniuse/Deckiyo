@@ -521,27 +521,44 @@ fn sync_wait_loopback() {
     messages.push(json!({"role":"assistant","id":"fixture-call","timestamp":earlier,"content":[{"type":"tool_use","name":"wait","id":"wait-call","input":{}}]}));
     messages.push(json!({"role":"user","id":"fixture-result","timestamp":chrono::Utc::now().to_rfc3339(),"tool_duration_ms":71000,"content":[{"type":"tool_result","tool_use_id":"wait-call","content":"finished"}]}));
     fs::write(&file, data.to_string()).unwrap();
-    // The runtime queues a Sync wait message when the turn ends, then
-    // delivers it after the next reply when this session is resumed.
+    // Some releases queue a Sync wait nudge at the end of this turn.
+    // Jcode 1.0.3 has no such event. In that case require an actual failed
+    // bg call on the next turn rather than treating it as a harmless nudge.
     send(&mut app, "bg-fixture-slow");
     let slow = app.data.chats[0].turns.last().unwrap();
     assert!(slow.error.is_empty(), "{}", slow.error);
-    assert!(
-        slow.activity
-            .tools
-            .iter()
-            .any(|tool| tool.background_id() == Some("runtime:wait"))
-    );
-    send(&mut app, "bg-fixture-question");
+    assert_eq!(slow.answer.trim(), "local-ok");
+    let nudged = slow
+        .activity
+        .tools
+        .iter()
+        .any(|tool| tool.background_id() == Some("runtime:wait"));
+    if nudged {
+        send(&mut app, "bg-fixture-question");
+    } else {
+        assert!(slow.activity.tools.is_empty());
+        assert!(slow.trace.jcode_bg_warning.is_empty());
+        send(&mut app, "bg-fixture-direct");
+    }
     let t = app.data.chats[0].turns.last().unwrap();
-    assert_eq!(t.answer.trim(), "local-ok", "{}", t.error);
-    assert!(t.error.is_empty(), "{}", t.error);
-    assert!(
-        denied(&t.trace.jcode_bg_warning),
-        "missing warning, tools: {:?}",
-        t.tools
-    );
-    assert!(t.completed_ms.is_some());
+    if nudged {
+        assert_eq!(t.answer.trim(), "local-ok", "{}", t.error);
+        assert!(t.error.is_empty(), "{}", t.error);
+        assert!(
+            denied(&t.trace.jcode_bg_warning),
+            "missing warning, tools: {:?}",
+            t.tools
+        );
+        assert!(t.completed_ms.is_some());
+    } else {
+        assert!(
+            denied(&t.error),
+            "unexpected direct call: {:?} {:?}",
+            t.error,
+            t.activity.tools
+        );
+        assert!(t.trace.jcode_bg_warning.is_empty());
+    }
     assert!(
         t.activity
             .tools

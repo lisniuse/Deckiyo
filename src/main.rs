@@ -574,13 +574,10 @@ impl App for Deck {
                 self.reopen_chat();
             }
             if ui.shortcut_pressed(Shortcut::command('f'))
-                && self.selected.is_some()
+                && let Some(selected) = self.selected
                 && self.hub.page.is_empty()
             {
-                self.data.chats[self.selected.unwrap()]
-                    .live
-                    .find
-                    .start(None);
+                self.data.chats[selected].live.find.start(None);
                 self.focus = false;
                 self.focused = false;
             }

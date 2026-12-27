@@ -664,7 +664,10 @@ impl Deck {
             .and_then(|i| self.data.chats[i].live.run.as_ref())
     }
     pub fn any_running(&self) -> bool {
-        self.data.any_running() || self.rewind.applying() || self.studio.working()
+        self.data.any_running()
+            || self.rewind.applying()
+            || self.studio.working()
+            || self.cli_updating()
     }
     pub fn mode(&self) -> Mode {
         if let Some(i) = self.selected
@@ -871,6 +874,10 @@ impl Deck {
         }
         let agent = self.agent();
         let exe = self.agent_path(agent).to_owned();
+        if self.cli_installing(agent) {
+            self.notice = self.data.lang.t("cli_installing").into();
+            return;
+        }
         if !agent.native() && !self.agent_available(agent) {
             self.notice = self.data.lang.t("agent_unavailable").into();
             return;

@@ -3,7 +3,7 @@
 use super::*;
 use semver::Version;
 
-fn build(text: &str) -> Option<Version> {
+pub(super) fn build(text: &str) -> Option<Version> {
     let (base, revision) = text.trim().split_once("-R")?;
     let mut parts = revision.split('.');
     let number = |s: &str| !s.is_empty() && s.len() <= 16 && s.bytes().all(|c| c.is_ascii_digit());
@@ -56,6 +56,37 @@ pub(super) fn binary(path: &Path) -> Option<PathBuf> {
         }
     }
     ui::valid(path).then(|| path.to_owned())
+}
+
+pub(super) fn active_version(exe: &Path) -> Option<Version> {
+    let path = binary(exe)?;
+    if path == exe {
+        return None;
+    }
+    let version = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("muse-bin-")?
+        .strip_suffix(env::consts::EXE_SUFFIX)?;
+    build(version)
+}
+
+pub(super) fn compare(left: &Version, right: &Version) -> std::cmp::Ordering {
+    let key = |v: &Version| {
+        let mut numbers = v.pre.as_str().strip_prefix('R')?.split('.');
+        Some((
+            v.major,
+            v.minor,
+            v.patch,
+            numbers.next()?.parse::<u64>().ok()?,
+            numbers.next().unwrap_or("0").parse::<u64>().ok()?,
+        ))
+    };
+    if let (Some(a), Some(b)) = (key(left), key(right)) {
+        a.cmp(&b)
+    } else {
+        left.cmp_precedence(right)
+    }
 }
 
 // Older Muse versions may interpret an unknown subcommand as a paid prompt.

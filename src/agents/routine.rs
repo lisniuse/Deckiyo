@@ -376,6 +376,7 @@ impl Deck {
     fn plan_local_run(&self, task: &Routine) -> Result<LocalRun, MissedReason> {
         let agent = task.agent;
         if task.live.is_some()
+            || self.cli_installing(agent)
             || self.rewind.busy(&task.folder)
             || self.maintenance_busy(&task.folder)
         {

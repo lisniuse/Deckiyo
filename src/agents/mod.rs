@@ -17,6 +17,7 @@ mod origin;
 pub(crate) mod pi;
 mod picker;
 pub(crate) use origin::{Pending, ProviderBinding};
+mod maintenance;
 mod releases;
 mod routine;
 pub(crate) use routine::ScheduleDraft;
@@ -63,6 +64,8 @@ pub enum Agent {
 #[serde(default)]
 pub struct Settings {
     pub default: Agent,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) cli_updates: BTreeMap<Agent, maintenance::Policy>,
     pub import: std::collections::BTreeSet<Agent>,
     pub routines: Vec<routine::Routine>,
     pub profiles: BTreeMap<Agent, controls::Profile>,
@@ -79,6 +82,7 @@ pub struct Settings {
 #[derive(Default)]
 pub struct Manager {
     pub draft: Option<Agent>,
+    cli_updates: maintenance::Service,
     pub draft_provider: String,
     pub(crate) pending_origin: Option<Pending>,
     pub(crate) show_origin: bool,

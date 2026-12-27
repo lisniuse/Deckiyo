@@ -547,6 +547,7 @@ impl Query {
     }
 
     fn fetch(&self) -> Option<Catalog> {
+        let _lease = maintenance::Lease::using(self.agent, &self.path)?;
         if self.agent == Agent::Muse {
             let caps =
                 builtin_acp::history::options(self.agent, &self.path, &self.cwd, &self.model)?;
@@ -836,7 +837,7 @@ pub(super) struct Picker {
 impl Deck {
     pub(crate) fn poll_agent_models(&mut self, ui: &mut Ui<'_>) {
         let agent = self.agent();
-        if self.data.agents.disabled.contains(&agent) {
+        if self.data.agents.disabled.contains(&agent) || self.cli_installing(agent) {
             self.agents.picker = Default::default();
             return;
         }

@@ -89,7 +89,7 @@ impl Updates {
             }
         }
     }
-    fn start(&mut self, exe: PathBuf) {
+    pub(crate) fn start(&mut self, exe: PathBuf) {
         let (tx, rx) = mpsc::channel();
         *self = Self::Checking(rx);
         thread::spawn(move || {
@@ -217,6 +217,9 @@ impl Deck {
                 ui.request_repaint();
             }
         });
+        if !missing {
+            self.cli_update_panel(ui, crate::agents::Agent::CodeWhale);
+        }
         if offer {
             let url = download(env::consts::OS, env::consts::ARCH);
             ui.column().w_fill().py(8).gap(8).children(|ui| {

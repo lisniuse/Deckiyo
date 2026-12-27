@@ -508,14 +508,13 @@ impl Deck {
         }
     }
     pub(crate) fn split_view(&mut self, ui: &mut Ui<'_>, width: f32, height: f32) {
-        if let Some(id) = self.panes.peer() {
-            if let Some(chat) = self.data.chats.iter_mut().find(|c| c.live.id == id)
-                && !chat.live.needs_details
-            {
-                for idx in std::mem::take(&mut self.panes.expanding) {
-                    if let Some(t) = chat.turns.get_mut(idx) {
-                        t.activity.process_open = true;
-                    }
+        if let Some(id) = self.panes.peer()
+            && let Some(chat) = self.data.chats.iter_mut().find(|c| c.live.id == id)
+            && !chat.live.needs_details
+        {
+            for idx in std::mem::take(&mut self.panes.expanding) {
+                if let Some(t) = chat.turns.get_mut(idx) {
+                    t.activity.process_open = true;
                 }
             }
         }

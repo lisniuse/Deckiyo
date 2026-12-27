@@ -735,6 +735,9 @@ impl Deck {
                         continue;
                     }
                     if a.name().to_lowercase().contains(q)
+                        || (a != Agent::Acp
+                            && matches(q, &["cli_daily", "cli_auto_install", "cli_install"]))
+                        || (a == Agent::Muse && matches(q, &["muse_ask", "muse_setup"]))
                         || shared
                         || (!a.native() && external)
                         || (a == Agent::Codex

@@ -121,6 +121,9 @@ impl Change<'_> {
         let mut next = deck.data.agents.clone();
         match self {
             Self::Program(form) => {
+                if deck.cli_installing(a) {
+                    return Err("cli_installing");
+                }
                 let path = PathBuf::from(form.path.trim().trim_matches('"'));
                 if path.as_os_str().is_empty() {
                     next.paths.remove(&a);
@@ -128,6 +131,9 @@ impl Change<'_> {
                     next.paths.insert(a, path);
                 } else {
                     return Err("agent_bad_path");
+                }
+                if next.paths.get(&a) != deck.data.agents.paths.get(&a) {
+                    next.cli_updates.remove(&a);
                 }
                 if a == Agent::Acp {
                     next.args = serde_json::from_str(&form.args).map_err(|_| "agent_bad_args")?;
@@ -223,7 +229,9 @@ pub(super) fn valid(p: &Path) -> bool {
 
 impl Deck {
     pub fn agent_available(&self, a: Agent) -> bool {
-        a.valid_path(self.agent_path(a)) && !self.data.agents.disabled.contains(&a)
+        !self.cli_installing(a)
+            && a.valid_path(self.agent_path(a))
+            && !self.data.agents.disabled.contains(&a)
     }
     pub fn agent_picker(&mut self, ui: &mut Ui<'_>, w: f32) {
         let l = self.data.lang;
@@ -662,7 +670,11 @@ impl Deck {
                         != Some(&self.data.agents.args))
         };
         group(ui, l.t("prefs_executable"), |ui| {
-            edit.releases.draw(ui, a, &edit.program(&detected), l);
+            if dirty || a == Agent::Acp {
+                edit.releases.draw(ui, a, &edit.program(&detected), l);
+            } else {
+                self.cli_update_panel(ui, a);
+            }
             if a == Agent::Muse {
                 ui.text(l.t("muse_setup")).muted().text_size(12).w_fill();
             }
@@ -681,6 +693,7 @@ impl Deck {
                     {
                         self.agents.detect();
                         edit.releases = Default::default();
+                        self.clear_cli_release(a);
                         ui.request_repaint();
                     }
                 });
@@ -924,6 +937,7 @@ mod tests {
             (Agent::Antigravity, "prefs-antigravity"),
             (Agent::OpenCode, "prefs-opencode"),
             (Agent::Pi, "prefs-pi"),
+            (Agent::Muse, "prefs-muse"),
         ] {
             click_named(&mut ctx, &mut canvas, &mut app, &name(agent));
             for _ in 0..3 {
@@ -945,6 +959,8 @@ mod tests {
                 &canvas,
                 if agent == Agent::Pi {
                     "pi-models"
+                } else if agent == Agent::Muse {
+                    "muse-models"
                 } else if agent == Agent::OpenCode {
                     "oc-models"
                 } else {

@@ -238,6 +238,8 @@ impl Channel<'_> {
         if cx.stop.load(Ordering::Acquire) {
             return Ok(true);
         }
+        let _lease = maintenance::Lease::using(cx.launch.agent, &cx.req.exe)
+            .ok_or_else(|| cx.lang().t("cli_installing").to_owned())?;
         if cx.launch.agent == Agent::Muse && !muse::supports_acp(&cx.req.exe) {
             return Err(cx.lang().t("muse_version").into());
         }

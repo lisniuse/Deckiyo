@@ -1,4 +1,4 @@
-//! Manual CLI version checks. Only fixed vendor endpoints receive HTTPS requests.
+//! CLI version checks. Only fixed vendor endpoints receive HTTPS requests.
 use super::Agent;
 use crate::{I, Lang, Ui, app_update, engine, updates};
 use semver::Version;
@@ -81,7 +81,7 @@ fn agy_manifest(os: &str, arch: &str) -> Option<String> {
         "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}.json"
     ))
 }
-fn stable(a: Agent) -> Option<Version> {
+pub(super) fn stable(a: Agent) -> Option<Version> {
     let (url, prefix) = match a {
         Agent::Muse => return super::muse::stable(),
         Agent::Pi => {
@@ -134,10 +134,21 @@ fn local_version(line: &str) -> Option<Version> {
 }
 
 pub(super) fn installed(a: Agent, exe: &Path) -> Option<Version> {
+    let _read = super::maintenance::Lease::using(a, exe)?;
+    version(a, exe)
+}
+pub(super) fn version(a: Agent, exe: &Path) -> Option<Version> {
     if !a.valid_path(exe) {
         return None;
     }
+    if a == Agent::Muse
+        && let Some(version) = super::muse::active_version(exe)
+    {
+        return Some(version);
+    }
     let mut cmd = a.command(exe)?;
+    let dir = tempfile::tempdir().ok()?;
+    cmd.current_dir(dir.path());
     if a == Agent::Jcode {
         cmd.args(["--no-update", "--no-selfdev"])
             .env("JCODE_NO_TELEMETRY", "1");
@@ -191,7 +202,7 @@ pub(super) struct Releases {
 }
 
 impl Releases {
-    fn check(&mut self, ui: &Ui<'_>, a: Agent, exe: &Path) {
+    pub(super) fn check(&mut self, wake: cpui::Waker, a: Agent, exe: &Path) {
         let (tx, rx) = mpsc::channel();
         *self = Self {
             target: Some((a, exe.to_owned())),
@@ -207,11 +218,11 @@ impl Releases {
             }
             let path = exe.to_owned();
             let tx = tx.clone();
-            let wake = ui.waker();
+            let wake = wake.clone();
             thread::spawn(move || {
                 let result = match source {
                     Source::Installed => installed(a, &path),
-                    Source::Stable => stable(a),
+                    Source::Stable => super::maintenance::stable(a, &path),
                     Source::Latest => {
                         claude_channel("https://downloads.claude.ai/claude-code-releases/latest")
                     }
@@ -223,7 +234,22 @@ impl Releases {
         }
     }
 
-    fn poll(&mut self, a: Agent, exe: &Path) {
+    #[cfg(test)]
+    pub(super) fn fixture(a: Agent, path: &Path, local: Version, stable: Version) -> Self {
+        Self {
+            target: Some((a, path.into())),
+            local: Some(local),
+            stable: Some(stable),
+            ..Self::default()
+        }
+    }
+    pub(super) fn checking(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(super) fn versions(&self) -> Option<(&Version, &Version)> {
+        Some((self.local.as_ref()?, self.stable.as_ref()?))
+    }
+    pub(super) fn poll(&mut self, a: Agent, exe: &Path) {
         if self
             .target
             .as_ref()
@@ -258,7 +284,7 @@ impl Releases {
         if let Some(stable) = &self.stable {
             parts.push(format!("{} v{stable}", l.t("latest_stable")));
             if let Some(local) = &self.local {
-                match local.cmp_precedence(stable) {
+                match super::maintenance::compare(a, local, stable) {
                     Ordering::Less => parts.push(l.t("update_available").into()),
                     Ordering::Equal if a != Agent::Claude => parts.push(l.t("up_to_date").into()),
                     Ordering::Greater if a != Agent::Claude => {
@@ -281,7 +307,8 @@ impl Releases {
         parts.join("  ·  ")
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui<'_>, a: Agent, exe: &Path, l: Lang) {
+    pub(super) fn draw(&mut self, ui: &mut Ui<'_>, a: Agent, exe: &Path, l: Lang) -> bool {
+        let mut checked = false;
         self.poll(a, exe);
         let found = a.valid_path(exe);
         if !found {
@@ -315,7 +342,8 @@ impl Releases {
                 .disabled(a == Agent::Acp && !found)
                 .clicked()
             {
-                self.check(ui, a, exe);
+                self.check(ui.waker(), a, exe);
+                checked = true;
                 ui.request_repaint();
             }
         });
@@ -335,6 +363,7 @@ impl Releases {
                 }
             });
         }
+        checked
     }
 }
 
